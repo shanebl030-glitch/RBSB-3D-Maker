@@ -1,0 +1,48 @@
+name: Linux development QA
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and graphics dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev libglu1-mesa-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Geometry tests
+        run: ctest --test-dir build --output-on-failure --output-junit geometry-results.xml
+      - name: Software OpenGL smoke test
+        run: |
+          mkdir -p artifacts
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --smoke artifacts/preview.png
+      - name: Package development build
+        run: |
+          (cd build && cpack -G DEB)
+          cp build/*.deb artifacts/
+          (cd artifacts && sha256sum *.deb > SHA256SUMS)
+      - name: Package installation and execution
+        run: |
+          sudo apt-get install -y ./artifacts/*.deb
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" rbsb-3d-maker --smoke artifacts/installed-preview.png
+          sudo apt-get remove -y rbsb-3d-maker
+          ! command -v rbsb-3d-maker
+      - name: Upload development evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-development-qa
+          path: |
+            artifacts/
+            build/geometry-results.xml
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn

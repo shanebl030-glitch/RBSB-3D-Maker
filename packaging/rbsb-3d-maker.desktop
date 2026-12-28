@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=RBSB 3D Maker
+Comment=Create 3D text and graphics
+Exec=rbsb-3d-maker
+Icon=applications-graphics
+Terminal=false
+Type=Application
+Categories=Graphics;3DGraphics;
