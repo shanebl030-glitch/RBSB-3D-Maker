@@ -14,7 +14,7 @@ Linux Mint 22 first; Windows later. Original interface, artwork and rendering co
 | 8 | Editable project format, undo/redo, autosave and recovery, original templates, keyboard shortcuts, accessibility and high-DPI. |
 | 9 | QA, performance, 4K/8K outputs, Intel/NVIDIA/AMD hardware testing, packaging and approval before production release. |
 
-Compatibility with Xara formats and legacy SWF/Windows screensavers is not assumed. Investigate separately; modern equivalents are preferred.
+An experimental Xara 3D Maker XML .x3d reader was added in Stage 2A. Editable text, font runs and approximate geometry/view/colour are supported; full visual fidelity, embedded assets, per-character geometry/materials and advanced animation/light import require further work. Standard X3D scene files are separate. Legacy SWF/Windows screensavers are not assumed; modern equivalents are preferred.
 
 ## QA policy
 

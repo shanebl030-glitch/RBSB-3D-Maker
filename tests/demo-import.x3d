@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<Xara3D>
+<Version>7.0.0.442</Version>
+<BackgroundColour><H>620</H><S>420</S><V>100</V></BackgroundColour>
+<ObserverTheta>18</ObserverTheta><ObserverPhi>-25</ObserverPhi>
+<Animated>False</Animated>
+<Text>
+<Font>DejaVu Sans</Font><Bold>True</Bold><ExtrudeDepth>30</ExtrudeDepth><BevelType>5</BevelType>
+<FrontColour><H>520</H><S>750</S><V>850</V></FrontColour>
+<SideColour><H>610</H><S>800</S><V>650</V></SideColour>
+<Char>68</Char><Char>69</Char><Char>83</Char><Char>73</Char><Char>71</Char><Char>78</Char><Char>13</Char>
+<Font>DejaVu Serif</Font><Size>48</Size><Bold>False</Bold><Char>83</Char><Char>116</Char><Char>117</Char><Char>100</Char><Char>105</Char><Char>111</Char>
+</Text>
+</Xara3D>
