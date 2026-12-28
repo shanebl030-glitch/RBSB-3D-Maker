@@ -1,0 +1,111 @@
+#include "tests.h"
+#include "mesh.h"
+#include "xara_import.h"
+#include <QBuffer>
+#include <QDebug>
+#include <algorithm>
+#include <limits>
+#include <cmath>
+#include <set>
+#include <tuple>
+
+namespace {
+int fail(const char *message){qCritical()<<message;return 1;}
+struct Bounds {
+    float left=1e5f,right=-1e5f,bottom=1e5f,top=-1e5f;
+    float ratio()const{return (right-left)/(top-bottom);}
+};
+Bounds bounds(const std::vector<Vertex> &m,bool bottomOnly=false){
+    Bounds b;for(const auto &v:m){if(bottomOnly&&v.py>=0)continue;
+        b.left=std::min(b.left,v.px);b.right=std::max(b.right,v.px);
+        b.bottom=std::min(b.bottom,v.py);b.top=std::max(b.top,v.py);}
+    return b;
+}
+bool valid(const std::vector<Vertex> &m){
+    if(m.empty()||m.size()%3)return false;
+    for(const auto &v:m){
+        for(float a:{v.px,v.py,v.pz,v.nx,v.ny,v.nz})if(!std::isfinite(a))return false;
+        if(std::abs(v.nx*v.nx+v.ny*v.ny+v.nz*v.nz-1)>.01f)return false;
+    }
+    return true;
+}
+bool filledAtOrigin(const std::vector<Vertex> &m){
+    for(size_t i=0;i+2<m.size();i+=3){
+        const auto a=m[i],b=m[i+1],c=m[i+2];
+        if(a.pz<0||b.pz<0||c.pz<0||a.side==1)continue;
+        auto cross=[](Vertex u,Vertex v){return u.px*v.py-u.py*v.px;};
+        float x=cross(a,b),y=cross(b,c),z=cross(c,a);
+        if((x>1e-7f&&y>1e-7f&&z>1e-7f)||(x<-1e-7f&&y<-1e-7f&&z<-1e-7f))return true;
+    }return false;
+}
+XaraImport parse(QByteArray data){QBuffer buffer(&data);buffer.open(QIODevice::ReadOnly);return importXara3D(buffer);}
+}
+int bevelTest(){
+    QFont f("DejaVu Sans",12,QFont::Bold);
+    MeshOptions o;o.depth=.35f;o.bevelWidth=.025f;
+    std::set<std::set<int>> profiles;
+    for(int profile=1;profile<bevelProfiles().size();++profile){
+        o.profile=profile;
+        auto mesh=makeTextMesh("O",f,o);
+        if(!valid(mesh.vertices)||mesh.effectiveBevel<=0||mesh.effectiveBevel>o.bevelWidth||filledAtOrigin(mesh.vertices)){
+            qCritical()<<"Profile failed:"<<profile<<"width:"<<mesh.effectiveBevel;return 1;
+        }
+        std::set<int> heights;bool front=false,back=false,wall=false;
+        for(auto v:mesh.vertices){
+            if(v.side==.4f)heights.insert(qRound(v.pz*100000));
+            if(v.side==0&&v.nz>0)front=true;
+            if(v.side==0&&v.nz<0)back=true;
+            if(v.side==1)wall=true;
+        }
+        if(heights.empty()||!front||!back||!wall)return fail("Missing bevel/caps/wall");
+        profiles.insert(heights);
+    }
+    // Stepped profiles can share elevations but their cross sections differ.
+    if(profiles.size()<10)return fail("Insufficient distinct bevel cross sections");
+    o.profile=2;o.bevelWidth=.20f;
+    auto narrow=makeTextMesh("i8@R",QFont("DejaVu Sans"),o);
+    if(!valid(narrow.vertices)||narrow.effectiveBevel>o.bevelWidth)return fail("Narrow letter clamp");
+    o.bevelWidth=.02f;o.depth=.01f;auto shallow=makeTextMesh("B",f,o);
+    if(!valid(shallow.vertices))return fail("Shallow bevel");
+    for(const auto &v:shallow.vertices)if(std::abs(v.pz)>.00501f)return fail("Bevel extends beyond depth");
+    qInfo()<<"12 bevel profiles, valid normals, front/back/walls, O hole, narrow contours and shallow extrusion passed";
+    return 0;
+}
+int typographyTest(){
+    QFont f("DejaVu Sans",12,QFont::Bold);
+    MeshOptions o;
+    auto a=makeTextMesh("HELLO",f,o);
+    o.tracking=170;auto b=makeTextMesh("HELLO",f,o);
+    if(!valid(a.vertices)||!valid(b.vertices)||bounds(b.vertices).ratio()<=bounds(a.vertices).ratio()*1.05f)return fail("Tracking had no measurable effect");
+    o.tracking=100;
+    auto tight=makeTextMesh("WIDE\nWIDE",f,o);o.lineSpacing=180;auto wide=makeTextMesh("WIDE\nWIDE",f,o);
+    if(!valid(tight.vertices)||!valid(wide.vertices)||bounds(wide.vertices).ratio()>=bounds(tight.vertices).ratio())return fail("Line spacing had no effect");
+    o.lineSpacing=100;o.align=TextAlign::Left;auto left=makeTextMesh("WWWW\nI",f,o);
+    o.align=TextAlign::Right;auto right=makeTextMesh("WWWW\nI",f,o);
+    if(!valid(left.vertices)||!valid(right.vertices)||bounds(left.vertices,true).right>=bounds(right.vertices,true).right-.3f)return fail("Multiline alignment failed");
+    o.align=TextAlign::Center;o.runs={{0,4,"DejaVu Sans",100,true,false},{5,4,"DejaVu Serif",45,false,true}};
+    auto mixed=makeTextMesh("TEXT\nTEXT",f,o);o.runs.clear();auto plain=makeTextMesh("TEXT\nTEXT",f,o);
+    if(!valid(mixed.vertices)||!valid(plain.vertices)||mixed.vertices.size()==plain.vertices.size())return fail("Rich glyph styles had no effect");
+    for(const auto &unicode:{QString::fromUtf8(u8"Á café"),QString::fromUtf8(u8"سلام"),QString::fromUtf8(u8"ﬁ & Ω")}){
+        if(!valid(makeTextMesh(unicode,f,o).vertices))return fail("Unicode shaping failed");
+    }
+    qInfo()<<"Tracking, line spacing, alignment, styled ranges and Unicode glyph tests passed";return 0;
+}
+int importTest(){
+    auto p=parse(R"(<Xara3D><Version>7.0.0.442</Version><BackgroundColour><H>0</H><S>0</S><V>100</V></BackgroundColour>
+<ObserverTheta>19</ObserverTheta><Animated>True</Animated><Text><Font>DejaVu Sans</Font><ExtrudeDepth>25</ExtrudeDepth>
+<FrontColour><H>500</H><S>700</S><V>900</V></FrontColour><Char>65</Char><Char>13</Char>
+<Font>DejaVu Serif</Font><Size>45</Size><ExtrudeDepth>12</ExtrudeDepth><Char>66</Char><Char>937</Char></Text><Thumbnail>ignored</Thumbnail></Xara3D>)");
+    if(!p.ok||p.text!=QString::fromUtf8(u8"A\nBΩ")||p.geometry.runs.size()!=2||
+       p.geometry.runs[1].family!="DejaVu Serif"||p.geometry.runs[1].sizePercent!=45||
+       std::abs(p.geometry.depth-.25f)>.001f||p.rx!=19||p.warnings.size()<3)return fail("Xara token import");
+    if(!valid(makeTextMesh(p.text,p.font,p.geometry).vertices))return fail("Imported text does not generate mesh");
+    for(auto bad:{QByteArray("<X3D/>"),QByteArray("<Xara3D><Text>"),QByteArray("<Xara3D><Text><Char>1114112</Char></Text></Xara3D>"),
+                    QByteArray("<!DOCTYPE Xara3D [<!ENTITY x '65'>]><Xara3D><Text><Char>&x;</Char></Text></Xara3D>"),
+                    QByteArray("<Xara3D><Text><Char>55296</Char></Text></Xara3D>"),
+                    QByteArray("<Xara3D><Text><Char>65</Char></Text></Xara3D><Other/>")}){
+        if(parse(bad).ok)return fail("Malformed or unsafe import accepted");
+    }
+    if(parse(QByteArray(16*1024*1024+1,'x')).ok)return fail("Oversized import accepted");
+    qInfo()<<"Xara import: text, styles, colours, geometry, warnings, Unicode and malformed-input rejection passed";return 0;
+}

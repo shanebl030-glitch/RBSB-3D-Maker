@@ -2,23 +2,29 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 1 — v0.1.0-dev
+## Stage 2A — v0.2.0-dev
 
-Development prototype, not a release. Features: system font selection, multiline text, real extruded glyph meshes with holes, front/side shading, independent three-axis rotation and mouse orbit, zoom, colour selection, and a hardware-accelerated OpenGL preview. No internet required at runtime.
+Development prototype, not a production release.
 
-Not yet implemented: bevels, advanced materials, textures, editable lights, shadows, graphic import, animation, project files, undo, and export. The project does not import proprietary Xara files.
+- Real extruded glyph meshes with holes, shaped font runs, editable multiline text and independent font family, relative size, bold/italic styling on selected text.
+- Tracking, line spacing, alignment, 12 original bevel profiles (plus no bevel), adjustable width with topology protection, face/side/background colour controls.
+- Interactive OpenGL preview, rotation and zoom.
+- Experimental Xara 3D Maker XML `.x3d` import: editable characters and font runs, approximate size, colours, global depth, bevel and view angles. Missing fonts use the system fallback. Import warns about unsupported or approximate settings. This is not standard X3D scene import, and does not overwrite the source.
+- No production release; exact Xara appearance, mixed depths/materials, shadows, lighting, texture and animation import are pending.
+
+Not yet implemented: remaining bevel profiles, advanced materials, textures, editable lights, shadows, vector shape import, animation, native project files, app-wide undo, and export.
 
 ## Build on Linux Mint
 
 ```sh
-sudo apt install build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev libglu1-mesa-dev
+sudo apt install build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev libglu1-mesa-dev libpolyclipping-dev
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ./build/rbsb-3d-maker
 ```
 
-GitHub Actions builds the project, runs geometry tests and a software OpenGL smoke test under Xvfb, and generates an installable development package. Real Intel/NVIDIA/AMD driver validation is a separate hardware acceptance gate. No production release without owner approval.
+GitHub Actions builds the project, runs geometry, bevel, typography and import tests and software OpenGL smoke tests under Xvfb, and generates an installable development package. Real Intel/NVIDIA/AMD driver validation is a separate hardware acceptance gate. No production release without owner approval.
 
-See [development roadmap](docs/ROADMAP.md).
+See [development roadmap](docs/ROADMAP.md). The Xara import fixture is synthetic and does not contain a user's private artwork or project.
 
 License decision is pending owner approval; public visibility does not grant a software license.
