@@ -1,0 +1,21 @@
+# Development roadmap
+
+Linux Mint 22 first; Windows later. Original interface, artwork and rendering code. Feature parity is a functional goal, not a commitment to file-format or visual identity.
+
+| Stage | Acceptance gate |
+|---|---|
+| 1: 0.1.0 | Native Qt 6, correct extruded glyph geometry including holes, live preview, font selection and interactive view. CI geometry and GL smoke tests. |
+| 2 | Shaped rich text, individual-character editing, font spacing and alignment, 33 or more original bevel profiles, consistent normals and watertight geometry. |
+| 3 | Independent face/edge materials, matte/gloss/metal/glass, texture mapping with scaling and rotation. |
+| 4 | Three adjustable lights, interactive controls, soft shadows, backgrounds, camera controls and wireframe. |
+| 5 | Design shapes, boards, cut-outs, outlines and SVG import; style picker and original presets. |
+| 6 | Timeline and whole-object/per-character rotate, swing, ripple, pulse, fade, step and scrolling; multiple pages; deterministic animation. |
+| 7 | Image export with alpha and explicit resolution, PNG/GIF/JPEG/BMP/ICO; MP4/WebM/GIF/WebP animation; transparent PNG sequences and supported alpha video codecs. |
+| 8 | Editable project format, undo/redo, autosave and recovery, original templates, keyboard shortcuts, accessibility and high-DPI. |
+| 9 | QA, performance, 4K/8K outputs, Intel/NVIDIA/AMD hardware testing, packaging and approval before production release. |
+
+Compatibility with Xara formats and legacy SWF/Windows screensavers is not assumed. Investigate separately; modern equivalents are preferred.
+
+## QA policy
+
+Develop in feature branches and draft pull requests; CI is evidence, not a substitute for physical GPU acceptance. No merging release candidates or publishing production packages without owner approval. Track defects and distinguish implemented, tested, and pending features. Do not redistribute proprietary Xara assets.
