@@ -319,6 +319,7 @@ private:
 };
 namespace {
 constexpr int FAMILY=QTextFormat::UserProperty+1,SIZE=FAMILY+1;
+constexpr int MaxBevelWidth=36; // UI units; 36.0 corresponds to .036 mesh units.
 QTextCharFormat charFormat(const TextStyleRun &style){
     QTextCharFormat fmt;
     fmt.setProperty(FAMILY,style.family);fmt.setProperty(SIZE,style.sizePercent);
@@ -331,7 +332,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.2.6");
+        setWindowTitle("RBSB 3D Maker • Development 0.2.7");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -358,7 +359,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.6 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.7 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -407,11 +408,13 @@ public:
             auto *panel=new QWidget;auto *layout=new QVBoxLayout(panel);layout->setContentsMargins(12,14,12,12);layout->setSpacing(12);
             scroll->setWidget(panel);toolbox->addItem(scroll,toolIcon(index),title);return layout;
         };
-        auto slider=[&](QFormLayout *form,const QString &label,int min,int max,int val){
+        auto slider=[&](QFormLayout *form,const QString &label,int min,int max,int val,int decimals=0,QLabel **out=nullptr){
             auto *s=new QSlider(Qt::Horizontal);s->setRange(min,max);s->setValue(val);
-            auto *readout=new QLabel(QString::number(val));readout->setMinimumWidth(32);readout->setAlignment(Qt::AlignRight);
+            auto format=[decimals](int n){return QString::number(double(n),'f',decimals);};
+            auto *readout=new QLabel(format(val));readout->setMinimumWidth(decimals?44:32);readout->setAlignment(Qt::AlignRight);
+            if(out)*out=readout;
             auto *row=new QHBoxLayout;row->addWidget(s,1);row->addWidget(readout);form->addRow(label,row);
-            connect(s,&QSlider::valueChanged,readout,[=](int n){readout->setText(QString::number(n));});return s;
+            connect(s,&QSlider::valueChanged,readout,[=](int n){readout->setText(format(n));});return s;
         };
         auto *textPanel=page(0,"Text editing");
         edit=new QTextEdit;edit->setAcceptRichText(false);edit->setPlaceholderText("Enter text");edit->setMinimumHeight(150);
@@ -435,21 +438,21 @@ public:
         auto *bevelPanel=page(2,"Bevel profile");
         profiles=new QComboBox;profiles->addItems(bevelProfiles());profiles->setCurrentIndex(2);
         bevelPanel->addWidget(profiles);
-        auto *bfm=new QFormLayout;bevelPanel->addLayout(bfm);bevel=slider(bfm,"Width",0,150,35);
+        auto *bfm=new QFormLayout;bevelPanel->addLayout(bfm);bevel=slider(bfm,"Width",0,MaxBevelWidth,35,1,&bevelReadout);
+        bevel->setToolTip("Bevel width: 0.0–36.0. Thin contours are protected automatically.");
         view->geometry.profile=2;view->geometry.bevelWidth=.035f;
         effective=new QLabel;effective->setWordWrap(true);effective->setAlignment(Qt::AlignTop|Qt::AlignLeft);
-        effective->setMinimumHeight(effective->fontMetrics().lineSpacing()*4+8);
+        effective->setMinimumHeight(effective->fontMetrics().lineSpacing()+4);
+        effective->setToolTip("The bevel is safely reduced when the requested width would collapse a glyph's outline or holes.");
         bevelPanel->addWidget(effective);bevelPanel->addStretch();
         connect(profiles,&QComboBox::currentIndexChanged,this,[this](int v){view->geometry.profile=v;view->rebuild();});
         connect(bevel,&QSlider::valueChanged,this,[this](int v){view->geometry.bevelWidth=v/1000.f;view->rebuild();});
         connect(view,&Viewport::geometryChanged,this,[this](float width,int vertices,int usedQuality,int outlineVertices){
             if(!vertices){effective->setText("No outline to display");statusBar()->showMessage("No geometry");return;}
-            const bool limited=view->geometry.profile&&view->geometry.bevelWidth>width+.0001f;
+            // Keep topology protection in the mesh engine. Report the actual
+            // width calmly rather than displaying a warning during editing.
             if(!view->geometry.profile)effective->setText("No bevel applied.");
-            else if(limited)effective->setText(QString("Applied width: %1 of %2.\nReduced to protect thin strokes and letter openings.")
-                .arg(width*1000,0,'f',1).arg(view->geometry.bevelWidth*1000,0,'f',0));
             else effective->setText(QString("Applied width: %1").arg(width*1000,0,'f',1));
-            effective->setToolTip("The bevel is safely reduced when the requested width would collapse a glyph's outline or holes.");
             const QStringList qualityNames{"Preview","High","Ultra"};
             const QString used=qualityNames.value(usedQuality,"Unknown");
             const QString reduced=usedQuality<int(view->geometry.quality)?" (reduced for long text)":"";
@@ -546,6 +549,41 @@ public:
         qInfo()<<"High and Ultra render close-up passed; visible samples:"<<lit;
         return true;
     }
+    bool checkBevelControls(const QString &screenshot){
+        auto fail=[](const QString &reason){qCritical()<<"Bevel controls failed:"<<reason;return false;};
+        resize(1280,800);selectInspector(2);QApplication::processEvents();
+        if(!view->ready||bevel->minimum()!=0||bevel->maximum()!=MaxBevelWidth||bevelReadout->text()!="35.0")
+            return fail("initial slider bounds or decimal readout");
+        QObject observer;float applied=-1;int vertices=0;
+        connect(view,&Viewport::geometryChanged,&observer,[&](float w,int n,int,int){applied=w;vertices=n;});
+        auto render=[&](){
+            view->rebuild();auto im=view->grabFramebuffer();QApplication::processEvents();
+            return !im.isNull()&&vertices>0;
+        };
+        auto matchesApplied=[&](){
+            return applied>=0&&effective->text()==QString("Applied width: %1").arg(applied*1000,0,'f',1);
+        };
+        bevel->setValue(150); // Programmatic overshoot must obey the same cap as mouse/keyboard.
+        if(!render()||bevel->value()!=MaxBevelWidth||bevelReadout->text()!="36.0"||
+           std::abs(view->geometry.bevelWidth-.036f)>1e-6f||applied>view->geometry.bevelWidth+1e-6f||!matchesApplied())
+            return fail("maximum clamp or applied-width readout");
+        if(!screenshot.isEmpty()&&!grab().save(screenshot))return fail("screenshot");
+        const float headlineWidth=applied;
+        // A tiny counter in mixed-size text must still be protected at the cap.
+        edit->blockSignals(true);edit->clear();auto c=edit->textCursor();
+        c.insertText("RBSB\n",charFormat(TextStyleRun{0,5,"DejaVu Sans",100,true,false}));
+        c.insertText("O",charFormat(TextStyleRun{5,1,"DejaVu Sans",10,false,false}));
+        edit->setTextCursor(c);edit->blockSignals(false);syncText();
+        if(!render()||applied>=.036f-.0001f||!matchesApplied())return fail("thin-glyph protection or quiet readout");
+        const float thinWidth=applied;
+        bevel->setValue(0);
+        if(!render()||applied!=0||bevelReadout->text()!="0.0"||!matchesApplied())return fail("zero width");
+        bevel->setValue(MaxBevelWidth);profiles->setCurrentIndex(0);
+        if(!render()||applied!=0||effective->text()!="No bevel applied.")return fail("no bevel profile");
+        qInfo()<<"Bevel controls passed: 0.0–36.0, headline applied"<<headlineWidth*1000
+               <<", tiny counter applied"<<thinWidth*1000<<", zero and no bevel.";
+        return true;
+    }
     bool checkTipWorkspace(const QString &high,const QString &ultra){
         // Match the reported cyan RBSB rounded bevel, with the lower S
         // terminal facing the camera, at a larger real viewport.
@@ -553,7 +591,7 @@ public:
         if(!view->ready)return false;
         view->color=view->flank=view->edgeColour=view->backColour=QColor("#37b9d1");
         view->background=QColor("#080a0d");syncColours();
-        profiles->setCurrentIndex(2);bevel->setValue(56);
+        profiles->setCurrentIndex(2);bevel->setValue(MaxBevelWidth);
         view->rx=15;view->ry=25;view->rz=0;view->zoom=3.0f;refreshAngles();
         auto shot=[&](int q,const QString &file){
             quality->setCurrentIndex(q);view->rebuild();QApplication::processEvents();
@@ -768,8 +806,13 @@ public:
         auto cursor=edit->textCursor();
         for(const auto &r:project.geometry.runs)cursor.insertText(project.text.mid(r.start,r.length),charFormat(r));
         edit->setTextCursor(cursor);edit->blockSignals(false);
-        view->font=project.font;view->geometry=project.geometry;quality->setCurrentIndex(int(view->geometry.quality));
-        depth->setValue(qRound(project.geometry.depth*100));profiles->setCurrentIndex(project.geometry.profile);bevel->setValue(qRound(project.geometry.bevelWidth*1000));
+        view->font=project.font;view->geometry=project.geometry;
+        // Clamp the imported value as well as the widget, including when the
+        // slider is already at its maximum and emits no valueChanged signal.
+        view->geometry.bevelWidth=std::clamp(project.geometry.bevelWidth,0.f,MaxBevelWidth/1000.f);
+        quality->setCurrentIndex(int(view->geometry.quality));
+        depth->setValue(qRound(project.geometry.depth*100));profiles->setCurrentIndex(project.geometry.profile);bevel->setValue(qRound(view->geometry.bevelWidth*1000));
+        view->geometry.bevelWidth=bevel->value()/1000.f;
         spacing->setValue(qRound(project.geometry.lineSpacing));track->setValue(qRound(project.geometry.tracking));align->setCurrentIndex(int(project.geometry.align));
         view->rx=project.rx;view->ry=project.ry;view->rz=project.rz;view->fit();
         view->color=project.face;view->flank=project.side;view->edgeColour=project.side;view->backColour=project.face;view->background=project.background;
@@ -823,7 +866,7 @@ private:
         }
         return QIcon(pix);
     }
-    QComboBox *align,*profiles,*quality;QLabel *effective;
+    QComboBox *align,*profiles,*quality;QLabel *effective,*bevelReadout;
     ColourInspector *colourInspector;
     bool styleSync=false;
     void applyFormat(const QTextCharFormat &fmt){
@@ -914,6 +957,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--export-smoke")){
         const int i=args.indexOf("--export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkExportWorkspace(args.value(i+1))?0:10);});
+    }
+    if(args.contains("--bevel-control-smoke")){
+        const int i=args.indexOf("--bevel-control-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkBevelControls(args.value(i+1))?0:12);});
     }
     if(args.contains("--tip-smoke")){
         const int i=args.indexOf("--tip-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTipWorkspace(args.value(i+1),args.value(i+2))?0:9);});
