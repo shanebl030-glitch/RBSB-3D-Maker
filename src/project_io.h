@@ -3,7 +3,7 @@
 #include <QByteArray>
 #include <QPointF>
 
-// Version 5 adds independent panel surfaces, materials, textures and profiles; versions 1–4 remain readable.
+// Schema 8 adds selected-surface textures and tint. Earlier project schemas remain readable.
 struct NativeProject {
     QString text;
     QFont font=QFont("DejaVu Sans",12,QFont::Bold);
@@ -21,3 +21,4 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
 bool readNativeProject(const QString &path,NativeProject &project,QString &error);
 bool writeNativeProject(const QString &path,const NativeProject &project,QString &error);
 int nativeProjectTest();
+

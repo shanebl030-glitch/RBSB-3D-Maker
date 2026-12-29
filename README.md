@@ -2,6 +2,10 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
+## v0.7.0-dev3 — selected lettering textures
+
+Highlight characters in the Text tool, then open Textures. Automatic scope uses selected text when highlighted and otherwise the all-lettering defaults; Selected text only prevents accidental edits without a selection. All lettering edits the inherited defaults, and Panel remains a separate object target. Each selected surface can have a separate embedded image, Angle (degrees), tile size, X/Y offset, bump, enable and optional Tint. The thumbnail rotates with the angle. Remove texture suppresses an inherited texture on those characters; Use all-lettering texture restores inheritance. Mixed-image selection transforms preserve individual images. Schema 8 stores selected assets by digest once per image and retains the previous project versions when selection textures/tint are unused. On GPU the texture pool is bounded and reused across mesh batches and export tiles.
+
 ## Stage 4A — v0.7.0-dev2 (cast shadows)
 
 The dedicated Shadows inspector and left quick-tool now include optional independent cast shadows with colour, opacity, softness, direction (azimuth/elevation), and backdrop distance/toggle. A directional depth map uses the actual scene mesh, so raised text and bevels can cast onto a board and a cut-out or border retains open shadow paths. The preview uses a 1024-pixel shadow map, raster export up to 4096 pixels (bounded by graphics hardware), with a receiver-plane-corrected radial Gaussian filter (48 taps preview / 96 export), and all tiles share one map and full-output camera. Transparent exports preserve the backdrop shadow's partial alpha. The first increment uses filtered shadow maps, not ray tracing or transparent-material transmission. Floor reflections, ambient occlusion, environment maps and extra background modes remain future stages. Existing projects default to disabled shadows. Changed shadow settings use schema 7; unchanged settings retain schema 5/6 compatibility.

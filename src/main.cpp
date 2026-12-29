@@ -211,7 +211,7 @@ public:
     }
     ~Viewport() override {
         if(ready && context() && context()->isValid()) {
-            makeCurrent(); glDeleteTextures(2*TextureCount,textureIds.data()); glDeleteTextures(1,&shadowTexture); glDeleteFramebuffers(1,&shadowFbo); depthProgram.removeAllShaders(); backdropProgram.removeAllShaders(); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
+            makeCurrent(); glDeleteTextures(2*TextureCount,textureIds.data()); for(const auto &t:gpuTextures)glDeleteTextures(1,&t.id); glDeleteTextures(1,&shadowTexture); glDeleteFramebuffers(1,&shadowFbo); depthProgram.removeAllShaders(); backdropProgram.removeAllShaders(); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
         }
     }
     void rebuild(){dirty=true;update();}
@@ -461,7 +461,7 @@ uniform sampler2D textureBack;
 uniform sampler2D textureBevel;
 uniform sampler2D textureSide;
 uniform vec4 textureTransform[4]; // tile size, rotation, X/Y offset
-uniform vec4 textureSettings[4];  // enabled, bump, image H/W aspect, reserved
+uniform vec4 textureSettings[4];  // enabled, bump, image H/W aspect, tint flag
 uniform vec3 lightDirection[3];
 uniform vec3 lightEnergy[3];
 uniform float ambient;
@@ -554,7 +554,7 @@ vec4 texel=vec4(0);
 if(useSurfaceTextures&&textureSettings[textureIndex].x>.5){
     vec3 localNormal=normalize(transpose(normalMatrix)*n);
     texel=surfaceTile(textureIndex,localNormal);
-    diffuse=mix(diffuse,texel.rgb,texel.a);
+    diffuse=mix(diffuse,textureSettings[textureIndex].w>.5?diffuse*texel.rgb:texel.rgb,texel.a);
     float bump=textureSettings[textureIndex].y;
     if(bump>0.0){
         float height=dot(texel.rgb,vec3(.2126,.7152,.0722))*texel.a;
@@ -588,7 +588,10 @@ if(finish!=0){
         c=tint*(vec3(ambient*.25)+env*.92)+glint+spec*.48;
         c+=mix(tint,vec3(1),.48)*fresnel*.17*energy/.90;
     }else if(finish==2){
-        if(frontFace)diffuse=mix(mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y)),texel.rgb,texel.a);
+        if(frontFace){
+            vec3 gradient=mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y));
+            diffuse=mix(gradient,textureSettings[textureIndex].w>.5?gradient*texel.rgb:texel.rgb,texel.a);
+        }
         c=diffuse*(vec3(ambient*1.636)+direct*.91)+spec*.64;
     }else if(finish==3){
         float phase=6.2831853*(r.x*.72+r.y*.54+uv.y*.42+uv.x*.18);
@@ -673,7 +676,10 @@ if(finish!=0){
         // Matte surfaces intentionally suppress specular reflections.
         c=diffuse*(vec3(ambient)+direct*.94)+spec*.025;
     }else{
-        if(frontFace)diffuse=mix(mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y)),texel.rgb,texel.a);
+        if(frontFace){
+            vec3 gradient=mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y));
+            diffuse=mix(gradient,textureSettings[textureIndex].w>.5?gradient*texel.rgb:texel.rgb,texel.a);
+        }
         c=diffuse*(vec3(ambient*1.27)+direct*.89)+spec*.92+env*.13;
         c+=energy*fresnel*.14/.90;
     }
@@ -967,30 +973,48 @@ private:
     QOpenGLBuffer buffer{QOpenGLBuffer::VertexBuffer};
     QOpenGLVertexArrayObject vao;
     std::array<GLuint,2*TextureCount> textureIds{};
-    std::array<QByteArray,2*TextureCount> uploadedTextures{};
+    struct GpuTexture{QByteArray digest;GLuint id=0;qint64 bytes=0;quint64 used=0;};
+    std::vector<GpuTexture> gpuTextures;
+    quint64 textureClock=0;
+    qint64 gpuTextureBytes=0;
+    GLuint cachedTexture(const SurfaceTexture &t,const std::array<GLuint,TextureCount> &protectedIds){
+        for(auto &item:gpuTextures)if(item.digest==t.digest){item.used=++textureClock;return item.id;}
+        const qint64 bytes=qint64(t.image.width())*t.image.height()*4*4/3;
+        constexpr qint64 limit=128ll*1024*1024;
+        while((gpuTextureBytes+bytes>limit||gpuTextures.size()>=32)&&!gpuTextures.empty()){
+            auto oldest=gpuTextures.end();
+            for(auto it=gpuTextures.begin();it!=gpuTextures.end();++it){
+                if(std::find(protectedIds.begin(),protectedIds.end(),it->id)!=protectedIds.end())continue;
+                if(oldest==gpuTextures.end()||it->used<oldest->used)oldest=it;
+            }
+            if(oldest==gpuTextures.end())break;
+            glDeleteTextures(1,&oldest->id);gpuTextureBytes-=oldest->bytes;gpuTextures.erase(oldest);
+        }
+        GLuint id=0;glGenTextures(1,&id);glBindTexture(GL_TEXTURE_2D,id);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        const auto image=t.image.convertToFormat(QImage::Format_RGBA8888).mirrored();
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width(),image.height(),0,GL_RGBA,GL_UNSIGNED_BYTE,image.constBits());
+        glGenerateMipmap(GL_TEXTURE_2D);
+        gpuTextures.push_back({t.digest,id,bytes,++textureClock});gpuTextureBytes+=bytes;return id;
+    }
     void bindSurfaceTextures(const TextureSet &textures,bool panel){
         static const char *names[]={"textureFront","textureBack","textureBevel","textureSide"};
-        std::array<QVector4D,TextureCount> transform,settings;
+        std::array<QVector4D,TextureCount> transform,settings;std::array<GLuint,TextureCount> protectedIds{};
         glPixelStorei(GL_UNPACK_ALIGNMENT,1);
         for(int i=0;i<TextureCount;++i){
             const auto &t=textures[size_t(i)];const size_t slot=size_t(i+(panel?TextureCount:0));
-            glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,textureIds[slot]);
-            if(t.active()&&uploadedTextures[slot]!=t.digest){
-                // QImage origin is top-left; OpenGL UV origin is bottom-left.
-                const auto image=t.image.convertToFormat(QImage::Format_RGBA8888).mirrored();
-                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width(),image.height(),0,GL_RGBA,
-                    GL_UNSIGNED_BYTE,image.constBits());
-                glGenerateMipmap(GL_TEXTURE_2D);uploadedTextures[slot]=t.digest;
-            }
+            glActiveTexture(GL_TEXTURE0+i);
+            const auto id=t.active()?cachedTexture(t,protectedIds):textureIds[slot];
+            protectedIds[size_t(i)]=id;glBindTexture(GL_TEXTURE_2D,id);
             program.setUniformValue(names[i],i);
             transform[size_t(i)]=QVector4D(t.scale/100.f,t.rotation*.017453292519943295f,t.offsetX/100.f,t.offsetY/100.f);
             settings[size_t(i)]=QVector4D(t.active()?1.f:0.f,t.bump/100.f,
-                t.image.isNull()?1.f:float(t.image.height())/t.image.width(),0);
+                t.image.isNull()?1.f:float(t.image.height())/t.image.width(),t.tint?1.f:0.f);
         }
         program.setUniformValueArray("textureTransform",transform.data(),TextureCount);
         program.setUniformValueArray("textureSettings",settings.data(),TextureCount);
-        glPixelStorei(GL_UNPACK_ALIGNMENT,4);
-        glActiveTexture(GL_TEXTURE0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT,4);glActiveTexture(GL_TEXTURE0);
     }
     void unbindSurfaceTextures(){
         for(int i=0;i<TextureCount;++i){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,0);}
@@ -1060,7 +1084,7 @@ private:
         program.setUniformValue("ambient",rig.ambient);
         program.setUniformValue("transparentOutput",transparent);
         program.setUniformValue("background",rgb(style.background));
-        int boundTarget=-1;
+        int boundTarget=-1;TextureSet boundTextures;bool texturesBound=false;
         program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
         program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
         program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
@@ -1073,8 +1097,14 @@ private:
                 program.setUniformValue("reflections",material.reflections/100.f);
                 program.setUniformValue("transmission",material.transmission/100.f);
                 program.setUniformValue("indexOfRefraction",material.ior/100.f);
-                bindSurfaceTextures(batch.support?opts.design.textures:style.textures,batch.support);
                 boundTarget=targetIndex;
+            }
+            auto effectiveTextures=batch.support?opts.design.textures:style.textures;
+            if(!batch.support)for(int i=0;i<TextureCount;++i){
+                const auto &o=batch.style.textures[size_t(i)];if(o.assigned)effectiveTextures[size_t(i)]=o.texture;
+            }
+            if(!texturesBound||effectiveTextures!=boundTextures){
+                bindSurfaceTextures(effectiveTextures,batch.support);boundTextures=std::move(effectiveTextures);texturesBound=true;
             }
             const float height=std::min(batch.effectiveBevel,batch.depth*.45f);
             program.setUniformValue("roundedBevel",batch.profile==2&&height>0);
@@ -1102,6 +1132,7 @@ private:
 namespace {
 constexpr int FAMILY=QTextFormat::UserProperty+1,SIZE=FAMILY+1;
 constexpr int PART_DEPTH=SIZE+1,PART_WIDTH=PART_DEPTH+1,PART_PROFILE=PART_WIDTH+1,PART_FINISH=PART_PROFILE+1,PART_COLOUR=PART_FINISH+1;
+constexpr int PART_TEXTURE=PART_COLOUR+5;
 constexpr int MaxBevelWidth=36; // UI units; 36.0 corresponds to .036 mesh units.
 QTextCharFormat charFormat(const TextStyleRun &style){
     QTextCharFormat fmt;
@@ -1113,6 +1144,8 @@ QTextCharFormat charFormat(const TextStyleRun &style){
     if(style.part.profile>=0)fmt.setProperty(PART_PROFILE,style.part.profile);
     if(style.part.finish>=0)fmt.setProperty(PART_FINISH,style.part.finish);
     for(int i=0;i<5;++i)if(style.part.colours[size_t(i)].isValid())fmt.setProperty(PART_COLOUR+i,style.part.colours[size_t(i)]);
+    for(int i=0;i<TextureCount;++i)if(style.part.textures[size_t(i)].assigned)
+        fmt.setProperty(PART_TEXTURE+i,QVariant::fromValue(style.part.textures[size_t(i)]));
     return fmt;
 }
 PartStyle partFormat(const QTextCharFormat &fmt){
@@ -1120,6 +1153,7 @@ PartStyle partFormat(const QTextCharFormat &fmt){
     auto value=[&](int key){return fmt.hasProperty(key)?fmt.property(key).toInt():-1;};
     p.depth=value(PART_DEPTH);p.width=value(PART_WIDTH);p.profile=value(PART_PROFILE);p.finish=value(PART_FINISH);
     for(int i=0;i<5;++i)p.colours[size_t(i)]=fmt.property(PART_COLOUR+i).value<QColor>();
+    for(int i=0;i<TextureCount;++i)p.textures[size_t(i)]=fmt.property(PART_TEXTURE+i).value<TextureOverride>();
     return p;
 }
 }
@@ -1284,8 +1318,8 @@ public:
         auto initial=TextStyleRun{};initial.family=view->font.family();initial.bold=true;
         edit->textCursor().insertText(view->text,charFormat(initial));syncText();
         connect(edit,&QTextEdit::textChanged,this,[this]{syncText();});
-        connect(edit,&QTextEdit::cursorPositionChanged,this,[this]{refreshStyleControls();refreshPartControls();});
-        connect(edit,&QTextEdit::selectionChanged,this,[this]{refreshPartControls();});
+        connect(edit,&QTextEdit::cursorPositionChanged,this,[this]{refreshStyleControls();refreshPartControls();syncTextureControls();});
+        connect(edit,&QTextEdit::selectionChanged,this,[this]{refreshPartControls();syncTextureControls();});
         connect(fonts,&QFontComboBox::currentFontChanged,this,[this](const QFont &f){QTextCharFormat fmt;fmt.setProperty(FAMILY,f.family());fmt.setFontFamilies({f.family()});applyFormat(fmt);});
         connect(bold,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontWeight(b?QFont::Bold:QFont::Normal);applyFormat(fmt);});
         connect(italic,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontItalic(b);applyFormat(fmt);});
@@ -1518,6 +1552,7 @@ public:
         connect(clearPart,&QPushButton::clicked,this,[this]{
             QTextCharFormat fmt;for(int k=PART_DEPTH;k<=PART_FINISH;++k)fmt.setProperty(k,-1);
             for(int k=0;k<5;++k)fmt.setProperty(PART_COLOUR+k,QColor());
+            for(int k=0;k<TextureCount;++k)fmt.setProperty(PART_TEXTURE+k,QVariant::fromValue(TextureOverride{}));
             applyPartFormat(fmt);
         });
         auto *materialsPanel=page(7,"Advanced materials");
@@ -1553,40 +1588,55 @@ public:
         materialsPanel->addStretch();syncAdvancedMaterial();
         auto *texturesPanel=page(8,"Surface textures");
         auto *textureForm=new QFormLayout;texturesPanel->addLayout(textureForm);
+        textureScope=new QComboBox;textureScope->addItems({"Automatic","Selected text only","All lettering"});
+        textureForm->addRow("Apply to",textureScope);
+        textureScopeLabel=new QLabel;textureScopeLabel->setWordWrap(true);textureScopeLabel->setTextFormat(Qt::PlainText);
+        texturesPanel->addWidget(textureScopeLabel);
+        connect(textureScope,&QComboBox::currentIndexChanged,this,[this]{syncTextureControls();});
         textureTarget=new QComboBox;textureTarget->addItems({"Front face","Back face","Bevel","Extrusion"});
         textureForm->addRow("Surface",textureTarget);
-        textureEnabled=new QCheckBox("Enable texture");texturesPanel->addWidget(textureEnabled);
+        auto *textureChecks=new QHBoxLayout;
+        textureEnabled=new QCheckBox("Texture");textureChecks->addWidget(textureEnabled);
+        textureTint=new QCheckBox("Tint");textureTint->setToolTip("Blend the texture with the surface colour instead of replacing it.");textureChecks->addWidget(textureTint);
+        texturesPanel->addLayout(textureChecks);
         textureThumbnail=new QLabel;textureThumbnail->setMinimumHeight(100);textureThumbnail->setAlignment(Qt::AlignCenter);
         texturesPanel->addWidget(textureThumbnail);
         textureName=new QLabel;textureName->setTextFormat(Qt::PlainText);textureName->setWordWrap(true);texturesPanel->addWidget(textureName);
-        auto *importTexture=new QPushButton("Import image…");texturesPanel->addWidget(importTexture);
+        textureImportButton=new QPushButton("Load texture…");texturesPanel->addWidget(textureImportButton);
         texturePresets=new QComboBox;texturePresets->addItems(texturePresetNames());textureForm->addRow("Preset",texturePresets);
-        auto *applyTexture=new QPushButton("Apply preset");texturesPanel->addWidget(applyTexture);
-        auto *removeTexture=new QPushButton("Remove texture");texturesPanel->addWidget(removeTexture);
+        textureApplyButton=new QPushButton("Apply preset");texturesPanel->addWidget(textureApplyButton);
+        textureRemoveButton=new QPushButton("Remove texture");texturesPanel->addWidget(textureRemoveButton);
+        textureInheritButton=new QPushButton("Use all-lettering texture");texturesPanel->addWidget(textureInheritButton);
+        textureInheritButton->setToolTip("Remove the selected characters’ override and restore the shared lettering texture.");
         auto *textureOptions=new QFormLayout;texturesPanel->addLayout(textureOptions);
         auto spin=[&](const QString &label,int min,int max,const QString &suffix){
-            auto *field=new QSpinBox;field->setRange(min,max);field->setSuffix(suffix);textureOptions->addRow(label,field);return field;
+            auto *field=new QSpinBox;field->setRange(min,max);field->setSuffix(suffix);field->setKeyboardTracking(false);textureOptions->addRow(label,field);return field;
         };
-        textureScale=spin("Tile size",10,400,"%");textureRotation=spin("Rotation",-180,180,"°");
+        textureScale=spin("Tile size",10,400,"%");textureRotation=spin("Angle",-180,180,"°");
         textureX=spin("Offset X",-200,200,"%");textureY=spin("Offset Y",-200,200,"%");
         textureBump=spin("Bump",0,100,"%");
         textureScale->setToolTip("100% uses one texture tile per artwork height. Lower values repeat more often.");
+        textureRotation->setToolTip("Texture rotation in degrees. The image preview rotates with this value.");
         textureBump->setToolTip("Brightness-based surface relief. Does not change the text geometry.");
         connect(textureTarget,&QComboBox::currentIndexChanged,this,[this]{syncTextureControls();});
         connect(textureEnabled,&QCheckBox::toggled,this,[this](bool on){
-            if(!textureSync){currentTexture().enabled=on&&!currentTexture().image.isNull();view->update();}
+            if(!textureSync)mutateTexture([on](SurfaceTexture &t){if(!t.image.isNull())t.enabled=on;},true);
         });
-        connect(importTexture,&QPushButton::clicked,this,[this]{
+        connect(textureTint,&QCheckBox::toggled,this,[this](bool on){
+            if(!textureSync)mutateTexture([on](SurfaceTexture &t){t.tint=on;},true);
+        });
+        connect(textureImportButton,&QPushButton::clicked,this,[this]{
             const auto path=QFileDialog::getOpenFileName(this,"Import raster texture",{},"Images (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)");
             if(!path.isEmpty()&&!loadTextureFile(path))QMessageBox::warning(this,"Texture import",textureError);
         });
-        connect(applyTexture,&QPushButton::clicked,this,[this]{
+        connect(textureApplyButton,&QPushButton::clicked,this,[this]{
             if(!applyTexturePreset(texturePresets->currentIndex()))QMessageBox::warning(this,"Texture preset",textureError);
         });
-        connect(removeTexture,&QPushButton::clicked,this,[this]{currentTexture()=SurfaceTexture{};syncTextureControls();view->update();});
+        connect(textureRemoveButton,&QPushButton::clicked,this,[this]{mutateTexture([](SurfaceTexture &t){t=SurfaceTexture{};});});
+        connect(textureInheritButton,&QPushButton::clicked,this,[this]{mutateTexture([](SurfaceTexture &){},false,true);});
         auto editTexture=[this](QSpinBox *field,int SurfaceTexture::*member){
             connect(field,&QSpinBox::valueChanged,this,[this,member](int v){
-                if(!textureSync){currentTexture().*member=v;view->update();}
+                if(!textureSync)mutateTexture([member,v](SurfaceTexture &t){t.*member=v;},true);
             });
         };
         editTexture(textureScale,&SurfaceTexture::scale);editTexture(textureRotation,&SurfaceTexture::rotation);
@@ -2364,6 +2414,111 @@ public:
         opt.transparent=true;const auto alpha=view->renderExport(opt);
         if(!alpha.error.isEmpty()||alpha.image.isNull()||alpha.image.pixelColor(0,0).alpha()!=0)return fail("transparent metal export");
         qInfo()<<"Templates passed:"<<presets.size()<<"real previews and exports, category/search filters, gallery selection/cancel, style preservation, template font, gradient editing and transparency";
+        return true;
+    }
+    bool checkSelectedTextureWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Selected texture QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(0,2);
+        auto p=captureProject();p.text="RBSB";p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        p.geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}}};p.geometry.design=DesignSettings{};
+        p.geometry.profile=0;p.geometry.bevelWidth=0;p.geometry.tracking=125;
+        p.look.front=QColor("#e7e7eb");p.look.sides=QColor("#81858d");p.look.finish=SurfaceFinish::Classic;
+        p.look.textures=TextureSet{};p.angles={0,0,0};p.fitAngles=p.angles;p.zoom=1;p.pan={};
+        applyNativeState(p);selectInspector(8);settle();resetHistory();
+        textureTarget->setCurrentIndex(0);textureScope->setCurrentIndex(0);
+        RasterOptions opt;opt.size={960,480};opt.transparent=true;opt.antialias=false;
+        auto render=[&](const QString &name=QString()){
+            auto r=view->renderExport(opt);if(!r.error.isEmpty()||r.image.isNull())return QImage{};
+            if(!name.isEmpty()&&!r.image.save(path(name)))return QImage{};return r.image;
+        };
+        auto baseline=render("untextured.png");
+        if(baseline.isNull())return fail("baseline");
+        // Derive separate glyph spans from the baseline alpha. The controlled
+        // non-overlapping font and straight camera let QA prove isolation
+        // by checking the actual output pixels, not only the saved settings.
+        std::vector<QPair<int,int>> spans;int start=-1;
+        for(int x=0;x<baseline.width();++x){
+            bool occupied=false;for(int y=0;y<baseline.height();++y)if(qAlpha(baseline.pixel(x,y))>0){occupied=true;break;}
+            if(occupied&&start<0)start=x;
+            if(!occupied&&start>=0){spans.push_back({start,x});start=-1;}
+        }
+        if(start>=0)spans.push_back({start,baseline.width()});
+        if(spans.size()!=4)return fail("four isolated glyph spans");
+        auto changes=[&](const QImage &a,const QImage &b,int index){
+            if(a.isNull()||b.isNull()||a.size()!=b.size())return -1;
+            int n=0;const auto span=spans[size_t(index)];
+            for(int y=0;y<a.height();++y)for(int x=span.first;x<span.second;++x){
+                const auto l=a.pixel(x,y),r=b.pixel(x,y);
+                if(std::abs(qRed(l)-qRed(r))+std::abs(qGreen(l)-qGreen(r))+std::abs(qBlue(l)-qBlue(r))+std::abs(qAlpha(l)-qAlpha(r))>18)++n;
+            }
+            return n;
+        };
+        auto select=[&](int first,int last){
+            auto c=edit->textCursor();c.setPosition(first);c.setPosition(last,QTextCursor::KeepAnchor);edit->setTextCursor(c);settle();checkpointHistory();
+        };
+        auto overrideAt=[&](int pos,int surface=0){
+            for(const auto &r:view->geometry.runs)if(pos>=r.start&&pos<r.start+r.length)return r.part.textures[size_t(surface)];
+            return TextureOverride{};
+        };
+        // Raster fixture with directional colour/alpha for angle/tint checks.
+        QImage fixture(192,128,QImage::Format_RGBA8888);
+        for(int y=0;y<fixture.height();++y)for(int x=0;x<fixture.width();++x)
+            fixture.setPixelColor(x,y,QColor((x*3+y)%255,(x+y*4)%255,230,(x<18)?165:255));
+        const auto source=path("selected-source.png");
+        if(!fixture.save(source))return fail("texture fixture");
+        select(0,1);if(!wantsTextureSelection()||!textureScopeLabel->text().contains("R"))return fail("automatic selected scope");
+        const auto before=nativeProjectState(captureProject());
+        if(!loadTextureFile(source)||!overrideAt(0).assigned||!overrideAt(0).texture.active()||view->textures[0].active()||
+           overrideAt(1).assigned||overrideAt(2).assigned||overrideAt(3).assigned)return fail("selected assignment");
+        settle();checkpointHistory();const auto assigned=nativeProjectState(captureProject());
+        const auto first=render("first-letter-only.png");
+        if(changes(baseline,first,0)<100||changes(baseline,first,1)>5||changes(baseline,first,2)>5||changes(baseline,first,3)>5)
+            return fail("texture leaked beyond selected letter");
+        stepHistory(-1);settle();if(nativeProjectState(captureProject())!=before||overrideAt(0).assigned)return fail("selected texture undo");
+        stepHistory(1);settle();if(nativeProjectState(captureProject())!=assigned||!overrideAt(0).texture.active())return fail("selected texture redo");
+        select(0,1);textureScale->setValue(130);textureRotation->setValue(18);textureX->setValue(21);textureY->setValue(-17);
+        settle();const auto transformed=render();if(changes(first,transformed,0)<100||changes(first,transformed,1)>5||
+            overrideAt(0).texture.rotation!=18||textureRotation->value()!=18)return fail("angle or mapping isolation");
+        textureTint->setChecked(true);settle();const auto tinted=render();
+        if(changes(transformed,tinted,0)<100||changes(transformed,tinted,1)>5||!overrideAt(0).texture.tint)return fail("tint");
+        textureEnabled->setChecked(false);settle();
+        if(changes(baseline,render(),0)>5||overrideAt(0).texture.enabled)return fail("disable selected texture");
+        textureEnabled->setChecked(true);settle();
+        select(2,3);if(!applyTexturePreset(2)||!overrideAt(2).texture.active()||overrideAt(2).texture.digest==overrideAt(0).texture.digest)
+            return fail("second independent texture");
+        const auto a=overrideAt(0).texture.digest,b=overrideAt(2).texture.digest;
+        const auto two=render("two-independent-letters.png");
+        if(changes(tinted,two,2)<100||changes(tinted,two,0)>5||changes(baseline,two,1)>5||changes(baseline,two,3)>5)
+            return fail("second letter isolation");
+        select(0,3);textureRotation->setValue(42);settle();
+        if(overrideAt(0).texture.digest!=a||overrideAt(2).texture.digest!=b||overrideAt(0).texture.rotation!=42||
+           overrideAt(2).texture.rotation!=42||overrideAt(1).assigned)return fail("mixed transform preserves distinct textures");
+        // Global defaults must never overwrite independent per-letter settings.
+        textureScope->setCurrentIndex(2);if(!applyTexturePreset(3)||!view->textures[0].active()||overrideAt(0).texture.digest!=a)
+            return fail("explicit global scope");
+        textureScope->setCurrentIndex(0);select(1,2);textureRemoveButton->click();settle();
+        if(!overrideAt(1).assigned||overrideAt(1).texture.active()||!view->textures[0].active())return fail("explicit no-texture override");
+        textureInheritButton->click();settle();if(overrideAt(1).assigned||!view->textures[0].active())return fail("restore inheritance");
+        textureScope->setCurrentIndex(2);textureRemoveButton->click();settle();textureScope->setCurrentIndex(0);
+        select(0,1);textureRotation->setValue(18);settle();
+        const auto expected=encodeNativeProject(captureProject());
+        const auto project=path("selected-textures.rbsb3d");
+        const auto final=render("selected-textures-export.png");
+        if(final.isNull()||!saveNativeTo(project,false)||!QFile::remove(source))return fail("embedded selected texture save");
+        startNewProject();settle();
+        if(!openNative(project,false)||encodeNativeProject(captureProject())!=expected)return fail("selected texture reopen");
+        const auto restored=render();
+        for(int i=0;i<4;++i)if(changes(final,restored,i)>5)return fail("selected texture render round trip");
+        select(0,1);selectInspector(8);settle();
+        if(textureRotation->value()!=18||!textureTint->isChecked()||!grab().save(path("selected-texture-workspace.png")))
+            return fail("angle readout/selected workspace");
+        textureScope->setCurrentIndex(1);select(0,0);
+        if(textureImportButton->isEnabled()||textureApplyButton->isEnabled()||!textureScopeLabel->text().contains("Select text first"))
+            return fail("selection-only safety");
+        qInfo()<<"Selected texture QA passed: rendered pixel isolation, independent assets, exact angle, transforms, tint, disable, mixed edit, inheritance, undo/redo and embedded project reopen.";
         return true;
     }
     bool checkTextureWorkspace(const QString &folder){
@@ -3271,7 +3426,7 @@ private:
         for(const auto &entry:history){
             const auto &p=entry.project;
             bytes+=2ll*entry.state.size()+2ll*p.text.size()+qint64(p.geometry.runs.size())*sizeof(TextStyleRun)+sizeof(HistoryEntry);
-            for(const auto *set:{&p.look.textures,&p.geometry.design.textures})for(const auto &t:*set){
+            auto countTexture=[&](const SurfaceTexture &t){
                 if(!t.image.isNull()&&!images.contains(t.image.cacheKey())){
                     images.insert(t.image.cacheKey());bytes+=t.image.sizeInBytes();
                 }
@@ -3279,7 +3434,9 @@ private:
                     const auto key=reinterpret_cast<quintptr>(t.png.constData());
                     if(!pngs.contains(key)){pngs.insert(key);bytes+=t.png.size();}
                 }
-            }
+            };
+            for(const auto *set:{&p.look.textures,&p.geometry.design.textures})for(const auto &t:*set)countTexture(t);
+            for(const auto &run:p.geometry.runs)for(const auto &o:run.part.textures)if(o.assigned)countTexture(o.texture);
         }
         return bytes;
     }
@@ -3767,34 +3924,107 @@ private:
         syncDesignControls();refreshObjectTarget(changed||openPanel);syncEditingTarget();
         if(openPanel)selectInspector(9);
     }
-    QComboBox *textureTarget=nullptr,*texturePresets=nullptr;
-    QCheckBox *textureEnabled=nullptr;
-    QLabel *textureThumbnail=nullptr,*textureName=nullptr;
+    QComboBox *textureTarget=nullptr,*texturePresets=nullptr,*textureScope=nullptr;
+    QCheckBox *textureEnabled=nullptr,*textureTint=nullptr;
+    QLabel *textureThumbnail=nullptr,*textureName=nullptr,*textureScopeLabel=nullptr;
+    QPushButton *textureImportButton=nullptr,*textureApplyButton=nullptr,*textureRemoveButton=nullptr,*textureInheritButton=nullptr;
     QSpinBox *textureScale=nullptr,*textureRotation=nullptr,*textureX=nullptr,*textureY=nullptr,*textureBump=nullptr;
     bool textureSync=false;
     QString textureError;
-    SurfaceTexture &currentTexture(){auto &set=panelTarget()?view->geometry.design.textures:view->textures;return set[size_t(textureTarget->currentIndex())];}
+    SurfaceTexture &currentTexture(){auto &set=panelTarget()?view->geometry.design.textures:view->textures;return set[size_t(std::max(0,textureTarget->currentIndex()))];}
+    bool wantsTextureSelection()const{
+        return !panelTarget()&&textureScope&&(textureScope->currentIndex()==1||
+            (textureScope->currentIndex()==0&&edit->textCursor().hasSelection()));
+    }
+    SurfaceTexture effectiveTexture(const TextStyleRun &run,int index)const{
+        const auto &o=run.part.textures[size_t(index)];
+        return o.assigned?o.texture:view->textures[size_t(index)];
+    }
+    SurfaceTexture displayTexture(bool &mixed,bool &haveAny,bool &hasOverride){
+        mixed=false;haveAny=false;hasOverride=false;
+        if(!wantsTextureSelection()){const auto t=currentTexture();haveAny=!t.image.isNull();return t;}
+        const auto sel=edit->textCursor();SurfaceTexture t;bool first=true;
+        const int index=std::max(0,textureTarget->currentIndex());
+        if(sel.hasSelection())for(const auto &run:view->geometry.runs){
+            if(run.start>=sel.selectionEnd()||run.start+run.length<=sel.selectionStart())continue;
+            const auto effective=effectiveTexture(run,index);
+            haveAny|=!effective.image.isNull();hasOverride|=run.part.textures[size_t(index)].assigned;
+            if(first){t=effective;first=false;}else mixed|=t!=effective;
+        }
+        return t;
+    }
+    void mutateTexture(const std::function<void(SurfaceTexture &)> &fn,bool requireImage=false,bool inherit=false){
+        if(textureSync)return;
+        if(!wantsTextureSelection()){
+            if(inherit)return;
+            auto &t=currentTexture();if(requireImage&&t.image.isNull())return;
+            checkpointHistory();fn(t);syncTextureControls();view->update();queueHistoryCheckpoint();return;
+        }
+        const auto selection=edit->textCursor();if(!selection.hasSelection())return;
+        const int index=std::max(0,textureTarget->currentIndex());const auto runs=view->geometry.runs;
+        // Apply to the actual selected UTF-16 ranges, preserving each run's
+        // other styles and its own image when editing a mixed selection.
+        checkpointHistory();
+        {
+            const QSignalBlocker block(edit);
+            for(const auto &run:runs){
+                const int start=std::max(run.start,selection.selectionStart()),end=std::min(run.start+run.length,selection.selectionEnd());
+                if(end<=start)continue;
+                TextureOverride o;
+                if(!inherit){
+                    o.assigned=true;o.texture=effectiveTexture(run,index);
+                    if(requireImage&&o.texture.image.isNull())continue;
+                    fn(o.texture);
+                }
+                QTextCharFormat fmt;fmt.setProperty(PART_TEXTURE+index,QVariant::fromValue(o));
+                QTextCursor cursor(edit->document());cursor.setPosition(start);cursor.setPosition(end,QTextCursor::KeepAnchor);
+                cursor.mergeCharFormat(fmt);
+            }
+            edit->setTextCursor(selection);
+        }
+        syncText();syncTextureControls();queueHistoryCheckpoint();
+    }
+    void replaceTextureAsset(const SurfaceTexture &asset){
+        mutateTexture([&](SurfaceTexture &t){
+            t.image=asset.image;t.png=asset.png;t.digest=asset.digest;t.name=asset.name;t.enabled=true;
+        });
+    }
     bool loadTextureFile(const QString &path){
-        if(!importSurfaceTexture(path,currentTexture(),textureError))return false;
-        syncTextureControls();view->update();return true;
+        if(wantsTextureSelection()&&!edit->textCursor().hasSelection()){textureError="Select the characters first.";return false;}
+        SurfaceTexture asset;if(!importSurfaceTexture(path,asset,textureError))return false;
+        replaceTextureAsset(asset);return true;
     }
     bool applyTexturePreset(int preset){
-        if(!makeTexturePreset(preset,currentTexture(),textureError))return false;
-        syncTextureControls();view->update();return true;
+        if(wantsTextureSelection()&&!edit->textCursor().hasSelection()){textureError="Select the characters first.";return false;}
+        SurfaceTexture asset;if(!makeTexturePreset(preset,asset,textureError))return false;
+        replaceTextureAsset(asset);return true;
     }
     void syncTextureControls(){
-        if(!textureTarget)return;
-        textureSync=true;const auto &t=currentTexture();
-        const bool have=!t.image.isNull();
-        textureEnabled->setChecked(t.enabled);textureEnabled->setEnabled(have);
+        if(!textureTarget||!textureTint||!textureScopeLabel)return;
+        textureSync=true;bool mixed=false,haveAny=false,hasOverride=false;
+        const auto t=displayTexture(mixed,haveAny,hasOverride);
+        const bool selecting=wantsTextureSelection(),valid=!selecting||edit->textCursor().hasSelection();
+        textureScope->setEnabled(!panelTarget());
+        if(panelTarget())textureScopeLabel->setText("Applies to: Panel");
+        else if(selecting){
+            auto selected=edit->textCursor().selectedText().replace(QChar(0x2029),' ').simplified();
+            if(selected.size()>45)selected=selected.left(42)+"…";
+            textureScopeLabel->setText(!valid?"Select text first.":QString("Selected: %1%2").arg(selected,mixed?" • mixed texture settings":hasOverride?" • independent texture":" • inherits lettering"));
+        }else textureScopeLabel->setText("Applies to: All lettering defaults");
+        textureEnabled->setChecked(t.enabled);textureEnabled->setEnabled(valid&&haveAny);
+        textureTint->setChecked(t.tint);textureTint->setEnabled(valid&&haveAny);
         textureScale->setValue(t.scale);textureRotation->setValue(t.rotation);
         textureX->setValue(t.offsetX);textureY->setValue(t.offsetY);textureBump->setValue(t.bump);
-        for(auto *field:{textureScale,textureRotation,textureX,textureY,textureBump})field->setEnabled(have);
-        if(have){
-            textureThumbnail->setPixmap(QPixmap::fromImage(t.image.scaled(240,100,Qt::KeepAspectRatio,Qt::SmoothTransformation)));
-            textureName->setText(QString("%1 — %2 × %3").arg(t.name).arg(t.image.width()).arg(t.image.height()));
+        for(auto *field:{textureScale,textureRotation,textureX,textureY,textureBump})field->setEnabled(valid&&haveAny);
+        for(auto *button:{textureImportButton,textureApplyButton,textureRemoveButton})button->setEnabled(valid);
+        textureInheritButton->setVisible(selecting);textureInheritButton->setEnabled(valid&&hasOverride);
+        if(!t.image.isNull()){
+            const auto rotated=t.image.scaled(240,100,Qt::KeepAspectRatio,Qt::SmoothTransformation)
+                .transformed(QTransform().rotate(t.rotation),Qt::SmoothTransformation);
+            textureThumbnail->setPixmap(QPixmap::fromImage(rotated.scaled(240,100,Qt::KeepAspectRatio,Qt::SmoothTransformation)));
+            textureName->setText(QString("%1 — %2 × %3%4").arg(t.name).arg(t.image.width()).arg(t.image.height()).arg(mixed?" (mixed)":""));
         }else{
-            textureThumbnail->clear();textureThumbnail->setText("No texture");
+            textureThumbnail->clear();textureThumbnail->setText(mixed?"Mixed textures":"No texture");
             textureName->clear();
         }
         textureSync=false;
@@ -3842,7 +4072,7 @@ private:
                 r.bold=fmt.fontWeight()>=QFont::Bold;r.italic=fmt.fontItalic();r.part=partFormat(fmt);view->geometry.runs.push_back(r);
             }
         }
-        view->rebuild();refreshPartControls();
+        view->rebuild();refreshPartControls();syncTextureControls();
     }
     void refreshAngles(){
         // Readout rounding must never feed back into the stored camera state.
@@ -3916,6 +4146,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--export-smoke")){
         const int i=args.indexOf("--export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkExportWorkspace(args.value(i+1))?0:10);});
+    }
+    if(args.contains("--selected-texture-smoke")){
+        const int i=args.indexOf("--selected-texture-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSelectedTextureWorkspace(args.value(i+1))?0:22);});
     }
     if(args.contains("--texture-smoke")){
         const int i=args.indexOf("--texture-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTextureWorkspace(args.value(i+1))?0:18);});

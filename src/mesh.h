@@ -57,8 +57,9 @@ struct DesignSettings {
 struct PartStyle {
     int depth=-1, width=-1, profile=-1, finish=-1;
     std::array<QColor,5> colours{}; // front, sides, bevel, back, gradient end
+    std::array<TextureOverride,TextureCount> textures{}; // front, back, bevel, extrusion
     bool operator==(const PartStyle &o) const {
-        return depth==o.depth&&width==o.width&&profile==o.profile&&finish==o.finish&&colours==o.colours;
+        return depth==o.depth&&width==o.width&&profile==o.profile&&finish==o.finish&&colours==o.colours&&textures==o.textures;
     }
     bool operator!=(const PartStyle &o) const {return !(*this==o);}
     bool overridden() const {return *this!=PartStyle{};}
