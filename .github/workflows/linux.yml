@@ -54,13 +54,14 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project artifacts/textures/embedded-textures.rbsb3d --smoke artifacts/textures/fresh-process.png
       - name: Artwork-wide undo and redo with keyboard and grouped gestures
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --undo-smoke artifacts/history
-      - name: Original design modes, cutout and border preview and export
+      - name: 32 design shapes, cutout and border preview and export
         run: |
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --design-smoke artifacts/designs
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project tests/legacy-v3.rbsb3d --smoke artifacts/designs/legacy-v3.png
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project tests/legacy-v4.rbsb3d --smoke artifacts/designs/legacy-v4.png
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project artifacts/designs/independent-panel-surfaces.rbsb3d --smoke artifacts/designs/panel-fresh-process.png
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project artifacts/designs/design-saved.rbsb3d --smoke artifacts/designs/fresh-process.png
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project artifacts/designs/octagon-frame.rbsb3d --smoke artifacts/designs/octagon-fresh-process.png
       - name: Native project save, reopen, edit and render round trip
         run: |
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --project-smoke artifacts/projects
@@ -115,3 +116,4 @@ jobs:
             build/geometry-results.xml
             build/Testing/Temporary/LastTest.log
           if-no-files-found: warn
+

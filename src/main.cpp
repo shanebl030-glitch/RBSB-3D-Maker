@@ -7,6 +7,10 @@
 #include "style_presets.h"
 #include "project_io.h"
 #include <QApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QListWidget>
+#include <QIcon>
 #include <QMainWindow>
 #include <QOpenGLWidget>
 #include <QOpenGLFunctions_3_3_Core>
@@ -39,6 +43,7 @@
 #include <QProgressDialog>
 #include <QMessageBox>
 #include <QFile>
+#include <QBuffer>
 #include <QSignalBlocker>
 #include <QToolBar>
 #include <QDockWidget>
@@ -83,6 +88,57 @@
 #include <memory>
 #include <limits>
 #include <new>
+
+// Both the compact picker and the visual gallery reference the same
+// append-only shape IDs and model outline generator.
+static QIcon shapeIcon(DesignShape shape,const QPalette &palette,QSize size){
+    QPixmap pix(size);pix.fill(Qt::transparent);QPainter painter(&pix);painter.setRenderHint(QPainter::Antialiasing);
+    const auto polygon=designShapePreview(shape);const auto rect=polygon.boundingRect();
+    if(rect.isEmpty())return QIcon(pix);
+    const qreal scale=std::min((size.width()-8)/rect.width(),(size.height()-8)/rect.height());
+    painter.translate(size.width()/2.,size.height()/2.);painter.scale(scale,scale);painter.translate(-rect.center());
+    QPen pen(palette.color(QPalette::Highlight));pen.setCosmetic(true);pen.setWidthF(1.5);
+    QColor fill=palette.color(QPalette::Highlight);fill.setAlpha(75);
+    painter.setPen(pen);painter.setBrush(fill);painter.drawPolygon(polygon);painter.end();
+    return QIcon(pix);
+}
+class ShapeGallery final:public QDialog{
+public:
+    ShapeGallery(QWidget *parent,DesignShape selected):QDialog(parent){
+        setObjectName("shapeGallery");setWindowTitle("Choose design shape");resize(790,760);
+        auto *layout=new QVBoxLayout(this);
+        search=new QLineEdit;search->setPlaceholderText("Search shapes…");search->setClearButtonEnabled(true);
+        search->setObjectName("shapeSearch");layout->addWidget(search);
+        shapes=new QListWidget;shapes->setObjectName("shapeTiles");shapes->setViewMode(QListView::IconMode);
+        shapes->setMovement(QListView::Static);shapes->setResizeMode(QListView::Adjust);shapes->setWrapping(true);
+        shapes->setIconSize(QSize(92,60));shapes->setGridSize(QSize(145,94));shapes->setWordWrap(true);
+        layout->addWidget(shapes,1);
+        const auto names=designShapeNames();
+        for(int i=0;i<names.size();++i){
+            auto *item=new QListWidgetItem(shapeIcon(DesignShape(i),palette(),QSize(92,60)),names[i],shapes);
+            item->setData(Qt::UserRole,i);item->setTextAlignment(Qt::AlignHCenter);item->setFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable);
+        }
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        auto *ok=buttons->button(QDialogButtonBox::Ok);ok->setText("Apply shape");layout->addWidget(buttons);
+        auto refresh=[this,ok]{ok->setEnabled(shapes->currentItem()&&!shapes->currentItem()->isHidden());};
+        connect(shapes,&QListWidget::currentItemChanged,this,[refresh]{refresh();});
+        connect(search,&QLineEdit::textChanged,this,[this,refresh](const QString &query){
+            for(int i=0;i<shapes->count();++i){auto *item=shapes->item(i);item->setHidden(!item->text().contains(query.trimmed(),Qt::CaseInsensitive));}
+            if(!shapes->currentItem()||shapes->currentItem()->isHidden()){
+                shapes->setCurrentItem(nullptr);
+                for(int i=0;i<shapes->count();++i)if(!shapes->item(i)->isHidden()){shapes->setCurrentRow(i);break;}
+            }
+            refresh();
+        });
+        connect(buttons,&QDialogButtonBox::accepted,this,&QDialog::accept);
+        connect(buttons,&QDialogButtonBox::rejected,this,&QDialog::reject);
+        connect(shapes,&QListWidget::itemDoubleClicked,this,[this](QListWidgetItem *item){if(item&&!item->isHidden())accept();});
+        shapes->setCurrentRow(int(selected));refresh();
+    }
+    int selected()const{return shapes->currentItem()&&!shapes->currentItem()->isHidden()?shapes->currentItem()->data(Qt::UserRole).toInt():-1;}
+private:
+    QLineEdit *search=nullptr;QListWidget *shapes=nullptr;
+};
 
 struct RasterRenderResult{
     QImage image;
@@ -1240,8 +1296,16 @@ public:
         auto *designForm=new QFormLayout;designPanel->addLayout(designForm);
         designModeBox=new QComboBox;designModeBox->addItems({"Text only","Button","Board","Board with cut-outs","Border"});
         designForm->addRow("Design",designModeBox);
-        designShapeBox=new QComboBox;designShapeBox->addItems({"Oval","Rounded rectangle","Rectangle","Circle"});
+        designShapeBox=new QComboBox;designShapeBox->setIconSize(QSize(28,22));designShapeBox->setMaxVisibleItems(14);
+        designShapeBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);designShapeBox->setMinimumContentsLength(12);
+        const auto shapeNames=designShapeNames();
+        for(int i=0;i<shapeNames.size();++i)designShapeBox->addItem(shapeIcon(DesignShape(i),palette(),QSize(28,22)),shapeNames[i]);
         designForm->addRow("Shape",designShapeBox);
+        browseShapes=new QPushButton("Browse shapes…");designForm->addRow("",browseShapes);
+        connect(browseShapes,&QPushButton::clicked,this,[this]{
+            ShapeGallery gallery(this,view->geometry.design.shape);
+            if(gallery.exec()==QDialog::Accepted&&gallery.selected()>=0)designShapeBox->setCurrentIndex(gallery.selected());
+        });
         auto designSpin=[&](const QString &label,int low,int high,const QString &suffix){
             auto *field=new QSpinBox;field->setRange(low,high);field->setSuffix(suffix);
             field->setKeyboardTracking(false);designForm->addRow(label,field);return field;
@@ -1255,7 +1319,7 @@ public:
         designFinishBox=new QComboBox;designFinishBox->addItems(surfaceFinishNames());designForm->addRow("Panel finish",designFinishBox);
         connect(designModeBox,&QComboBox::currentIndexChanged,this,[this](int i){if(!designSync)setDesignMode(DesignMode(i),false);});
         connect(designShapeBox,&QComboBox::currentIndexChanged,this,[this](int i){
-            if(!designSync){view->geometry.design.shape=DesignShape(i);view->rebuild();queueHistoryCheckpoint();}
+            if(!designSync&&i>=0&&i<int(DesignShape::Count)){checkpointHistory();view->geometry.design.shape=DesignShape(i);view->rebuild();checkpointHistory();}
         });
         auto bindDesign=[&](QSpinBox *field,int DesignSettings::*member){
             connect(field,&QSpinBox::valueChanged,this,[this,member](int n){
@@ -1659,6 +1723,66 @@ public:
         const QPoint centre(opt.size.width()/2,opt.size.height()/2);
         if(hole.image.isNull()||solid.image.isNull()||hole.image.pixelColor(centre).alpha()>5||solid.image.pixelColor(centre).alpha()<250)
             return fail("true transparent cut-out versus solid board");
+        // Real gallery path: browse, cancel without mutation, search,
+        // apply an octagonal frame and verify the history and native codec.
+        designButtons[4]->click();settle();checkpointHistory();
+        const auto beforeGallery=state();const auto beforeGalleryHistory=history.size();
+        bool galleryOk=false;
+        QTimer::singleShot(100,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog){if(auto *modal=qobject_cast<QDialog*>(QApplication::activeModalWidget()))modal->reject();return;}
+            auto *tiles=dialog->findChild<QListWidget*>("shapeTiles");
+            galleryOk=tiles&&tiles->count()==int(DesignShape::Count)&&dialog->grab().save(path("shape-gallery.png"));
+            dialog->reject();
+        });
+        browseShapes->click();settle();
+        if(!galleryOk||state()!=beforeGallery||history.size()!=beforeGalleryHistory)return fail("shape gallery evidence/cancel");
+        galleryOk=false;
+        QTimer::singleShot(100,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog)return;
+            auto *search=dialog->findChild<QLineEdit*>("shapeSearch");auto *tiles=dialog->findChild<QListWidget*>("shapeTiles");
+            if(search&&tiles){
+                search->setText("octagon");int visible=0;
+                for(int i=0;i<tiles->count();++i)if(!tiles->item(i)->isHidden())++visible;
+                galleryOk=visible==1&&tiles->currentItem()&&tiles->currentItem()->data(Qt::UserRole).toInt()==int(DesignShape::Octagon);
+            }
+            if(galleryOk)dialog->accept();else dialog->reject();
+        });
+        browseShapes->click();settle();
+        if(!galleryOk||view->geometry.design.shape!=DesignShape::Octagon||designShapeBox->currentIndex()!=int(DesignShape::Octagon))return fail("gallery search and apply");
+        const auto octagonState=state();stepHistory(-1);settle();
+        if(state()!=beforeGallery)return fail("undo shape");
+        stepHistory(1);settle();if(state()!=octagonState)return fail("redo shape");
+        const auto shapeFile=path("octagon-frame.rbsb3d");
+        if(!saveNativeTo(shapeFile,false)||!openNative(shapeFile,false))return fail("new shape project");
+        settle();if(state()!=octagonState)return fail("new shape round trip");
+        // Contact sheet of actual 3D exports for every shape, not icons.
+        auto sample=captureProject();sample.text="RBSB";sample.font=QFont("DejaVu Sans",12,QFont::Bold);
+        sample.geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}}};sample.look.front=QColor("#E2BA67");
+        sample.look.sides=QColor("#92612D");sample.look.bevel=QColor("#E8CA83");
+        sample.geometry.design.bevel=15;sample.geometry.design.profile=2;sample.geometry.design.colour=QColor("#4B7791");
+        sample.geometry.design.finish=int(SurfaceFinish::SatinMetal);sample.geometry.design.mode=DesignMode::Border;
+        sample.geometry.profile=2;sample.geometry.bevelWidth=.015f;sample.angles=sample.fitAngles={-12,-18,0};
+        RasterOptions tileOpt=opt;tileOpt.size={240,130};
+        QImage sheet(1200,7*164,QImage::Format_ARGB32_Premultiplied);sheet.fill(QColor("#141B24"));
+        QPainter painter(&sheet);painter.setPen(QColor("#F0F3F7"));painter.setFont(QFont("DejaVu Sans",10));
+        const auto names=designShapeNames();QSet<QByteArray> renders;
+        for(int i=0;i<int(DesignShape::Count);++i){
+            designShapeBox->setCurrentIndex(i); // actual selector accepts every ID
+            if(view->geometry.design.shape!=DesignShape(i))return fail("shape selector ID");
+            sample.geometry.design.shape=DesignShape(i);applyNativeState(sample);settle();
+            const auto image=view->renderExport(tileOpt);
+            if(!image.error.isEmpty()||image.image.isNull())return fail("shape export "+names[i]+": "+image.error);
+            QBuffer bytes;bytes.open(QIODevice::WriteOnly);image.image.save(&bytes,"PNG");
+            if(renders.contains(bytes.data()))return fail("duplicate rendered shape "+names[i]);
+            renders.insert(bytes.data());
+            const int x=(i%5)*240,y=(i/5)*164;
+            painter.drawImage(x,y,image.image);painter.drawText(QRect(x,y+130,240,28),Qt::AlignCenter,names[i]);
+            if(i==int(DesignShape::Octagon)&&!grab().save(path("octagon-frame-workspace.png")))return fail("octagon screenshot");
+        }
+        painter.end();if(!sheet.save(path("shape-library-3d.png")))return fail("shape contact sheet");
+        qInfo()<<"Shape gallery passed: "<<names.size()<<" actual previews, search/cancel/apply, exact shape save/reopen and Undo/Redo.";
         qInfo()<<"Design workspace passed: five left selectors, real distinct renders, transparent cut-out, settings, Undo/Redo, new and exact reopen.";
         return true;
     }
@@ -3082,6 +3206,7 @@ private:
     QComboBox *align,*profiles,*quality,*finishBox;QLabel *effective,*bevelReadout;
     std::array<QToolButton*,5> designButtons{};
     QComboBox *designModeBox=nullptr,*designShapeBox=nullptr,*designFinishBox=nullptr,*designProfile=nullptr;
+    QPushButton *browseShapes=nullptr;
     QWidget *objectTargetRow=nullptr;QComboBox *objectTarget=nullptr;
     QSpinBox *designPadding=nullptr,*designThickness=nullptr,*designBorder=nullptr,*designBevel=nullptr;
     QPushButton *designColour=nullptr,*resetPanelColours=nullptr;QLabel *designHint=nullptr;bool designSync=false;
@@ -3092,7 +3217,7 @@ private:
         designShapeBox->setCurrentIndex(int(d.shape));designPadding->setValue(d.padding);designThickness->setValue(d.thickness);
         designBorder->setValue(d.borderWidth);designBevel->setValue(d.bevel);designFinishBox->setCurrentIndex(d.finish);designProfile->setCurrentIndex(d.profile);
         const bool panel=d.mode!=DesignMode::Text;
-        for(QWidget *field:std::initializer_list<QWidget*>{designShapeBox,designPadding,designThickness,designBevel,designColour,designFinishBox,designProfile})
+        for(QWidget *field:std::initializer_list<QWidget*>{designShapeBox,browseShapes,designPadding,designThickness,designBevel,designColour,designFinishBox,designProfile})
             field->setEnabled(panel);
         designBorder->setEnabled(d.mode==DesignMode::Border);if(resetPanelColours)resetPanelColours->setEnabled(panel);
         designColour->setText(d.colour.name().toUpper());
@@ -3361,3 +3486,4 @@ int main(int argc,char **argv){
     return app.exec();
 }
 #include "main.moc"
+

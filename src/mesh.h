@@ -1,5 +1,6 @@
 #pragma once
 #include <QFont>
+#include <QPolygonF>
 #include "textures.h"
 #include <QColor>
 #include <array>
@@ -16,7 +17,16 @@ struct Vertex {
 enum class TextAlign { Left, Center, Right };
 enum class MeshQuality { Preview, High, Ultra };
 enum class DesignMode { Text, Button, Board, Cutout, Border };
-enum class DesignShape { Oval, RoundedRectangle, Rectangle, Circle };
+// Append-only IDs: the first four are retained verbatim for old projects.
+enum class DesignShape {
+    Oval, RoundedRectangle, Rectangle, Circle, Square, Capsule, ChamferedRectangle,
+    InsetCorners, Diamond, Triangle, InvertedTriangle, Pentagon, Hexagon, Heptagon,
+    Octagon, Nonagon, Decagon, Dodecagon, Trapezoid, InvertedTrapezoid, Parallelogram,
+    Shield, Arch, Heart, Star4, Star5, Star6, Star8, Cross, Gear, Scalloped, Ticket,
+    Count
+};
+QStringList designShapeNames();
+QPolygonF designShapePreview(DesignShape shape);
 struct AdvancedMaterial {
     int roughness=25, metalness=100, reflections=100, transmission=75, ior=145;
 };
@@ -94,3 +104,4 @@ inline std::vector<Vertex> textMesh(const QString &text,const QFont &font,float 
     MeshOptions options; options.depth=depth;
     return makeTextMesh(text,font,options).vertices;
 }
+

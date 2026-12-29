@@ -43,3 +43,9 @@ Add a shared Properties target selector for Lettering and Panel / Frame. Expose 
 ## QA policy
 
 Develop in feature branches and draft pull requests; CI is evidence, not a substitute for physical GPU acceptance. No merging release candidates or publishing production packages without owner approval. Track defects and distinguish implemented, tested, and pending features. Do not redistribute proprietary Xara assets.
+
+
+## Owner feedback (v0.6.0-dev3)
+
+- Expand the design library to 32 original shape presets with a searchable visual gallery. All four panel/frame modes share the real mesh generator; new concave shapes fit the padded text envelope and borders use an outward offset. Ship only after geometry, UI, persistence, export and installed package QA.
+- Shape IDs are append-only. The four established shapes continue saving in schema 5; new shapes require schema 6. SVG/custom shape import and independent shape rotation are future work.

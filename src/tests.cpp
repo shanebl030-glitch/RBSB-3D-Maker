@@ -261,7 +261,8 @@ bool capCovers(const MeshResult &mesh,const MeshBatch &batch,float x,float y,boo
 int designTest(){
     QFont f("DejaVu Sans",12,QFont::Bold);
     MeshOptions o;o.quality=MeshQuality::Preview;o.design.bevel=0;o.design.thickness=18;
-    for(int shape=0;shape<4;++shape)for(int mode=0;mode<5;++mode){
+    if(designShapeNames().size()!=int(DesignShape::Count))return fail("shape name count");
+    for(int shape=0;shape<int(DesignShape::Count);++shape)for(int mode=0;mode<5;++mode){
         o.design.shape=DesignShape(shape);o.design.mode=DesignMode(mode);
         const auto mesh=makeTextMesh("I",f,o);
         const size_t expected=mode==0||mode==3?1:2;
@@ -285,6 +286,28 @@ int designTest(){
                 return fail("raised lettering sits on board");
         }
     }
+    // Verify different outlines and robust multiline fit under bevel,
+    // including concave shapes and high frame-width settings.
+    std::set<QString> outlines;
+    for(int shape=0;shape<int(DesignShape::Count);++shape){
+        const auto preview=designShapePreview(DesignShape(shape));QString key;
+        for(const auto &p:preview)key+=QString::number(p.x(),'f',5)+","+QString::number(p.y(),'f',5)+";";
+        if(preview.size()<3||!outlines.insert(key).second)return fail("unique shape outlines");
+        o.design.shape=DesignShape(shape);o.design.padding=5;o.design.borderWidth=2;
+        o.design.bevel=18;o.design.profile=2;o.profile=0;o.bevelWidth=0;
+        for(auto mode:{DesignMode::Board,DesignMode::Cutout,DesignMode::Border}){
+            o.design.mode=mode;const auto mesh=makeTextMesh("RBSB\nOO",f,o);
+            if(!valid(mesh.vertices)||mesh.batches.empty()||!mesh.batches[0].support){
+                qCritical()<<"Multiline bevelled shape failed"<<shape<<int(mode);return 1;
+            }
+            if(mode==DesignMode::Border&&capCovers(mesh,mesh.batches[0],0,0,true))return fail("open frame centre");
+            // Blank shapes must still create a real extruded support.
+            if(!valid(makeTextMesh("",f,o).vertices))return fail("blank expanded shape");
+        }
+        o.design.borderWidth=40;o.design.mode=DesignMode::Border;
+        if(!valid(makeTextMesh("RBSB",f,o).vertices)){qCritical()<<"Wide frame failed"<<shape;return 1;}
+    }
+    o.design=DesignSettings{};o.design.bevel=0;o.design.thickness=18;
     o.design.mode=DesignMode::Text;
     const auto glyph=makeTextMesh("O",f,o);
     o.design.mode=DesignMode::Cutout;
@@ -318,6 +341,7 @@ int designTest(){
     }
     o.design.profile=999;if(!makeTextMesh("I",f,o).vertices.empty())return fail("invalid panel profile");o.design.profile=2;
     o.design.padding=0;if(!makeTextMesh("I",f,o).vertices.empty())return fail("invalid design settings");
-    qInfo()<<"Design geometry passed: 20 shape/mode combinations, true front/back holes, enclosed counters, panel walls, flat and raised depth, bevelled multiline and blank shapes.";
+    qInfo()<<"Design geometry passed:" << int(DesignShape::Count)*5 << "shape/mode combinations, unique outlines, thin/wide frames, true front/back holes, enclosed counters, panel walls, flat and raised depth, bevelled multiline and blank shapes.";
     return 0;
 }
+

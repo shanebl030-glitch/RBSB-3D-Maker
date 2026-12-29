@@ -2,7 +2,7 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 3D — v0.6.0-dev2
+## Stage 3D — v0.6.0-dev3
 
 Development prototype, not a production release.
 
@@ -26,7 +26,7 @@ Choose a design directly from the left-hand **Design** group. The right-hand ins
 - **Cut-out**: genuine three-dimensional letter-shaped holes through the panel, including preserved counters (e.g. the centres of O and B). These counters may be separate islands; this is not a fabrication-ready stencil.
 - **Border**: open extruded frame surrounding the lettering; no background panel.
 
-Choose an oval, rounded rectangle, rectangle or circle. Adjust padding, panel thickness, edge bevel, border width, panel colour and panel finish independently of text. Panel geometry fits the complete text outline, including multiple lines. Select **Panel** or **Frame** from the Edit object dropdown above Properties to use the existing Extrusion, Bevel, Surface colours, Advanced materials and Surface textures tools on that object. Choose Lettering to return to text. Every panel has an independent bevel profile, front/side/bevel/back/gradient-end colours, advanced finish parameters and four independent texture assignments; the scene background and lighting remain shared. Other unset panel colours are derived from the front colour until individually edited. Reset other panel colours restores that convenient linked default. The same real meshes render in preview and exported images. Design selections and settings participate in editable projects, Undo/Redo and unsaved-change tracking. Sample-text templates intentionally restore Text only; style-only templates preserve the active design. Xara design flags are approximated using the original oval geometry; original shape assets, proportions and panel materials are not imported.
+Choose any of 32 original shape presets from **Design settings → Shape**, or open **Browse shapes…** for the searchable visual gallery. Shapes include the four original presets, square, capsule, chamfered and inset-corner rectangles, diamond, triangle/inverted triangle, regular polygons (5–12 sides, excluding 11), trapezoids, parallelogram, shield, arch, heart, four stars, cross, gear, scalloped and ticket. New shapes fit the padded text envelope, preserving multiline lettering even across concave notches. New frames use a true outward offset so their opening remains continuous. Very deep bevels may automatically narrow to preserve topology. Adjust padding, panel thickness, edge bevel, border width, panel colour and panel finish independently of text. Panel geometry fits the complete text outline, including multiple lines. Select **Panel** or **Frame** from the Edit object dropdown above Properties to use the existing Extrusion, Bevel, Surface colours, Advanced materials and Surface textures tools on that object. Choose Lettering to return to text. Every panel has an independent bevel profile, front/side/bevel/back/gradient-end colours, advanced finish parameters and four independent texture assignments; the scene background and lighting remain shared. Other unset panel colours are derived from the front colour until individually edited. Reset other panel colours restores that convenient linked default. The same real meshes render in preview and exported images. Design selections and settings participate in editable projects, Undo/Redo and unsaved-change tracking. Sample-text templates intentionally restore Text only; style-only templates preserve the active design. Xara design flags are approximated using the original oval geometry; original shape assets, proportions and panel materials are not imported.
 
 ## Advanced materials
 
@@ -34,7 +34,7 @@ Open **Materials** from the left toolbar. Five original advanced finishes comple
 
 Glass computes Snell-law refraction into the procedural studio environment, has a Fresnel-dependent transparent alpha channel, and composites over the selected solid background when transparency is disabled. Transparent PNG output preserves fractional alpha. This is a real-time, depth-tested single-interface preview: objects behind glass, multiple optical interfaces, dispersive caustics, and image/HDR environments are not yet supported. A locally rendered procedural studio is used instead of downloaded or embedded photos. The same rendering pipeline is used for preview and image export.
 
-Native projects saved by v0.6.0-dev2 use schema 5, including independent panel bevels, surface colours, advanced materials and four additional embedded texture assets. Existing schema-1, -2 and -3 projects open in Text only mode, preserving their text and other supported settings. Schema-4 designs retain their shape, depth, colour, finish and previous rounded profile, and inherit the formerly shared advanced settings into the separate panel material. Earlier builds refuse schema 5 rather than silently dropping design settings. Save a copy if you need to roll back to an earlier build.
+Native projects using the original four shapes continue saving as schema 5, compatible with v0.6.0-dev2. Projects with expanded shapes use schema 6 and require v0.6.0-dev3 or newer. Schema 5 includes including independent panel bevels, surface colours, advanced materials and four additional embedded texture assets. Existing schema-1, -2 and -3 projects open in Text only mode, preserving their text and other supported settings. Schema-4 designs retain their shape, depth, colour, finish and previous rounded profile, and inherit the formerly shared advanced settings into the separate panel material. Earlier builds reject unsupported schemas rather than silently dropping design settings. Save a copy if you need to roll back to an earlier build.
 
 ## Surface textures
 
@@ -106,3 +106,4 @@ GitHub Actions builds the project, runs geometry, bevel, typography and import t
 See [development roadmap](docs/ROADMAP.md). The Xara import fixture is synthetic and does not contain a user's private artwork or project.
 
 License decision is pending owner approval; public visibility does not grant a software license.
+

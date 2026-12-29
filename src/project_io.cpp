@@ -11,7 +11,7 @@
 #include <algorithm>
 
 namespace {
-constexpr int MaxBytes=48*1024*1024, MaxTextUnits=20000, FormatVersion=5;
+constexpr int MaxBytes=48*1024*1024, MaxTextUnits=20000, FormatVersion=6;
 const QString FormatId="RBSB-3D-Maker";
 QJsonValue rgba(const QColor &colour){
     if(!colour.isValid())return QJsonValue(QJsonValue::Null);
@@ -141,7 +141,7 @@ static QByteArray serializeProject(const NativeProject &p,bool embedAssets){
         {"colour",rgba(light.colour)},{"enabled",light.enabled}});
     QJsonArray panelColours;for(const auto &c:g.design.surfaceOverrides)panelColours.append(rgba(c));
     const QJsonObject root{
-        {"format",FormatId},{"version",FormatVersion},{"text",p.text},
+        {"format",FormatId},{"version",int(g.design.shape)<4?5:FormatVersion},{"text",p.text},
         {"font",QJsonObject{{"family",p.font.family()},{"weight",int(p.font.weight())},{"italic",p.font.italic()}}},
         {"geometry",QJsonObject{{"depth",double(g.depth)},{"bevelWidth",double(g.bevelWidth)},{"profile",g.profile},
             {"tracking",double(g.tracking)},{"lineSpacing",double(g.lineSpacing)},{"align",int(g.align)},{"quality",int(g.quality)},{"runs",runs}}},
@@ -170,7 +170,7 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
     const auto root=doc.object();
     if(root.value("format").toString()!=FormatId){error="Not an RBSB 3D Maker project.";return false;}
     const auto version=root.value("version");
-    if(!version.isDouble()||(version.toDouble()!=1&&version.toDouble()!=2&&version.toDouble()!=3&&version.toDouble()!=4&&version.toDouble()!=FormatVersion)){
+    if(!version.isDouble()||(version.toDouble()!=1&&version.toDouble()!=2&&version.toDouble()!=3&&version.toDouble()!=4&&version.toDouble()!=5&&version.toDouble()!=FormatVersion)){
         error="Unsupported RBSB project version. Open it with a compatible version of RBSB 3D Maker.";return false;
     }
     Reader r;NativeProject p;
@@ -196,7 +196,7 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
         const auto d=r.object(root.value("design"),"design");
         auto &setting=p.geometry.design;
         setting.mode=DesignMode(r.integer(d.value("mode"),"design.mode",0,4));
-        setting.shape=DesignShape(r.integer(d.value("shape"),"design.shape",0,3));
+        setting.shape=DesignShape(r.integer(d.value("shape"),"design.shape",0,version.toInt()>=6?int(DesignShape::Count)-1:3));
         setting.padding=r.integer(d.value("padding"),"design.padding",5,100);
         setting.thickness=r.integer(d.value("thickness"),"design.thickness",2,100);
         setting.borderWidth=r.integer(d.value("borderWidth"),"design.borderWidth",2,40);
@@ -326,7 +326,7 @@ int nativeProjectTest(){
         NativeProject previous=p;QString reason;
         return !decodeNativeProject(bad,previous,reason)&&!reason.isEmpty()&&encodeNativeProject(previous)==bytes;
     };
-    auto changed=root;changed["version"]=6;
+    auto changed=root;changed["version"]=7;
     if(!reject(QJsonDocument(changed).toJson())||!reject(bytes.left(bytes.size()/2))||!reject("{}")||
        !reject(QByteArray(MaxBytes+1,'x')))return fail("corrupt/foreign/future/oversized input");
     // A genuine version-one payload has no advanced material object.
@@ -348,6 +348,21 @@ int nativeProjectTest(){
        restored.geometry.design.mode!=DesignMode::Border||restored.geometry.design.profile!=2||
        restored.geometry.design.surfaceOverrides[0].isValid()||restored.geometry.design.advanced.ior!=167||
        restored.geometry.design.textures[0].active())return fail("version four panel migration");
+    // Every new stable shape ID round-trips. Old four shapes continue
+    // saving as schema 5 so dev2 can still reopen those projects.
+    if(root.value("version").toInt()!=5)return fail("legacy shape project version");
+    for(int i=0;i<int(DesignShape::Count);++i){
+        NativeProject fixture;fixture.geometry.design.shape=DesignShape(i);
+        fixture.geometry.design.mode=DesignMode::Border;
+        const auto shapeBytes=encodeNativeProject(fixture);
+        const auto shapeRoot=QJsonDocument::fromJson(shapeBytes).object();
+        if(shapeRoot.value("version").toInt()!=(i<4?5:6)||!decodeNativeProject(shapeBytes,restored,error)||
+           restored.geometry.design.shape!=DesignShape(i)||encodeNativeProject(restored)!=shapeBytes)return fail("shape project ID round trip");
+    }
+    changed=root;auto invalidShape=root.value("design").toObject();invalidShape["shape"]=int(DesignShape::Octagon);changed["design"]=invalidShape;
+    if(!reject(QJsonDocument(changed).toJson()))return fail("schema five rejects unsupported shape");
+    changed["version"]=6;invalidShape["shape"]=int(DesignShape::Count);changed["design"]=invalidShape;
+    if(!reject(QJsonDocument(changed).toJson()))return fail("schema six rejects invalid shape index");
     changed=root;auto badDesign=root.value("design").toObject();badDesign["profile"]=999;changed["design"]=badDesign;
     if(!reject(QJsonDocument(changed).toJson()))return fail("invalid panel profile");
     changed=root;badDesign=root.value("design").toObject();auto panelTextures=badDesign.value("textures").toArray();
@@ -388,3 +403,4 @@ int nativeProjectTest(){
     qInfo()<<"Native project codec passed: UTF-16, exact 16-bit colour, typography, per-part overrides, light and camera, round trip, version/type/range validation, atomic update and failed-save protection.";
     return 0;
 }
+
