@@ -2,7 +2,7 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 2A — v0.2.7-dev
+## Stage 2A — v0.2.8-dev
 
 Development prototype, not a production release.
 
@@ -12,7 +12,13 @@ Development prototype, not a production release.
 - Experimental Xara 3D Maker XML `.x3d` import: editable characters and font runs, approximate size, colours, global depth, bevel and view angles. Missing fonts use the system fallback. Import warns about unsupported or approximate settings. This is not standard X3D scene import, and does not overwrite the source.
 - No production release; exact Xara appearance, mixed depths/materials, shadows, lighting, texture and animation import are pending.
 
-Not yet implemented: remaining bevel profiles, advanced materials, textures, editable lights, shadows, vector shape import, animation, native project files, app-wide undo, and vector/animation export.
+Not yet implemented: remaining bevel profiles, full physically based materials and true refraction, textures, editable lights, shadows, vector shape import, animation, native project files, app-wide undo, and vector/animation export.
+
+## Templates and finishes
+
+Open **File → Templates** (Ctrl+Shift+T) or the Templates toolbar button for six original, editable preset styles: Mirror steel, Royal gold, Solar rush, Prism, Rose copper and Electric ink. Thumbnails are rendered locally by the same OpenGL engine used for image export; no downloaded images or reference artwork are embedded.
+
+Choose whether to keep text and font styling, keep the text with the template's font, or start with the template sample. Applying changes material, colours, extrusion, bevel and camera; Cancel leaves the document unchanged. All controls remain editable. **Surface colours → Finish** selects Classic, Studio metal, Gradient, Iridescent or Gloss enamel. For Gradient and Gloss, Front face and Gradient end are the two colour stops. Other surfaces keep their independent colours. The new finishes use procedural studio reflections and colour effects, not a physical environment map; Prism is an opaque iridescent look, not true transmissive glass. Floor reflections, cast shadows and advanced lighting remain future features.
 
 ## Bevel width
 
