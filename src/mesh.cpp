@@ -62,6 +62,14 @@ QVector3D edgeNormal(const IntPoint &a,const IntPoint &b){
 }
 struct CornerNormal {
     QVector3D incoming,outgoing;
+    // A bevel ring needs a stable normal at every shared vertex. Choosing
+    // between two corner normals independently for each tiny tessellation
+    // triangle produces alternating light/dark strips at sharp glyph corners.
+    // The bisector is used only on the bevel; the walls retain hard creases.
+    QVector3D forBevel()const {
+        const auto sum=incoming+outgoing;
+        return sum.lengthSquared()>1e-10f?unitNormal(sum):incoming;
+    }
     QVector3D forFace(QVector3D face)const {
         constexpr float crease=.76604444f; // cos(40 degrees)
         if(QVector3D::dotProduct(incoming,outgoing)>=crease)return unitNormal(incoming+outgoing);
@@ -170,15 +178,15 @@ QVector3D profileNormal(QVector3D p,QVector3D face,const RingNormals &outer,cons
     const XYKey key{std::llround(double(p.x())*units),std::llround(double(p.y())*units)};
     const auto a=outer.find(key),b=inner.find(key);
     const bool outerCloser=std::abs(p.z()-zOuter)<=std::abs(p.z()-zInner);
-    if(a!=outer.end()&&(b==inner.end()||outerCloser))return normalFromDirection(a->second.forFace(face),slopeOuter);
-    if(b!=inner.end())return normalFromDirection(b->second.forFace(face),slopeInner);
+    if(a!=outer.end()&&(b==inner.end()||outerCloser))return normalFromDirection(a->second.forBevel(),slopeOuter);
+    if(b!=inner.end())return normalFromDirection(b->second.forBevel(),slopeInner);
     // GLU may create intersection vertices. Interpolate the profile direction
     // from the original contour so a generated point does not become faceted.
     if(source){
         const double t=zInner==zOuter?.5:std::clamp(double(p.z()-zOuter)/double(zInner-zOuter),0.0,1.0);
         const double aAngle=std::atan(slopeOuter),bAngle=std::atan(slopeInner);
         const double slope=std::tan(aAngle+(bAngle-aAngle)*t);
-        return normalFromDirection(source->at(QPointF(p.x(),p.y())).forFace(face),slope);
+        return normalFromDirection(source->at(QPointF(p.x(),p.y())).forBevel(),slope);
     }
     return face;
 }
