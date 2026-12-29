@@ -17,6 +17,7 @@
 #include <utility>
 #include <map>
 #include <limits>
+#include <unordered_set>
 
 namespace {
 using namespace ClipperLib;
@@ -184,11 +185,43 @@ public:
         return {blended,blended};
     }
 };
-RingNormals contourNormals(const Paths &paths,const SourceNormalField *source=nullptr){
+// Stable tangent direction on each actual offset contour. Sampling by
+// arc length ignores short quantized miter edges and handles the entire
+// straight terminal without a nearest-source-edge switch.
+class ArcNormalField {
+    std::vector<QPointF> p;
+    std::vector<double> arc;
+    double radius;
+    QPointF pointAt(double s)const{
+        const double total=arc.back();
+        if(total<=0)return p.front();
+        s=std::fmod(s,total);if(s<0)s+=total;
+        const size_t i=std::min(p.size()-1,size_t(std::upper_bound(arc.begin(),arc.end(),s)-arc.begin()-1));
+        const double length=arc[i+1]-arc[i];
+        return length>0?p[i]+(p[(i+1)%p.size()]-p[i])*((s-arc[i])/length):p[i];
+    }
+public:
+    ArcNormalField(const Path &path,double width):radius(std::clamp(width*.12,.0003,.004)){
+        for(const auto &v:path)p.emplace_back(v.X/units,v.Y/units);
+        arc.push_back(0);
+        for(size_t i=0;i<p.size();++i){const auto d=p[(i+1)%p.size()]-p[i];arc.push_back(arc.back()+std::hypot(d.x(),d.y()));}
+        radius=std::min(radius,arc.back()*.08);
+    }
+    double start(size_t i)const{return arc[i];}
+    double length(size_t i)const{return arc[i+1]-arc[i];}
+    QVector3D at(double s)const{
+        const auto d=pointAt(s+radius)-pointAt(s-radius);
+        return unitNormal(QVector3D(float(d.y()),float(-d.x()),0));
+    }
+};
+RingNormals contourNormals(const Paths &paths,float width){
     RingNormals result;
-    for(const auto &p:paths)for(size_t i=0;i<p.size();++i){
-        const auto pt=p[i];
-        result.emplace(XYKey(pt.X,pt.Y),source?source->at(QPointF(pt.X/units,pt.Y/units)):corner(p,i));
+    for(const auto &p:paths){
+        const ArcNormalField field(p,width);
+        for(size_t i=0;i<p.size();++i){
+            const auto pt=p[i];const auto n=field.at(field.start(i));
+            result.emplace(XYKey(pt.X,pt.Y),CornerNormal{n,n});
+        }
     }
     return result;
 }
@@ -293,8 +326,9 @@ double pairedStep(const Paths &paths,MeshQuality quality,float width){
     }
     return count>=24000?10:std::max(step,perimeter/double(24000-count));
 }
-std::vector<BandPoint> sampleLoop(const Path &path,double step,const SourceNormalField &source){
+std::vector<BandPoint> sampleLoop(const Path &path,double step,float width){
     std::vector<BandPoint> points;points.reserve(path.size());
+    const ArcNormalField field(path,width);
     for(size_t i=0;i<path.size();++i){
         const auto a=path[i],b=path[(i+1)%path.size()];
         const QPointF start(a.X/units,a.Y/units),end(b.X/units,b.Y/units);
@@ -304,20 +338,26 @@ std::vector<BandPoint> sampleLoop(const Path &path,double step,const SourceNorma
             // Interpolating in double coordinates avoids tiny integer-grid
             // zigzags in an otherwise perfectly straight terminal edge.
             const QPointF p=start+d*(j/double(pieces));
-            points.push_back({p,source.at(p).forBevel()});
+            points.push_back({p,field.at(field.start(i)+field.length(i)*(j/double(pieces)))});
         }
     }
     return points;
 }
 bool zipLoop(const Path &outer,const Path &inner,float za,float zb,double sa,double sb,
-             double stepA,double stepB,const SourceNormalField &source,std::vector<Vertex> &out){
-    auto a=sampleLoop(outer,stepA,source),b=sampleLoop(inner,stepB,source);
+             double stepA,double stepB,float width,std::vector<Vertex> &out){
+    auto a=sampleLoop(outer,stepA,width),b=sampleLoop(inner,stepB,width);
     if(a.size()<3||b.size()<3)return false;
-    // Anchor the seam on an extremal vertex, then find its nearest point
-    // on the neighboring loop. Traversal retains each loop's orientation.
-    const auto ia=size_t(std::min_element(a.begin(),a.end(),[](const auto &u,const auto &v){
+    // Try deterministic extremal seams. A tangent start can be invalid
+    // when one offset contour loses a short segment.
+    const auto minX=size_t(std::min_element(a.begin(),a.end(),[](const auto &u,const auto &v){
         return u.p.x()==v.p.x()?u.p.y()<v.p.y():u.p.x()<v.p.x();
     })-a.begin());
+
+    const auto maxX=size_t(std::max_element(a.begin(),a.end(),[](const auto &u,const auto &v){return u.p.x()<v.p.x();})-a.begin());
+    const auto minY=size_t(std::min_element(a.begin(),a.end(),[](const auto &u,const auto &v){return u.p.y()<v.p.y();})-a.begin());
+    const auto maxY=size_t(std::max_element(a.begin(),a.end(),[](const auto &u,const auto &v){return u.p.y()<v.p.y();})-a.begin());
+    const size_t mark=out.size();
+    auto attempt=[&](size_t ia){
     const auto ib=size_t(std::min_element(b.begin(),b.end(),[&](const auto &u,const auto &v){
         return dist2(u.p,a[ia].p)<dist2(v.p,a[ia].p);
     })-b.begin());
@@ -331,28 +371,53 @@ bool zipLoop(const Path &outer,const Path &inner,float za,float zb,double sa,dou
         auto mirror=[](Vertex v2){v2.pz=-v2.pz;v2.nz=-v2.nz;return v2;};
         out.insert(out.end(),{mirror(w),mirror(v1),mirror(u)});
     };
-    size_t i=0,j=0;double sum=0;
-    while(i<a.size()||j<b.size()){
+    // A purely greedy zipper can reach a dead end near tight glyph corners.
+    // Backtrack only when necessary and remember rejected states. Both steps
+    // preserve the projected winding, so a completed path cannot overlap.
+    struct State{size_t i,j;unsigned tried=0;};
+    std::vector<State> stack{{0,0,0}};
+    std::unordered_set<size_t> dead;
+    const auto key=[&](size_t i,size_t j){return i*(b.size()+1)+j;};
+    constexpr double eps=1e-13;
+    size_t attempts=0;
+    while(!stack.empty()&&attempts++<65000){
+        auto &st=stack.back();
+        const size_t i=st.i,j=st.j;
+        if(i==a.size()&&j==b.size())break;
         const auto &p=A(i),&q=B(j);
         const double aa=i<a.size()?area2(p.p,A(i+1).p,q.p):-1;
         const double ab=j<b.size()?area2(p.p,B(j+1).p,q.p):-1;
-        constexpr double eps=1e-13;
-        const bool canA=i<a.size()&&aa>=-eps,canB=j<b.size()&&ab>=-eps;
-        if(!canA&&!canB)return false;
+        const bool canA=!(st.tried&1)&&i<a.size()&&aa>=-eps&&!dead.count(key(i+1,j));
+        const bool canB=!(st.tried&2)&&j<b.size()&&ab>=-eps&&!dead.count(key(i,j+1));
+        if(!canA&&!canB){dead.insert(key(i,j));stack.pop_back();continue;}
         const bool takeA=canA&&(!canB||dist2(A(i+1).p,q.p)<=dist2(p.p,B(j+1).p));
-        if(takeA){
+        st.tried|=takeA?1:2;
+        stack.push_back({i+size_t(takeA),j+size_t(!takeA),0});
+    }
+    if(stack.empty()||stack.back().i!=a.size()||stack.back().j!=b.size())return false;
+    double sum=0;
+    for(size_t k=1;k<stack.size();++k){
+        const size_t i=stack[k-1].i,j=stack[k-1].j;
+        const auto &p=A(i),&q=B(j);
+        if(stack[k].i!=i){
+            const double aa=area2(p.p,A(i+1).p,q.p);
             if(aa>eps){emitPair(encode(p,za,sa),encode(A(i+1),za,sa),encode(q,zb,sb));sum+=aa*.5;}
-            ++i;
         }else{
+            const double ab=area2(p.p,B(j+1).p,q.p);
             if(ab>eps){emitPair(encode(p,za,sa),encode(B(j+1),zb,sb),encode(q,zb,sb));sum+=ab*.5;}
-            ++j;
         }
     }
     const double expected=(Area(outer)-Area(inner))/(units*units);
     return expected>0&&std::abs(sum-expected)<=std::max(1e-10,expected*1e-5);
+    };
+    for(size_t seam:{minX,maxX,minY,maxY}){
+        if(attempt(seam))return true;
+        out.resize(mark);
+    }
+    return false;
 }
 bool pairedBand(const Paths &outer,float za,const Paths &inner,float zb,
-                double sa,double sb,MeshQuality quality,float width,const SourceNormalField &source,
+                double sa,double sb,MeshQuality quality,float width,
                 std::vector<Vertex> &out){
     if(outer.size()!=inner.size())return false;
     const double stepA=pairedStep(outer,quality,width),stepB=pairedStep(inner,quality,width);
@@ -367,7 +432,7 @@ bool pairedBand(const Paths &outer,float za,const Paths &inner,float zb,
             const double dif=Area(a)-Area(b);
             if(dif>0&&dif<cost){cost=dif;best=i;}
         }
-        if(best==inner.size()||!zipLoop(a,inner[best],za,zb,sa,sb,stepA,stepB,source,out)){
+        if(best==inner.size()||!zipLoop(a,inner[best],za,zb,sa,sb,stepA,stepB,width,out)){
             out.resize(mark);return false;
         }
         used[best]=true;
@@ -615,15 +680,15 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
     walls(base,shoulder,result.vertices);
     bool valid=true;
     const SourceNormalField source(base);
-    auto normalsA=contourNormals(rings.front(),&source);
+    auto normalsA=contourNormals(rings.front(),w);
     for(size_t i=1;i<rings.size();++i){
         const double ta=stops[i-1],tb=stops[i],ha=profileHeight(o.profile,ta),hb=profileHeight(o.profile,tb);
         float za=shoulder+bevelHeight*float(ha),zb=shoulder+bevelHeight*float(hb);
-        auto normalsB=contourNormals(rings[i],&source);
+        auto normalsB=contourNormals(rings[i],w);
         const double secant=(hb-ha)/(tb-ta),ratio=bevelHeight/w;
         const double sa=ratio*profileDerivative(o.profile,ta,secant),sb=ratio*profileDerivative(o.profile,tb,secant);
         ++result.bevelBands;
-        if(pairedBand(rings[i-1],za,rings[i],zb,sa,sb,quality,w,source,result.vertices)){
+        if(pairedBand(rings[i-1],za,rings[i],zb,sa,sb,quality,w,result.vertices)){
             ++result.pairedBevelBands;
         }else if(!tessellate(rings[i-1],za,rings[i],zb,result.vertices,.4f,&normalsA,&normalsB,sa,sb,&source)){valid=false;break;}
         normalsA=std::move(normalsB);
