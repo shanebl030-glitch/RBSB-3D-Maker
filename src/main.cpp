@@ -322,6 +322,22 @@ if(finish!=0){
         float edge=S>.2?(.48+.52*fresnel):(.09+.55*fresnel);
         vec3 reflection=clamp(env*.68,0.0,1.4);
         c=diffuse*(vec3(ambient*.91)+direct*.56)+spectral*reflection*edge+diffuse*reflection*.55+glint;
+    }else if(finish==5){
+        if(S<0.2){
+            // Low gloss satin faces remain solid gold without mirror stripes.
+            c=diffuse*(vec3(ambient)+direct*.83)+spec*.04;
+        }else{
+            // Polished bronze bevel and walls respond to the real light
+            // directions and colour, with broad highlights on curved edges.
+            vec3 reflected=vec3(0);
+            for(int i=0;i<3;++i){
+                vec3 l=lightDirection[i],e=lightEnergy[i];
+                float a=max(dot(r,l),0.0);
+                reflected+=e*(.08+.78*pow(a,3.0)+1.48*pow(a,14.0));
+            }
+            c=diffuse*(vec3(ambient*.42)+direct*.54+reflected*.70)
+                +mix(diffuse,vec3(1),.73)*reflected*.39+spec*.45;
+        }
     }else{
         if(frontFace)diffuse=mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y));
         c=diffuse*(vec3(ambient*1.27)+direct*.89)+spec*.92+env*.13;
@@ -830,11 +846,16 @@ public:
             const auto &p=presets[i];
             if(previews[i].isNull()||coverage(previews[i],p.look.background)<1500)return fail(p.name+" blank preview");
             applyPreset(i,2);QApplication::processEvents();
-            if(view->text!=p.sample||view->finish!=p.look.finish||view->angles()!=p.angles||
+            if(view->text!=p.sample||view->geometry.lineSpacing!=p.lineSpacing||view->finish!=p.look.finish||view->angles()!=p.angles||
                 view->fitAngles()!=p.angles||view->zoom!=1.f||!sameLighting(view->lighting,p.lighting)||bevel->value()!=p.width||depth->value()!=p.depth||
                 profiles->currentIndex()!=p.profile||view->color!=p.look.front||view->gradientEnd!=p.look.gradientEnd||
                 colourInspector->colour(ColourTarget::GradientEnd)!=p.look.gradientEnd)
                 return fail(p.name+" settings");
+            if(!p.subtitleFamily.isEmpty()){
+                bool subtitle=false;for(const auto &r:view->geometry.runs)
+                    if(r.family==p.subtitleFamily&&r.sizePercent==p.subtitleSize)subtitle=true;
+                if(!subtitle)return fail(p.name+" editable subtitle run");
+            }
             auto rendered=view->renderExport(opt);
             if(!rendered.error.isEmpty()||rendered.image.isNull()||coverage(rendered.image,p.look.background)<1500)
                 return fail(p.name+" export");
@@ -925,9 +946,33 @@ public:
         handles->setChecked(false);settle();
         auto withoutHandles=view->renderExport(opt);
         settle();const auto clean=view->grab().toImage();
+        // Independently rebuilt meshes and MSAA resolves may disagree by a
+        // handful of edge samples on software GL. Compare premultiplied
+        // RGBA with strict aggregate limits; a drawn handle would create
+        // a large coherent pixel change outside the text silhouette.
+        auto closePixels=[](const QImage &a,const QImage &b){
+            if(a.isNull()||b.isNull()||a.size()!=b.size())return false;
+            auto x=a.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            auto y=b.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            qint64 error=0,large=0,alphaChange=0;
+            for(int row=0;row<x.height();++row){
+                const auto *p=reinterpret_cast<const QRgb*>(x.constScanLine(row));
+                const auto *q=reinterpret_cast<const QRgb*>(y.constScanLine(row));
+                for(int col=0;col<x.width();++col){
+                    int dr=std::abs(qRed(p[col])-qRed(q[col])),dg=std::abs(qGreen(p[col])-qGreen(q[col]));
+                    int db=std::abs(qBlue(p[col])-qBlue(q[col])),da=std::abs(qAlpha(p[col])-qAlpha(q[col]));
+                    error+=dr+dg+db+da;
+                    if(std::max({dr,dg,db,da})>16)++large;
+                    if(da>16)++alphaChange;
+                }
+            }
+            const qint64 n=qint64(x.width())*x.height();
+            qInfo()<<"Overlay export comparison: mean channel difference"<<double(error)/(4*n)
+                   <<"; significant pixels"<<large<<"of"<<n<<"; alpha differences"<<alphaChange;
+            return error*5<4*n && large*1000<n && alphaChange*2000<n;
+        };
         if(!withHandles.error.isEmpty()||!withoutHandles.error.isEmpty()||
-           withHandles.image.isNull()||withoutHandles.image.isNull()||
-           withHandles.image.convertToFormat(QImage::Format_RGBA8888)!=withoutHandles.image.convertToFormat(QImage::Format_RGBA8888)){
+           !closePixels(withHandles.image,withoutHandles.image)){
             qWarning()<<"Export diagnostics:"<<withHandles.error<<withoutHandles.error
                        <<withHandles.image.size()<<withoutHandles.image.size()<<withHandles.samples<<withoutHandles.samples;
             withHandles.image.save(QDir(folder).filePath("handles-on-debug.png"));
@@ -964,7 +1009,7 @@ public:
         if(!render.error.isEmpty()||!render.image.save(QDir(folder).filePath("lighting-render.png")))return fail("render screenshot");
         view->setLighting(defaultLighting());
         if(!sameLighting(view->lighting,defaultLighting()))return fail("reset default rig");
-        qInfo()<<"Lighting passed: independent enable, intensity, colour, azimuth, elevation, ambient; actual handle drag; all 3 lights across 5 finishes; export overlay excluded.";
+        qInfo()<<"Lighting passed: independent enable, intensity, colour, azimuth, elevation, ambient; actual handle drag; all 3 lights across 6 finishes; export overlay excluded.";
         return true;
     }
     bool checkBevelControls(const QString &screenshot){
@@ -1308,8 +1353,12 @@ private:
             edit->blockSignals(true);
             if(textMode==2){
                 edit->clear();auto cursor=edit->textCursor();
-                TextStyleRun r;r.family=p.family;r.bold=p.bold;r.italic=p.italic;
-                cursor.insertText(p.sample,charFormat(r));edit->setTextCursor(cursor);
+                const auto runs=presetRuns(p);
+                if(runs.empty()){
+                    TextStyleRun r;r.family=p.family;r.bold=p.bold;r.italic=p.italic;
+                    cursor.insertText(p.sample,charFormat(r));
+                }else for(const auto &r:runs)cursor.insertText(p.sample.mid(r.start,r.length),charFormat(r));
+                edit->setTextCursor(cursor);
             }else{
                 auto prev=edit->textCursor(),cursor=prev;cursor.select(QTextCursor::Document);
                 QTextCharFormat fmt;fmt.setProperty(FAMILY,p.family);fmt.setFontFamilies({p.family});
@@ -1324,9 +1373,9 @@ private:
             // The sample mode replaces the document layout as well as the
             // text; otherwise a prior extreme tracking or spacing value would
             // make the result different from its preview.
-            track->setValue(100);spacing->setValue(100);align->setCurrentIndex(int(TextAlign::Center));
+            track->setValue(100);spacing->setValue(p.lineSpacing);align->setCurrentIndex(int(TextAlign::Center));
             quality->setCurrentIndex(int(MeshQuality::High));
-            view->geometry.tracking=100;view->geometry.lineSpacing=100;view->geometry.align=TextAlign::Center;
+            view->geometry.tracking=100;view->geometry.lineSpacing=p.lineSpacing;view->geometry.align=TextAlign::Center;
             view->geometry.quality=MeshQuality::High;
         }
         view->applyLook(p.look);view->setLighting(p.lighting);syncColours();

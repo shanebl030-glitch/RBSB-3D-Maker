@@ -1,5 +1,6 @@
 #include "style_presets.h"
 #include <QButtonGroup>
+#include <QFontDatabase>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QGridLayout>
@@ -18,11 +19,11 @@
 #include <algorithm>
 
 QStringList surfaceFinishNames(){
-    return {"Classic", "Studio metal", "Gradient", "Iridescent", "Gloss enamel"};
+    return {"Classic", "Studio metal", "Gradient", "Iridescent", "Gloss enamel", "Satin metal"};
 }
 QString presetCategory(const StylePreset &p){
     switch(p.look.finish){
-    case SurfaceFinish::StudioMetal:return "Metals";
+    case SurfaceFinish::StudioMetal:case SurfaceFinish::SatinMetal:return "Metals";
     case SurfaceFinish::Gradient:return "Gradients";
     case SurfaceFinish::Iridescent:return "Iridescent";
     case SurfaceFinish::Gloss:return "Enamel";
@@ -92,6 +93,22 @@ const QList<StylePreset> &stylePresets(){
             r.lights[2].colour=(i%3==0)?QColor("#ffe1ba"):(i%3==1)?QColor("#a1d6ff"):QColor("#edc6ff");
             r.ambient=.20f;
         }
+        // A satin gold face and polished bronze edge are separate materials,
+        // rather than the uniform full-face mirror finish.
+        const auto families=QFontDatabase::families();
+        auto available=[&](const QString &wanted,const QString &fallback){
+            return families.contains(wanted,Qt::CaseInsensitive)?wanted:fallback;
+        };
+        StylePreset heritage{"RBSB Heritage Gold","RBSB\nRespect Between Solid Brothers",
+            available("Comic Sans MS","DejaVu Sans"),true,false,18,2,20,{12,-25,-7},
+            {QColor("#bdb858"),QColor("#99602d"),QColor("#ab7438"),QColor("#bdb858"),QColor("#000000"),QColor("#c5bd66"),F::SatinMetal}};
+        heritage.subtitleFamily=available("Cooper Black","DejaVu Serif");
+        heritage.subtitleSize=17;heritage.lineSpacing=72;
+        heritage.lighting.lights[0]={-32.f,38.f,.86f,QColor("#fff2d8"),true};
+        heritage.lighting.lights[1]={35.f,-12.f,.26f,QColor("#fff5b5"),true};
+        heritage.lighting.lights[2]={135.f,37.f,.28f,QColor("#ffdfb4"),true};
+        heritage.lighting.ambient=.27f;
+        list.append(heritage);
         return list;
     }();
     return presets;
@@ -99,9 +116,16 @@ const QList<StylePreset> &stylePresets(){
 QFont presetFont(const StylePreset &p){
     QFont f(p.family,12);f.setBold(p.bold);f.setItalic(p.italic);return f;
 }
+std::vector<TextStyleRun> presetRuns(const StylePreset &p){
+    if(p.subtitleFamily.isEmpty())return {};
+    const int newline=int(p.sample.indexOf('\n'));
+    if(newline<0)return {};
+    return {{0,newline+1,p.family,100,p.bold,p.italic},
+            {newline+1,int(p.sample.size())-newline-1,p.subtitleFamily,p.subtitleSize,true,false}};
+}
 MeshOptions presetMesh(const StylePreset &p){
     MeshOptions m;m.depth=p.depth/100.f;m.profile=p.profile;m.bevelWidth=p.width/1000.f;
-    m.quality=MeshQuality::High;
+    m.quality=MeshQuality::High;m.lineSpacing=p.lineSpacing;m.runs=presetRuns(p);
     return m;
 }
 TemplateGallery::TemplateGallery(QWidget *parent,const QList<QImage> &previews):QDialog(parent){
@@ -185,6 +209,7 @@ bool TemplateGallery::checkControls(){
     category->setCurrentText("Metals");
     if(visibleCount<5||selected()<0||presetCategory(stylePresets()[selected()])!="Metals")return false;
     search->setText("Royal gold");if(visibleCount!=1||selected()!=1)return false;
+    search->setText("RBSB Heritage Gold");if(visibleCount!=1||selected()!=stylePresets().size()-1)return false;
     search->setText("no-such-template-zz");if(visibleCount!=0||apply->isEnabled()||selected()!=-1)return false;
     search->clear();category->setCurrentIndex(0);if(visibleCount!=stylePresets().size())return false;
     mode->setCurrentIndex(2);if(textMode()!=2)return false;

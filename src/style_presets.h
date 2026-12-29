@@ -14,7 +14,7 @@ class QGridLayout;
 class QScrollArea;
 class QLabel;
 
-enum class SurfaceFinish { Classic, StudioMetal, Gradient, Iridescent, Gloss };
+enum class SurfaceFinish { Classic, StudioMetal, Gradient, Iridescent, Gloss, SatinMetal };
 struct SurfaceLook {
     QColor front, sides, bevel, back, background, gradientEnd;
     SurfaceFinish finish=SurfaceFinish::Classic;
@@ -26,12 +26,16 @@ struct StylePreset {
     QVector3D angles;
     SurfaceLook look;
     LightingRig lighting=defaultLighting();
+    QString subtitleFamily;
+    int subtitleSize=17, lineSpacing=100;
+
 };
 const QList<StylePreset> &stylePresets();
 QStringList surfaceFinishNames();
 QString presetCategory(const StylePreset &p);
 QFont presetFont(const StylePreset &p);
 MeshOptions presetMesh(const StylePreset &p);
+std::vector<TextStyleRun> presetRuns(const StylePreset &p);
 
 class TemplateGallery final : public QDialog {
 public:
