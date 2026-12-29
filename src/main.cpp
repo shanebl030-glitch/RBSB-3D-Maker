@@ -17,6 +17,7 @@
 #include <QOpenGLContext>
 #include <QSurfaceFormat>
 #include <QMatrix4x4>
+#include <QVector4D>
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QVBoxLayout>
@@ -108,6 +109,7 @@ public:
     QColor gradientEnd=QColor("#ffd64a");
     SurfaceFinish finish=SurfaceFinish::Classic;
     AdvancedMaterial advanced;
+    TextureSet textures{};
     LightingRig lighting=defaultLighting();
     bool showLightHandles=false;
     int selectedLight=0;
@@ -122,10 +124,10 @@ public:
         const auto d=lighting.lights[size_t(i)].direction();
         return lightCenter()+QPointF(d.x(),-d.y())*lightRadius();
     }
-    SurfaceLook look() const {return {color,flank,edgeColour,backColour,background,gradientEnd,finish,advanced};}
+    SurfaceLook look() const {return {color,flank,edgeColour,backColour,background,gradientEnd,finish,advanced,textures};}
     void applyLook(const SurfaceLook &style){
         color=style.front;flank=style.sides;edgeColour=style.bevel;backColour=style.back;
-        background=style.background;gradientEnd=style.gradientEnd;finish=style.finish;advanced=style.advanced;update();
+        background=style.background;gradientEnd=style.gradientEnd;finish=style.finish;advanced=style.advanced;textures=style.textures;update();
     }
     QColor &surface(ColourTarget target){
         switch(target){
@@ -147,7 +149,7 @@ public:
     }
     ~Viewport() override {
         if(ready && context() && context()->isValid()) {
-            makeCurrent(); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
+            makeCurrent(); glDeleteTextures(TextureCount,textureIds.data()); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
         }
     }
     void rebuild(){dirty=true;update();}
@@ -277,6 +279,12 @@ uniform float transmission;
 uniform float indexOfRefraction;
 uniform bool transparentOutput;
 uniform vec3 background;
+uniform sampler2D textureFront;
+uniform sampler2D textureBack;
+uniform sampler2D textureBevel;
+uniform sampler2D textureSide;
+uniform vec4 textureTransform[4]; // tile size, rotation, X/Y offset
+uniform vec4 textureSettings[4];  // enabled, bump, image H/W aspect, reserved
 uniform vec3 lightDirection[3];
 uniform vec3 lightEnergy[3];
 uniform float ambient;
@@ -311,6 +319,42 @@ float ggx(float ndh,float rough){
     float d=ndh*ndh*(a2-1.0)+1.0;
     return a2/max(3.14159*d*d,.00001);
 }
+vec2 textureUV(int index,vec2 uv){
+    vec4 t=textureTransform[index];
+    float c=cos(t.y),s=sin(t.y);
+    uv=mat2(c,s,-s,c)*(uv-vec2(.5))/max(t.x,.1);
+    uv.x*=textureSettings[index].z;
+    return uv+vec2(.5)+t.zw;
+}
+vec4 tile(int index, vec2 coordinates){
+    vec2 uv=textureUV(index,coordinates);
+    // Fixed sampler branches keep the shader portable to GLSL 3.30.
+    if(index==0)return texture(textureFront,uv);
+    if(index==1)return texture(textureBack,uv);
+    if(index==2)return texture(textureBevel,uv);
+    return texture(textureSide,uv);
+}
+vec4 surfaceTile(int index,vec3 localNormal){
+    vec3 p=(localPosition-localMin)/max(localSpan.y,.00001);
+    if(index==0)return tile(index,p.xy);
+    if(index==1)return tile(index,vec2(-p.x,p.y));
+    // Smooth object-space triplanar blending on curved bevels and walls.
+    vec3 w=pow(abs(localNormal),vec3(4.0));w/=max(w.x+w.y+w.z,.00001);
+    return tile(index,p.zy)*w.x+tile(index,p.xz)*w.y+tile(index,p.xy)*w.z;
+}
+vec3 perturbedNormal(vec3 n, float height, float strength){
+    vec3 pos=normalMatrix*localPosition;
+    vec3 dx=dFdx(pos),dy=dFdy(pos),r1=cross(dy,n),r2=cross(n,dx);
+    float det=dot(dx,r1);
+    if(abs(det)<1e-12)return n;
+    vec3 grad=sign(det)*(r1*dFdx(height)+r2*dFdy(height))/abs(det);
+    grad*=strength*max(localSpan.y,.00001)*.012;
+    // The cap prevents a tiny texel, silhouette derivative or sharp edge
+    // from flipping a normal; bump changes lighting, not the mesh.
+    float mag=length(grad);
+    if(mag>2.0)grad*=2.0/mag;
+    return normalize(n-grad);
+}
 void main(){
 vec3 n=normalize(N);
 // The rounded profile is a quarter-ellipse. Evaluate its normal from
@@ -323,6 +367,18 @@ if(roundedBevel&&S>0.2&&S<0.8&&length(contourDir)>0.000001){
     n=normalize(normalMatrix*localN);
 }
 vec3 diffuse=S>0.8?flank:(S>0.2?edgeColour:(backSurface>0.5?backColour:base));
+int textureIndex=S>0.8?3:(S>0.2?2:(backSurface>0.5?1:0));
+vec4 texel=vec4(0);
+if(textureSettings[textureIndex].x>.5){
+    vec3 localNormal=normalize(transpose(normalMatrix)*n);
+    texel=surfaceTile(textureIndex,localNormal);
+    diffuse=mix(diffuse,texel.rgb,texel.a);
+    float bump=textureSettings[textureIndex].y;
+    if(bump>0.0){
+        float height=dot(texel.rgb,vec3(.2126,.7152,.0722))*texel.a;
+        n=perturbedNormal(n,height,bump);
+    }
+}
 vec3 direct=vec3(0),spec=vec3(0),energy=vec3(0);
 for(int i=0;i<3;++i){
     vec3 l=lightDirection[i],e=lightEnergy[i];
@@ -350,7 +406,7 @@ if(finish!=0){
         c=tint*(vec3(ambient*.25)+env*.92)+glint+spec*.48;
         c+=mix(tint,vec3(1),.48)*fresnel*.17*energy/.90;
     }else if(finish==2){
-        if(frontFace)diffuse=mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y));
+        if(frontFace)diffuse=mix(mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y)),texel.rgb,texel.a);
         c=diffuse*(vec3(ambient*1.636)+direct*.91)+spec*.64;
     }else if(finish==3){
         float phase=6.2831853*(r.x*.72+r.y*.54+uv.y*.42+uv.x*.18);
@@ -387,6 +443,7 @@ if(finish!=0){
         if(finish==7)tint=mix(vec3(1.0,.69,.23),diffuse,.10);
         if(finish==8)tint=mix(vec3(.91,.94,.97),diffuse,.08);
         if(finish==9)tint=mix(vec3(.74,.80,.88),diffuse,.04);
+        if(finish>=7&&finish<=9)tint=mix(tint,tint*mix(vec3(.18),vec3(1),texel.rgb),texel.a);
         if(finish==10){
             // Directional reflection broadening and antialiased fine grooves.
             rough=max(rough,.25);
@@ -434,7 +491,7 @@ if(finish!=0){
         // Matte surfaces intentionally suppress specular reflections.
         c=diffuse*(vec3(ambient)+direct*.94)+spec*.025;
     }else{
-        if(frontFace)diffuse=mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y));
+        if(frontFace)diffuse=mix(mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y)),texel.rgb,texel.a);
         c=diffuse*(vec3(ambient*1.27)+direct*.89)+spec*.92+env*.13;
         c+=energy*fresnel*.14/.90;
     }
@@ -449,6 +506,18 @@ else FragColor=vec4(mix(background,c,alpha),1.0);
             failure=program.log();return;
         }
         if(!vao.create() || !buffer.create()){failure="Could not allocate OpenGL buffers";return;}
+        glGenTextures(TextureCount,textureIds.data());
+        for(int i=0;i<TextureCount;++i){
+            glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,textureIds[size_t(i)]);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            const unsigned char white[]={255,255,255,255};
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,white);
+            glGenerateMipmap(GL_TEXTURE_2D);glBindTexture(GL_TEXTURE_2D,0);
+        }
+        glActiveTexture(GL_TEXTURE0);
         ready=true;dirty=true;glEnable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);
     }
     void paintGL() override {
@@ -580,6 +649,36 @@ private:
     QOpenGLShaderProgram program;
     QOpenGLBuffer buffer{QOpenGLBuffer::VertexBuffer};
     QOpenGLVertexArrayObject vao;
+    std::array<GLuint,TextureCount> textureIds{};
+    std::array<QByteArray,TextureCount> uploadedTextures{};
+    void bindSurfaceTextures(const TextureSet &textures){
+        static const char *names[]={"textureFront","textureBack","textureBevel","textureSide"};
+        std::array<QVector4D,TextureCount> transform,settings;
+        glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+        for(int i=0;i<TextureCount;++i){
+            const auto &t=textures[size_t(i)];
+            glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,textureIds[size_t(i)]);
+            if(t.active()&&uploadedTextures[size_t(i)]!=t.digest){
+                // QImage origin is top-left; OpenGL UV origin is bottom-left.
+                const auto image=t.image.convertToFormat(QImage::Format_RGBA8888).mirrored();
+                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width(),image.height(),0,GL_RGBA,
+                    GL_UNSIGNED_BYTE,image.constBits());
+                glGenerateMipmap(GL_TEXTURE_2D);uploadedTextures[size_t(i)]=t.digest;
+            }
+            program.setUniformValue(names[i],i);
+            transform[size_t(i)]=QVector4D(t.scale/100.f,t.rotation*.017453292519943295f,t.offsetX/100.f,t.offsetY/100.f);
+            settings[size_t(i)]=QVector4D(t.active()?1.f:0.f,t.bump/100.f,
+                t.image.isNull()?1.f:float(t.image.height())/t.image.width(),0);
+        }
+        program.setUniformValueArray("textureTransform",transform.data(),TextureCount);
+        program.setUniformValueArray("textureSettings",settings.data(),TextureCount);
+        glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+        glActiveTexture(GL_TEXTURE0);
+    }
+    void unbindSurfaceTextures(){
+        for(int i=0;i<TextureCount;++i){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,0);}
+        glActiveTexture(GL_TEXTURE0);
+    }
     SceneGeometry cached;
     QVector3D fitReference{15,-25,0};
     QPointF last;
@@ -634,6 +733,7 @@ private:
         program.setUniformValue("indexOfRefraction",style.advanced.ior/100.f);
         program.setUniformValue("transparentOutput",transparent);
         program.setUniformValue("background",rgb(style.background));
+        bindSurfaceTextures(style.textures);
         program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
         program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
         program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
@@ -653,7 +753,7 @@ private:
             program.setUniformValue("finish",p.finish>=0?p.finish:int(style.finish));
             glDrawArrays(GL_TRIANGLES,GLint(batch.first),GLsizei(batch.count));
         }
-        program.release();target.release();
+        unbindSurfaceTextures();program.release();target.release();
     }
 };
 namespace {
@@ -684,7 +784,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.4.0");
+        setWindowTitle("RBSB 3D Maker • Development 0.5.0");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -729,7 +829,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.4.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.5.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -767,7 +867,7 @@ public:
         rail->setOrientation(Qt::Vertical);rail->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);rail->setIconSize(QSize(23,23));
         addToolBar(Qt::LeftToolBarArea,rail);viewMenu->addAction(rail->toggleViewAction());
         auto *group=new QActionGroup(this);group->setExclusive(true);
-        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials"};
+        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures"};
         for(int i=0;i<names.size();++i){
             auto *a=rail->addAction(toolIcon(i),names[i]);a->setCheckable(true);group->addAction(a);quick.push_back(a);
             a->setToolTip(names[i]+" properties");connect(a,&QAction::triggered,this,[this,i]{selectInspector(i);});
@@ -1008,6 +1108,48 @@ public:
         auto *resetMaterial=new QPushButton("Reset advanced settings");materialsPanel->addWidget(resetMaterial);
         connect(resetMaterial,&QPushButton::clicked,this,[this]{view->advanced=AdvancedMaterial{};syncAdvancedMaterial();view->update();});
         materialsPanel->addStretch();syncAdvancedMaterial();
+        auto *texturesPanel=page(8,"Surface textures");
+        auto *textureForm=new QFormLayout;texturesPanel->addLayout(textureForm);
+        textureTarget=new QComboBox;textureTarget->addItems({"Front face","Back face","Bevel","Extrusion"});
+        textureForm->addRow("Surface",textureTarget);
+        textureEnabled=new QCheckBox("Enable texture");texturesPanel->addWidget(textureEnabled);
+        textureThumbnail=new QLabel;textureThumbnail->setMinimumHeight(100);textureThumbnail->setAlignment(Qt::AlignCenter);
+        texturesPanel->addWidget(textureThumbnail);
+        textureName=new QLabel;textureName->setTextFormat(Qt::PlainText);textureName->setWordWrap(true);texturesPanel->addWidget(textureName);
+        auto *importTexture=new QPushButton("Import image…");texturesPanel->addWidget(importTexture);
+        texturePresets=new QComboBox;texturePresets->addItems(texturePresetNames());textureForm->addRow("Preset",texturePresets);
+        auto *applyTexture=new QPushButton("Apply preset");texturesPanel->addWidget(applyTexture);
+        auto *removeTexture=new QPushButton("Remove texture");texturesPanel->addWidget(removeTexture);
+        auto *textureOptions=new QFormLayout;texturesPanel->addLayout(textureOptions);
+        auto spin=[&](const QString &label,int min,int max,const QString &suffix){
+            auto *field=new QSpinBox;field->setRange(min,max);field->setSuffix(suffix);textureOptions->addRow(label,field);return field;
+        };
+        textureScale=spin("Tile size",10,400,"%");textureRotation=spin("Rotation",-180,180,"°");
+        textureX=spin("Offset X",-200,200,"%");textureY=spin("Offset Y",-200,200,"%");
+        textureBump=spin("Bump",0,100,"%");
+        textureScale->setToolTip("100% uses one texture tile per artwork height. Lower values repeat more often.");
+        textureBump->setToolTip("Brightness-based surface relief. Does not change the text geometry.");
+        connect(textureTarget,&QComboBox::currentIndexChanged,this,[this]{syncTextureControls();});
+        connect(textureEnabled,&QCheckBox::toggled,this,[this](bool on){
+            if(!textureSync){currentTexture().enabled=on&&!currentTexture().image.isNull();view->update();}
+        });
+        connect(importTexture,&QPushButton::clicked,this,[this]{
+            const auto path=QFileDialog::getOpenFileName(this,"Import raster texture",{},"Images (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)");
+            if(!path.isEmpty()&&!loadTextureFile(path))QMessageBox::warning(this,"Texture import",textureError);
+        });
+        connect(applyTexture,&QPushButton::clicked,this,[this]{
+            if(!applyTexturePreset(texturePresets->currentIndex()))QMessageBox::warning(this,"Texture preset",textureError);
+        });
+        connect(removeTexture,&QPushButton::clicked,this,[this]{currentTexture()=SurfaceTexture{};syncTextureControls();view->update();});
+        auto editTexture=[this](QSpinBox *field,int SurfaceTexture::*member){
+            connect(field,&QSpinBox::valueChanged,this,[this,member](int v){
+                if(!textureSync){currentTexture().*member=v;view->update();}
+            });
+        };
+        editTexture(textureScale,&SurfaceTexture::scale);editTexture(textureRotation,&SurfaceTexture::rotation);
+        editTexture(textureX,&SurfaceTexture::offsetX);editTexture(textureY,&SurfaceTexture::offsetY);
+        editTexture(textureBump,&SurfaceTexture::bump);
+        texturesPanel->addStretch();syncTextureControls();
         refreshPartControls();
         connect(toolbox,&QToolBox::currentChanged,this,[this](int i){
             if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
@@ -1357,6 +1499,102 @@ public:
         opt.transparent=true;const auto alpha=view->renderExport(opt);
         if(!alpha.error.isEmpty()||alpha.image.isNull()||alpha.image.pixelColor(0,0).alpha()!=0)return fail("transparent metal export");
         qInfo()<<"Templates passed:"<<presets.size()<<"real previews and exports, category/search filters, gallery selection/cancel, style preservation, template font, gradient editing and transparency";
+        return true;
+    }
+    bool checkTextureWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Texture workspace QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(0,2);selectInspector(8);settle();
+        finishBox->setCurrentIndex(int(SurfaceFinish::Classic));
+        view->rx=0;view->ry=0;view->rz=0;view->fit();
+        RasterOptions opt;opt.size={800,480};opt.transparent=true;opt.antialias=false;
+        auto render=[&](const QString &name=QString()){
+            auto r=view->renderExport(opt);
+            if(!r.error.isEmpty()||r.image.isNull())return QImage{};
+            if(!name.isEmpty()&&!r.image.save(path(name)))return QImage{};
+            return r.image;
+        };
+        auto differences=[](const QImage &a,const QImage &b,int threshold=12){
+            if(a.isNull()||b.isNull()||a.size()!=b.size())return -1;
+            int count=0;
+            for(int y=0;y<a.height();y+=2)for(int x=0;x<a.width();x+=2){
+                const auto p=a.pixelColor(x,y),q=b.pixelColor(x,y);
+                if(std::abs(p.red()-q.red())+std::abs(p.green()-q.green())+
+                   std::abs(p.blue()-q.blue())+std::abs(p.alpha()-q.alpha())>threshold)++count;
+            }
+            return count;
+        };
+        auto different=[&](const QImage &a,const QImage &b){return differences(a,b)>100;};
+        const auto before=render();if(before.isNull())return fail("baseline");
+        // Original, non-square, asymmetric fixture with varying colour/height
+        // and fractional image alpha. It must enter through the actual loader.
+        QImage custom(192,128,QImage::Format_RGBA8888);
+        for(int y=0;y<custom.height();++y)for(int x=0;x<custom.width();++x){
+            int r=std::clamp(130+int(85*std::sin(x*.11)),0,255);
+            int g=std::clamp(120+int(100*std::sin(y*.17+x*.025)),0,255);
+            int b=std::clamp(120+int(75*std::cos(x*.055+y*.080)),0,255);
+            custom.setPixelColor(x,y,QColor(r,g,b,x<24?130:255));
+        }
+        const auto source=path("source.png");
+        if(!custom.save(source)||textureTarget->count()!=TextureCount)return fail("custom source");
+        textureTarget->setCurrentIndex(0);
+        if(!loadTextureFile(source)||!view->textures[0].active()||view->textures[1].active()||
+           view->textures[2].active()||view->textures[3].active())return fail("front import or isolation: "+textureError);
+        const auto first=render("imported-front.png");if(!different(before,first))return fail("import did not render");
+        textureEnabled->setChecked(false);
+        if(differences(before,render())>5)return fail("disabling texture changed legacy rendering");
+        textureEnabled->setChecked(true);
+        textureScale->setValue(65);auto scaled=render();
+        if(!different(first,scaled))return fail("tile scale");
+        textureRotation->setValue(43);auto rotated=render();
+        if(!different(scaled,rotated))return fail("rotation");
+        textureX->setValue(33);auto shifted=render();
+        if(!different(rotated,shifted))return fail("X offset");
+        textureY->setValue(-27);auto shiftedY=render();
+        if(!different(shifted,shiftedY))return fail("Y offset");
+        textureBump->setValue(85);auto bump=render("bump.png");
+        if(!different(shiftedY,bump))return fail("bump did not change normal lighting");
+        // Exercise every original preset in the same real rendering pipeline.
+        for(int i=0;i<texturePresetNames().size();++i){
+            texturePresets->setCurrentIndex(i);
+            if(!applyTexturePreset(i))return fail("preset: "+textureError);
+            auto image=render(QString("preset-%1.png").arg(i));
+            if(!different(before,image))return fail("preset did not render");
+        }
+        if(!loadTextureFile(source))return fail("restore imported front");
+        const auto frontDigest=view->textures[0].digest;
+        view->ry=180;view->fit();auto backBefore=render();
+        textureTarget->setCurrentIndex(1);
+        if(!applyTexturePreset(2)||!different(backBefore,render("back-marble.png")))return fail("back texture");
+        if(view->textures[0].digest!=frontDigest)return fail("rear texture modified front");
+        view->rx=15;view->ry=-34;view->rz=0;view->fit();auto bevelBefore=render();
+        textureTarget->setCurrentIndex(2);if(!applyTexturePreset(1)||!different(bevelBefore,render("bevel.png")))
+            return fail("independent bevel texture");
+        auto sideBefore=render();
+        textureTarget->setCurrentIndex(3);if(!applyTexturePreset(3)||!different(sideBefore,render("extrusion.png")))
+            return fail("independent extrusion texture");
+        // Preserve the imported picture and all transforms without relying on
+        // the original file, even with several other independently assigned assets.
+        textureTarget->setCurrentIndex(0);settle();
+        if(textureScale->value()!=65||textureRotation->value()!=43||textureX->value()!=33||
+           textureY->value()!=-27||textureBump->value()!=85)return fail("per-surface transforms lost");
+        const auto final=render("mixed-surfaces.png");const auto state=encodeNativeProject(captureProject());
+        if(final.isNull()||!saveNativeTo(path("embedded-textures.rbsb3d"),false)||!QFile::remove(source))
+            return fail("save and remove source");
+        if(hasUnsavedChanges())return fail("dirty state after save");
+        startNewProject();settle();
+        if(view->textures[0].active())return fail("new project kept textures");
+        if(!openNative(path("embedded-textures.rbsb3d"),false))return fail("reopen embedded project");
+        settle();auto restored=render("reopened.png");
+        if(differences(final,restored)>5||encodeNativeProject(captureProject())!=state||
+           hasUnsavedChanges()||view->textures[0].digest!=frontDigest||
+           !view->textures[1].active()||!view->textures[2].active()||!view->textures[3].active())
+            return fail("embedded image/render round trip");
+        selectInspector(8);settle();
+        if(!grab().save(path("textures-workspace.png")))return fail("workspace screenshot");
+        qInfo()<<"Textures passed: real raster import, all five preset renders, four independent surfaces, tile transforms, bump lighting, disable, embedded-source removal and exact project reopen.";
         return true;
     }
     bool checkMaterialWorkspace(const QString &folder){
@@ -1934,15 +2172,15 @@ private:
         p.look=view->look();p.lighting=view->lighting;p.angles=view->angles();p.fitAngles=view->fitAngles();
         p.zoom=view->zoom;p.pan=view->positionOffset();return p;
     }
-    bool hasUnsavedChanges()const{return importedUnsaved||encodeNativeProject(captureProject())!=savedProjectState;}
+    bool hasUnsavedChanges()const{return importedUnsaved||nativeProjectState(captureProject())!=savedProjectState;}
     void updateDirtyIndicator(){
         const bool dirty=hasUnsavedChanges();if(isWindowModified()!=dirty)setWindowModified(dirty);
     }
     void setProjectIdentity(const QString &path,bool imported,const QString &name={}){
         projectPath=path;importedUnsaved=imported;importName=name;
-        savedProjectState=encodeNativeProject(captureProject());
+        savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.4.0 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.5.0 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -2230,6 +2468,7 @@ private:
         case 1:{QPolygonF cube({QPointF(24,5),{40,14},{40,33},{24,43},{8,33},{8,14},{24,5}});p.drawPolyline(cube);p.drawLine(8,14,24,24);p.drawLine(40,14,24,24);p.drawLine(24,24,24,43);break;}
         case 2:{QPolygonF a({QPointF(5,15),{15,5},{33,5},{43,15},{43,33},{33,43},{15,43},{5,33},{5,15}});p.drawPolyline(a);p.drawRect(15,15,18,18);break;}
         case 3:{p.setBrush(QColor("#38bfd8"));p.drawEllipse(QPointF(17,18),9,9);p.setBrush(QColor("#f3b76c"));p.drawEllipse(QPointF(31,18),9,9);p.setBrush(QColor("#c9a3ed"));p.drawEllipse(QPointF(24,31),9,9);break;}
+        case 8:{p.drawRect(7,7,34,34);p.drawLine(7,19,41,19);p.drawLine(7,30,41,30);p.drawLine(19,7,19,41);p.drawLine(30,7,30,41);break;}
         case 7:{p.drawEllipse(QRectF(7,7,34,34));p.drawArc(QRectF(10,10,28,28),25*16,145*16);p.drawLine(23,9,23,39);break;}
         case 6:{p.drawRect(8,9,32,30);p.drawLine(16,6,16,42);p.drawLine(32,6,32,42);p.drawLine(4,18,43,18);p.drawLine(4,30,43,30);break;}
         case 5:{p.drawEllipse(QRectF(16,7,16,19));p.drawLine(20,27,20,34);p.drawLine(28,27,28,34);p.drawLine(20,34,28,34);p.drawLine(22,39,26,39);
@@ -2239,6 +2478,38 @@ private:
         return QIcon(pix);
     }
     QComboBox *align,*profiles,*quality,*finishBox;QLabel *effective,*bevelReadout;
+    QComboBox *textureTarget=nullptr,*texturePresets=nullptr;
+    QCheckBox *textureEnabled=nullptr;
+    QLabel *textureThumbnail=nullptr,*textureName=nullptr;
+    QSpinBox *textureScale=nullptr,*textureRotation=nullptr,*textureX=nullptr,*textureY=nullptr,*textureBump=nullptr;
+    bool textureSync=false;
+    QString textureError;
+    SurfaceTexture &currentTexture(){return view->textures[size_t(textureTarget->currentIndex())];}
+    bool loadTextureFile(const QString &path){
+        if(!importSurfaceTexture(path,currentTexture(),textureError))return false;
+        syncTextureControls();view->update();return true;
+    }
+    bool applyTexturePreset(int preset){
+        if(!makeTexturePreset(preset,currentTexture(),textureError))return false;
+        syncTextureControls();view->update();return true;
+    }
+    void syncTextureControls(){
+        if(!textureTarget)return;
+        textureSync=true;const auto &t=currentTexture();
+        const bool have=!t.image.isNull();
+        textureEnabled->setChecked(t.enabled);textureEnabled->setEnabled(have);
+        textureScale->setValue(t.scale);textureRotation->setValue(t.rotation);
+        textureX->setValue(t.offsetX);textureY->setValue(t.offsetY);textureBump->setValue(t.bump);
+        for(auto *field:{textureScale,textureRotation,textureX,textureY,textureBump})field->setEnabled(have);
+        if(have){
+            textureThumbnail->setPixmap(QPixmap::fromImage(t.image.scaled(240,100,Qt::KeepAspectRatio,Qt::SmoothTransformation)));
+            textureName->setText(QString("%1 — %2 × %3").arg(t.name).arg(t.image.width()).arg(t.image.height()));
+        }else{
+            textureThumbnail->clear();textureThumbnail->setText("No texture");
+            textureName->clear();
+        }
+        textureSync=false;
+    }
     QComboBox *materialFinishBox=nullptr;
     QSpinBox *materialRoughness=nullptr,*materialGloss=nullptr,*materialMetalness=nullptr,
              *materialReflections=nullptr,*materialTransmission=nullptr;
@@ -2296,6 +2567,7 @@ private:
     void syncColours(){
         finishBox->setCurrentIndex(int(view->finish));
         syncAdvancedMaterial();
+        syncTextureControls();
         for(int i=0;i<int(ColourTarget::Count);++i){
             auto target=ColourTarget(i);colourInspector->setColour(target,view->surface(target));
         }
@@ -2341,6 +2613,7 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--smooth-test"))return smoothTest();
     if(app.arguments().contains("--part-test"))return partTest();
     if(app.arguments().contains("--project-test"))return nativeProjectTest();
+    if(app.arguments().contains("--texture-test"))return textureTest();
     Window w;
     const auto args=app.arguments();
     if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
@@ -2353,6 +2626,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--export-smoke")){
         const int i=args.indexOf("--export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkExportWorkspace(args.value(i+1))?0:10);});
+    }
+    if(args.contains("--texture-smoke")){
+        const int i=args.indexOf("--texture-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTextureWorkspace(args.value(i+1))?0:18);});
     }
     if(args.contains("--material-smoke")){
         const int i=args.indexOf("--material-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkMaterialWorkspace(args.value(i+1))?0:17);});

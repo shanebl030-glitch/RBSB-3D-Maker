@@ -1,6 +1,7 @@
 #pragma once
 #include "mesh.h"
 #include "lighting.h"
+#include "textures.h"
 #include <QColor>
 #include <QDialog>
 #include <QImage>
@@ -24,6 +25,7 @@ struct SurfaceLook {
     QColor front, sides, bevel, back, background, gradientEnd;
     SurfaceFinish finish=SurfaceFinish::Classic;
     AdvancedMaterial advanced;
+    TextureSet textures{};
 };
 struct StylePreset {
     QString name, sample, family;
