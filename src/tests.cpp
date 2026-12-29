@@ -113,6 +113,7 @@ int importTest(){
 }
 
 int smoothTest(){
+    if(!bevelFieldRegression())return fail("continuous miter normal field");
     QFont font("DejaVu Sans",12,QFont::Bold);
     MeshOptions options;options.depth=.28f;
     QElapsedTimer timer;timer.start();
@@ -158,8 +159,36 @@ int smoothTest(){
         qCritical()<<"Shared corner bevel normal dot:"<<cornerBevelDot;
         return fail("bevel corner continuity");
     }
+    // Validate the actual reported RBSB fixture at wider settings. The
+    // front projection of caps plus bevel bands must cover the same area
+    // as the original cap, with no overlapping bands or missing sections.
+    auto projectedArea=[](const std::vector<Vertex> &verts){
+        double sum=0;
+        for(size_t i=0;i+2<verts.size();i+=3){
+            const auto &a=verts[i],&b=verts[i+1],&c=verts[i+2];
+            if(a.side==1||a.pz<0||b.pz<0||c.pz<0)continue;
+            sum+=std::abs((double(b.px)-a.px)*(double(c.py)-a.py)-(double(b.py)-a.py)*(double(c.px)-a.px))*.5;
+        }
+        return sum;
+    };
+    double maxAreaError=0;
+    for(auto quality:{MeshQuality::High,MeshQuality::Ultra}){
+        MeshOptions plain;plain.depth=.28f;plain.quality=quality;
+        const auto cap=makeTextMesh("RBSB",font,plain);
+        const double baseline=projectedArea(cap.vertices);
+        plain.profile=2;
+        for(float width:{.028f,.056f}){
+            plain.bevelWidth=width;
+            const auto bevel=makeTextMesh("RBSB",font,plain);
+            if(!valid(bevel.vertices)||bevel.effectiveBevel<=0||baseline<=0)return fail("RBSB rounded terminal mesh");
+            qInfo()<<"Paired terminal bands"<<int(quality)<<width<<bevel.pairedBevelBands<<"/"<<bevel.bevelBands;
+            const double areaError=std::abs(projectedArea(bevel.vertices)-baseline)/baseline;
+            maxAreaError=std::max(maxAreaError,areaError);
+            if(areaError>.002){qCritical()<<"Projected band area error"<<areaError;return fail("overlapping or missing bevel bands");}
+        }
+    }
     qInfo()<<"Adaptive outline points Preview/High/Ultra:"<<draft.outlineVertices<<high.outlineVertices<<ultra.outlineVertices
            <<"; rounded wall normal dot:"<<roundDot<<"; sharp wall dot:"<<sharpDot<<"; rounded bevel dot:"<<bevelDot
-           <<"; corner bevel dot:"<<cornerBevelDot<<"; total test milliseconds:"<<timer.elapsed();
+           <<"; corner bevel dot:"<<cornerBevelDot<<"; maximum projected bevel area error:"<<maxAreaError<<"; total test milliseconds:"<<timer.elapsed();
     return 0;
 }

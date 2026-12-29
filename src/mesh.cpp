@@ -17,6 +17,7 @@
 #include <utility>
 #include <map>
 #include <limits>
+#include <unordered_set>
 
 namespace {
 using namespace ClipperLib;
@@ -118,32 +119,42 @@ class SourceNormalField {
         const double dx=std::max({n.minX-p.x(),0.0,p.x()-n.maxX}),dy=std::max({n.minY-p.y(),0.0,p.y()-n.maxY});
         return dx*dx+dy*dy;
     }
-    struct Hit{double distance=std::numeric_limits<double>::infinity();QVector3D primary,secondary;bool hasSecondary=false;};
-    static constexpr double tie=1e-6; // normalized distance, same order as Clipper quantization
+    struct Hit{double distance=std::numeric_limits<double>::infinity();QVector3D direction;};
+    static Hit project(const Edge &e,QPointF p){
+        const auto d=e.b-e.a;
+        const auto t=std::clamp(QPointF::dotProduct(p-e.a,d)/QPointF::dotProduct(d,d),0.0,1.0);
+        const auto v=p-(e.a+t*d);
+        return {QPointF::dotProduct(v,v),unitNormal(e.na*float(1-t)+e.nb*float(t))};
+    }
+    // First find the actual nearest edge. A second bounded query looks for
+    // a materially different edge direction in the corner's blend band.
+    // A distance-based blend (rather than an integer-coordinate tie) makes
+    // the result continuous as different offset rings approach a miter.
     void nearest(int index,QPointF p,Hit &hit)const{
         const auto &n=nodes[size_t(index)];
-        const double limit=std::sqrt(hit.distance)+tie;
-        if(boundDistance(n,p)>limit*limit)return;
+        if(boundDistance(n,p)>hit.distance)return;
         if(n.left>=0){
             const bool leftFirst=boundDistance(nodes[size_t(n.left)],p)<boundDistance(nodes[size_t(n.right)],p);
             nearest(leftFirst?n.left:n.right,p,hit);nearest(leftFirst?n.right:n.left,p,hit);return;
         }
         for(size_t i=n.begin;i<n.end;++i){
-            const auto &e=edges[i];const auto d=e.b-e.a;
-            const auto t=std::clamp(QPointF::dotProduct(p-e.a,d)/QPointF::dotProduct(d,d),0.0,1.0);
-            const auto v=p-(e.a+t*d);const auto dist=QPointF::dotProduct(v,v);
-            const auto direction=unitNormal(e.na*float(1-t)+e.nb*float(t));
-            if(dist<hit.distance){
-                const bool tied=std::sqrt(hit.distance)-std::sqrt(dist)<=tie;
-                if(tied){hit.secondary=hit.primary;hit.hasSecondary=true;}else hit.hasSecondary=false;
-                hit.primary=direction;hit.distance=dist;
-            }else if(std::sqrt(dist)-std::sqrt(hit.distance)<=tie){
-                if(!hit.hasSecondary||QVector3D::dotProduct(hit.primary,direction)<QVector3D::dotProduct(hit.primary,hit.secondary)){
-                    hit.secondary=direction;hit.hasSecondary=true;
-                }
-            }
+            const auto h=project(edges[i],p);
+            if(h.distance<hit.distance)hit=h;
         }
     }
+    void contrasting(int index,QPointF p,const QVector3D &primary,Hit &other)const{
+        const auto &n=nodes[size_t(index)];
+        if(boundDistance(n,p)>other.distance)return;
+        if(n.left>=0){
+            const bool leftFirst=boundDistance(nodes[size_t(n.left)],p)<boundDistance(nodes[size_t(n.right)],p);
+            contrasting(leftFirst?n.left:n.right,p,primary,other);contrasting(leftFirst?n.right:n.left,p,primary,other);return;
+        }
+        for(size_t i=n.begin;i<n.end;++i){
+            const auto h=project(edges[i],p);
+            if(h.distance<other.distance&&QVector3D::dotProduct(primary,h.direction)<.90f)other=h;
+        }
+    }
+
 public:
     explicit SourceNormalField(const Paths &paths){
         for(const auto &p:paths)for(size_t i=0;i<p.size();++i){
@@ -158,14 +169,59 @@ public:
     CornerNormal at(QPointF p)const{
         if(nodes.empty())return {{1,0,0},{1,0,0}};
         Hit h;nearest(0,p,h);
-        return {h.primary,h.hasSecondary?h.secondary:h.primary};
+        const double distance=std::sqrt(h.distance);
+        // The blend region scales with inset depth. The quantization floor
+        // avoids toggling between different normals on neighboring rings.
+        const double band=std::max(8/units,distance*.40);
+        Hit other;other.distance=(distance+band)*(distance+band);
+        contrasting(0,p,h.direction,other);
+        QVector3D blended=h.direction;
+        if(other.direction.lengthSquared()>0){
+            const double t=std::clamp(1-(std::sqrt(other.distance)-distance)/band,0.0,1.0);
+            const float mix=float(.5*t*t*(3-2*t));
+            const auto n=h.direction*(1-mix)+other.direction*mix;
+            if(n.lengthSquared()>1e-9f)blended=unitNormal(n);
+        }
+        return {blended,blended};
     }
 };
-RingNormals contourNormals(const Paths &paths,const SourceNormalField *source=nullptr){
+// Stable tangent direction on each actual offset contour. Sampling by
+// arc length ignores short quantized miter edges and handles the entire
+// straight terminal without a nearest-source-edge switch.
+class ArcNormalField {
+    std::vector<QPointF> p;
+    std::vector<double> arc;
+    double radius;
+    QPointF pointAt(double s)const{
+        const double total=arc.back();
+        if(total<=0)return p.front();
+        s=std::fmod(s,total);if(s<0)s+=total;
+        const size_t i=std::min(p.size()-1,size_t(std::upper_bound(arc.begin(),arc.end(),s)-arc.begin()-1));
+        const double length=arc[i+1]-arc[i];
+        return length>0?p[i]+(p[(i+1)%p.size()]-p[i])*((s-arc[i])/length):p[i];
+    }
+public:
+    ArcNormalField(const Path &path,double width):radius(std::clamp(width*.12,.0003,.004)){
+        for(const auto &v:path)p.emplace_back(v.X/units,v.Y/units);
+        arc.push_back(0);
+        for(size_t i=0;i<p.size();++i){const auto d=p[(i+1)%p.size()]-p[i];arc.push_back(arc.back()+std::hypot(d.x(),d.y()));}
+        radius=std::min(radius,arc.back()*.08);
+    }
+    double start(size_t i)const{return arc[i];}
+    double length(size_t i)const{return arc[i+1]-arc[i];}
+    QVector3D at(double s)const{
+        const auto d=pointAt(s+radius)-pointAt(s-radius);
+        return unitNormal(QVector3D(float(d.y()),float(-d.x()),0));
+    }
+};
+RingNormals contourNormals(const Paths &paths,float width){
     RingNormals result;
-    for(const auto &p:paths)for(size_t i=0;i<p.size();++i){
-        const auto pt=p[i];
-        result.emplace(XYKey(pt.X,pt.Y),source?source->at(QPointF(pt.X/units,pt.Y/units)):corner(p,i));
+    for(const auto &p:paths){
+        const ArcNormalField field(p,width);
+        for(size_t i=0;i<p.size();++i){
+            const auto pt=p[i];const auto n=field.at(field.start(i));
+            result.emplace(XYKey(pt.X,pt.Y),CornerNormal{n,n});
+        }
     }
     return result;
 }
@@ -242,6 +298,225 @@ bool tessellate(const Paths &outer,float zOuter,const Paths &inner,float zInner,
     }
     return true;
 }
+// Connect each pair of corresponding contour loops with a local strip.
+// The cap still uses GLU; it is not suitable for a narrow raised band where
+// arbitrary long diagonals magnify tiny lighting differences at terminals.
+// Every projected triangle must face the same way and the strip must cover
+// exactly the expected area. If a difficult contour cannot be paired, use
+// the established annulus tessellator rather than emit a broken mesh.
+struct BandPoint {QPointF p;QVector3D direction;};
+double area2(QPointF a,QPointF b,QPointF c){
+    return (b.x()-a.x())*(c.y()-a.y())-(b.y()-a.y())*(c.x()-a.x());
+}
+double dist2(QPointF a,QPointF b){
+    const auto d=a-b;return QPointF::dotProduct(d,d);
+}
+double pairedStep(const Paths &paths,MeshQuality quality,float width){
+    const double minimum=quality==MeshQuality::Ultra?.0025:quality==MeshQuality::High?.004:.009;
+    const double maximum=quality==MeshQuality::Ultra?.015:quality==MeshQuality::High?.025:.045;
+    const double factor=quality==MeshQuality::Ultra?.18:quality==MeshQuality::High?.28:.60;
+    double step=std::clamp(double(width)*factor,minimum,maximum);
+    double perimeter=0;size_t count=0;
+    for(const auto &p:paths){
+        count+=p.size();
+        for(size_t i=0;i<p.size();++i){
+            const auto a=p[i],b=p[(i+1)%p.size()];
+            perimeter+=std::hypot(double(b.X-a.X),double(b.Y-a.Y))/units;
+        }
+    }
+    return count>=24000?10:std::max(step,perimeter/double(24000-count));
+}
+std::vector<BandPoint> sampleLoop(const Path &path,double step,float width){
+    std::vector<BandPoint> points;points.reserve(path.size());
+    const ArcNormalField field(path,width);
+    for(size_t i=0;i<path.size();++i){
+        const auto a=path[i],b=path[(i+1)%path.size()];
+        const QPointF start(a.X/units,a.Y/units),end(b.X/units,b.Y/units);
+        const auto d=end-start;
+        const int pieces=std::max(1,int(std::ceil(std::hypot(d.x(),d.y())/step)));
+        for(int j=0;j<pieces;++j){
+            // Interpolating in double coordinates avoids tiny integer-grid
+            // zigzags in an otherwise perfectly straight terminal edge.
+            const QPointF p=start+d*(j/double(pieces));
+            points.push_back({p,field.at(field.start(i)+field.length(i)*(j/double(pieces)))});
+        }
+    }
+    return points;
+}
+// Fallback triangulation uses exactly the same sample locations and
+// tangent normals as the paired strip. Otherwise a single fallback band
+// between two smooth bands creates a conspicuous line at every boundary.
+struct SmoothPoint{
+    std::array<GLdouble,3> coords;QVector3D n;
+};
+struct SmoothTessData{
+    std::deque<SmoothPoint> points;
+    std::vector<const SmoothPoint*> primitive;
+    std::vector<Vertex> vertices;
+    GLenum mode=GL_TRIANGLES;bool failed=false;
+};
+void smoothBegin(GLenum mode,void *u){
+    auto &d=*static_cast<SmoothTessData*>(u);d.mode=mode;d.primitive.clear();
+}
+void smoothVertex(void *p,void *u){
+    static_cast<SmoothTessData*>(u)->primitive.push_back(static_cast<SmoothPoint*>(p));
+}
+void smoothEnd(void *u){
+    auto &d=*static_cast<SmoothTessData*>(u);const auto &p=d.primitive;
+    auto triangle=[&](size_t i,size_t j,size_t k){
+        const auto &a=p[i]->coords,&b=p[j]->coords,&c=p[k]->coords;
+        const double area=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+        if(std::abs(area)<1e-15)return;
+        if(area<0)std::swap(j,k);
+        std::array<Vertex,3> vtx;
+        const std::array<size_t,3> indices{i,j,k};
+        for(size_t n=0;n<3;++n){
+            const auto &q=*p[indices[n]];
+            vtx[n]=v(QVector3D(float(q.coords[0]),float(q.coords[1]),float(q.coords[2])),q.n,.4f);
+        }
+        d.vertices.insert(d.vertices.end(),vtx.begin(),vtx.end());
+        for(int n=2;n>=0;--n){auto q=vtx[size_t(n)];q.pz=-q.pz;q.nz=-q.nz;d.vertices.push_back(q);}
+    };
+    if(d.mode==GL_TRIANGLES){for(size_t i=0;i+2<p.size();i+=3)triangle(i,i+1,i+2);}
+    else if(d.mode==GL_TRIANGLE_FAN){for(size_t i=1;i+1<p.size();++i)triangle(0,i,i+1);}
+    else if(d.mode==GL_TRIANGLE_STRIP){for(size_t i=0;i+2<p.size();++i)triangle(i,i+1,i+2);}
+    else d.failed=true;
+}
+void smoothCombine(GLdouble xyz[3],void *data[4],GLfloat weights[4],void **out,void *u){
+    auto &d=*static_cast<SmoothTessData*>(u);QVector3D n;
+    for(int i=0;i<4;++i)if(data[i])n+=static_cast<SmoothPoint*>(data[i])->n*weights[i];
+    d.points.push_back({{xyz[0],xyz[1],xyz[2]},unitNormal(n)});*out=&d.points.back();
+}
+void smoothError(GLenum,void *u){static_cast<SmoothTessData*>(u)->failed=true;}
+bool sampledAnnulus(const Paths &a,float za,const Paths &b,float zb,double sa,double sb,
+                    double stepA,double stepB,float width,std::vector<Vertex> &out){
+    SmoothTessData d;auto *t=gluNewTess();if(!t)return false;
+    gluTessCallback(t,GLU_TESS_BEGIN_DATA,reinterpret_cast<_GLUfuncptr>(smoothBegin));
+    gluTessCallback(t,GLU_TESS_VERTEX_DATA,reinterpret_cast<_GLUfuncptr>(smoothVertex));
+    gluTessCallback(t,GLU_TESS_END_DATA,reinterpret_cast<_GLUfuncptr>(smoothEnd));
+    gluTessCallback(t,GLU_TESS_COMBINE_DATA,reinterpret_cast<_GLUfuncptr>(smoothCombine));
+    gluTessCallback(t,GLU_TESS_ERROR_DATA,reinterpret_cast<_GLUfuncptr>(smoothError));
+    gluTessProperty(t,GLU_TESS_WINDING_RULE,GLU_TESS_WINDING_NONZERO);gluTessNormal(t,0,0,1);
+    auto add=[&](const Paths &paths,float z,double slope,double step,bool reverse){
+        for(const auto &path:paths){
+            auto points=sampleLoop(path,step,width);
+            if(points.size()<3)continue;
+            gluTessBeginContour(t);
+            for(size_t i=0;i<points.size();++i){
+                const auto &q=points[reverse?points.size()-1-i:i];
+                d.points.push_back({{q.p.x(),q.p.y(),z},normalFromDirection(q.direction,slope)});
+                auto &p=d.points.back();gluTessVertex(t,p.coords.data(),&p);
+            }
+            gluTessEndContour(t);
+        }
+    };
+    gluTessBeginPolygon(t,&d);add(a,za,sa,stepA,false);add(b,zb,sb,stepB,true);
+    gluTessEndPolygon(t);gluDeleteTess(t);
+    if(d.failed||d.vertices.empty())return false;
+    out.insert(out.end(),d.vertices.begin(),d.vertices.end());return true;
+}
+bool zipLoop(const Path &outer,const Path &inner,float za,float zb,double sa,double sb,
+             double stepA,double stepB,float width,std::vector<Vertex> &out){
+    auto a=sampleLoop(outer,stepA,width),b=sampleLoop(inner,stepB,width);
+    if(a.size()<3||b.size()<3)return false;
+    // Try deterministic extremal seams. A tangent start can be invalid
+    // when one offset contour loses a short segment.
+    const auto minX=size_t(std::min_element(a.begin(),a.end(),[](const auto &u,const auto &v){
+        return u.p.x()==v.p.x()?u.p.y()<v.p.y():u.p.x()<v.p.x();
+    })-a.begin());
+
+    const auto maxX=size_t(std::max_element(a.begin(),a.end(),[](const auto &u,const auto &v){return u.p.x()<v.p.x();})-a.begin());
+    const auto minY=size_t(std::min_element(a.begin(),a.end(),[](const auto &u,const auto &v){return u.p.y()<v.p.y();})-a.begin());
+    const auto maxY=size_t(std::max_element(a.begin(),a.end(),[](const auto &u,const auto &v){return u.p.y()<v.p.y();})-a.begin());
+    const size_t mark=out.size();
+    auto attempt=[&](size_t ia){
+    const auto ib=size_t(std::min_element(b.begin(),b.end(),[&](const auto &u,const auto &v){
+        return dist2(u.p,a[ia].p)<dist2(v.p,a[ia].p);
+    })-b.begin());
+    auto A=[&](size_t i)->const BandPoint&{return a[(ia+i)%a.size()];};
+    auto B=[&](size_t j)->const BandPoint&{return b[(ib+j)%b.size()];};
+    auto encode=[](const BandPoint &p,float z,double slope){
+        return v(QVector3D(float(p.p.x()),float(p.p.y()),z),normalFromDirection(p.direction,slope),.4f);
+    };
+    auto emitPair=[&](Vertex u,Vertex v1,Vertex w){
+        out.insert(out.end(),{u,v1,w});
+        auto mirror=[](Vertex v2){v2.pz=-v2.pz;v2.nz=-v2.nz;return v2;};
+        out.insert(out.end(),{mirror(w),mirror(v1),mirror(u)});
+    };
+    // A purely greedy zipper can reach a dead end near tight glyph corners.
+    // Backtrack only when necessary and remember rejected states. Both steps
+    // preserve the projected winding, so a completed path cannot overlap.
+    struct State{size_t i,j;unsigned tried=0;};
+    std::vector<State> stack{{0,0,0}};
+    std::unordered_set<size_t> dead;
+    const auto key=[&](size_t i,size_t j){return i*(b.size()+1)+j;};
+    constexpr double eps=1e-13;
+    size_t attempts=0;
+    while(!stack.empty()&&attempts++<65000){
+        auto &st=stack.back();
+        const size_t i=st.i,j=st.j;
+        if(i==a.size()&&j==b.size())break;
+        const auto &p=A(i),&q=B(j);
+        const double aa=i<a.size()?area2(p.p,A(i+1).p,q.p):-1;
+        const double ab=j<b.size()?area2(p.p,B(j+1).p,q.p):-1;
+        const bool canA=!(st.tried&1)&&i<a.size()&&aa>=-eps&&!dead.count(key(i+1,j));
+        const bool canB=!(st.tried&2)&&j<b.size()&&ab>=-eps&&!dead.count(key(i,j+1));
+        if(!canA&&!canB){dead.insert(key(i,j));stack.pop_back();continue;}
+        const bool takeA=canA&&(!canB||dist2(A(i+1).p,q.p)<=dist2(p.p,B(j+1).p));
+        st.tried|=takeA?1:2;
+        stack.push_back({i+size_t(takeA),j+size_t(!takeA),0});
+    }
+    if(stack.empty()||stack.back().i!=a.size()||stack.back().j!=b.size())return false;
+    double sum=0;
+    for(size_t k=1;k<stack.size();++k){
+        const size_t i=stack[k-1].i,j=stack[k-1].j;
+        const auto &p=A(i),&q=B(j);
+        if(stack[k].i!=i){
+            const double aa=area2(p.p,A(i+1).p,q.p);
+            if(aa>eps){emitPair(encode(p,za,sa),encode(A(i+1),za,sa),encode(q,zb,sb));sum+=aa*.5;}
+        }else{
+            const double ab=area2(p.p,B(j+1).p,q.p);
+            if(ab>eps){emitPair(encode(p,za,sa),encode(B(j+1),zb,sb),encode(q,zb,sb));sum+=ab*.5;}
+        }
+    }
+    const double expected=(Area(outer)-Area(inner))/(units*units);
+    return expected>0&&std::abs(sum-expected)<=std::max(1e-10,expected*1e-5);
+    };
+    for(size_t seam:{minX,maxX,minY,maxY}){
+        if(attempt(seam))return true;
+        out.resize(mark);
+    }
+    return false;
+}
+bool pairedBand(const Paths &outer,float za,const Paths &inner,float zb,
+                double sa,double sb,MeshQuality quality,float width,
+                std::vector<Vertex> &out,bool &allPaired){
+    allPaired=true;
+    if(outer.size()!=inner.size())return false;
+    const double stepA=pairedStep(outer,quality,width),stepB=pairedStep(inner,quality,width);
+    std::vector<bool> used(inner.size(),false);
+    const size_t mark=out.size();
+    for(const auto &a:outer){
+        const bool positive=Orientation(a);size_t best=inner.size();double cost=1e99;
+        for(size_t i=0;i<inner.size();++i){
+            const auto &b=inner[i];
+            if(used[i]||Orientation(b)!=positive)continue;
+            if(positive?PointInPolygon(b.front(),a)==0:PointInPolygon(a.front(),b)==0)continue;
+            const double dif=Area(a)-Area(b);
+            if(dif>0&&dif<cost){cost=dif;best=i;}
+        }
+        if(best==inner.size()){out.resize(mark);return false;}
+        const auto &b=inner[best];
+        if(!zipLoop(a,b,za,zb,sa,sb,stepA,stepB,width,out)){
+            allPaired=false;
+            if(!sampledAnnulus(Paths{a},za,Paths{b},zb,sa,sb,stepA,stepB,width,out)){
+                out.resize(mark);return false;
+            }
+        }
+        used[best]=true;
+    }
+    return out.size()>mark;
+}
 void walls(const Paths &paths,float z,std::vector<Vertex> &out){
     for(const auto &poly:paths){
         if(poly.size()<3)continue;
@@ -309,7 +584,12 @@ std::vector<double> profileStops(int p,MeshQuality quality,float width){
     case 9:case 10:return {0,.25,.75,1};
     default:break;
     }
-    const int n=quality==MeshQuality::Ultra?40:quality==MeshQuality::High?24:8;
+    // Rounded cross-sections now have an analytic fragment normal. Twenty-
+    // four angular stops already give sub-pixel geometric error at the
+    // supported close-up scale, without the ultra-thin offset bands that
+    // can produce needle triangles near sharp terminal tips. Ultra still
+    // uses its finer original Bézier outline and tighter contour sampling.
+    const int n=quality==MeshQuality::Ultra?(p==2?24:40):quality==MeshQuality::High?24:8;
     std::vector<double> s{0};
     for(int i=1;i<n;++i){
         const double u=i/double(n),theta=u*pi/2;
@@ -417,6 +697,21 @@ QPainterPath shapedText(const QString &text,QFont font,const MeshOptions &option
     return path;
 }
 }
+// A direct regression for the original nearest-edge discontinuity. Two
+// adjacent rounded-bevel rings near a convex miter must not flip between
+// perpendicular source edges just because of tiny coordinate perturbations.
+bool bevelFieldRegression(){
+    const Paths square{{{0,0},{1000000,0},{1000000,1000000},{0,1000000}}};
+    const SourceNormalField field(square);
+    const auto a=field.at(QPointF(.03002,.03)).forBevel();
+    const auto b=field.at(QPointF(.03,.03002)).forBevel();
+    const auto mid=field.at(QPointF(.03,.03)).forBevel();
+    const auto straight=field.at(QPointF(.03,.5)).forBevel();
+    return QVector3D::dotProduct(a,b)>.9999f&&
+           QVector3D::dotProduct(a,mid)>.9999f&&
+           QVector3D::dotProduct(b,mid)>.9999f&&
+           mid.x()<-.65f&&mid.y()<-.65f&&straight.x()<-.99f&&std::abs(straight.y())<.01f;
+}
 QStringList bevelProfiles(){
     return {"None","Classic chamfer","Rounded edge","Concave cove","Soft ogee","Rising curve",
             "Soft shoulder","Double-cut crown","Double-cut foot","Raised shoulder","Central ridge",
@@ -467,19 +762,21 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
     const float bevelHeight=std::min(w,o.depth*.45f), shoulder=top-bevelHeight;
     walls(base,shoulder,result.vertices);
     bool valid=true;
-    const SourceNormalField source(base);
-    auto normalsA=contourNormals(rings.front());
+
     for(size_t i=1;i<rings.size();++i){
         const double ta=stops[i-1],tb=stops[i],ha=profileHeight(o.profile,ta),hb=profileHeight(o.profile,tb);
         float za=shoulder+bevelHeight*float(ha),zb=shoulder+bevelHeight*float(hb);
-        auto normalsB=contourNormals(rings[i],&source);
         const double secant=(hb-ha)/(tb-ta),ratio=bevelHeight/w;
         const double sa=ratio*profileDerivative(o.profile,ta,secant),sb=ratio*profileDerivative(o.profile,tb,secant);
-        if(!tessellate(rings[i-1],za,rings[i],zb,result.vertices,.4f,&normalsA,&normalsB,sa,sb,&source)){valid=false;break;}
-        normalsA=std::move(normalsB);
+        ++result.bevelBands;
+        bool allPaired=false;
+        if(pairedBand(rings[i-1],za,rings[i],zb,sa,sb,quality,w,result.vertices,allPaired)){
+            if(allPaired)++result.pairedBevelBands;
+        }else if(!sampledAnnulus(rings[i-1],za,rings[i],zb,sa,sb,pairedStep(rings[i-1],quality,w),pairedStep(rings[i],quality,w),w,result.vertices)){valid=false;break;}
     }
     if(valid)valid=tessellate(rings.back(),top,{},0,result.vertices,0);
     if(!valid){
+        result.bevelBands=result.pairedBevelBands=0;
         result.vertices.clear();
         if(!tessellate(base,top,{},0,result.vertices,0))return {};
         walls(base,top,result.vertices);return result;

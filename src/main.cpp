@@ -106,13 +106,28 @@ uniform mat4 mvp;
 uniform mat3 normalMatrix;
 out vec3 N;
 out float S;
+out vec2 contourDir;
+out float localZ;
 flat out float backSurface;
-void main(){gl_Position=mvp*vec4(position,1);N=normalize(normalMatrix*normal);S=side;backSurface=(side<0.1&&normal.z<0.0)?1.0:0.0;}
+void main(){
+  gl_Position=mvp*vec4(position,1);N=normalize(normalMatrix*normal);S=side;
+  float h=length(normal.xy);
+  contourDir=h>0.000001?normal.xy/h:vec2(0);
+  localZ=position.z;
+  backSurface=(side<0.1&&normal.z<0.0)?1.0:0.0;
+}
 )";
         const char *fs=R"(#version 330 core
 in vec3 N;
 in float S;
+in vec2 contourDir;
+in float localZ;
 flat in float backSurface;
+uniform mat3 normalMatrix;
+uniform bool roundedBevel;
+uniform float bevelShoulder;
+uniform float bevelHeight;
+uniform float bevelRatio;
 uniform vec3 base;
 uniform vec3 flank;
 uniform vec3 edgeColour;
@@ -120,6 +135,15 @@ uniform vec3 backColour;
 out vec4 FragColor;
 void main(){
 vec3 n=normalize(N);
+// The rounded profile is a quarter-ellipse. Evaluate its normal from
+// the interpolated local height per fragment instead of interpolating
+// angles across thin ring triangles; this keeps highlights continuous.
+if(roundedBevel&&S>0.2&&S<0.8&&length(contourDir)>0.000001){
+    float h=clamp((abs(localZ)-bevelShoulder)/bevelHeight,0.0,1.0);
+    vec2 d=normalize(contourDir);
+    vec3 localN=normalize(vec3(d*bevelRatio*sqrt(max(0.0,1.0-h*h)),sign(localZ)*h));
+    n=normalize(normalMatrix*localN);
+}
 vec3 l=normalize(vec3(-0.5,0.9,1.8));
 float key=max(dot(n,l),0.0);
 float fill=max(dot(n,normalize(vec3(1,-0.4,0.8))),0.0);
@@ -147,6 +171,7 @@ FragColor=vec4(c,1);
         if(dirty) {
             auto mesh=makeTextMesh(text,font,geometry);
             count=int(mesh.vertices.size());
+            effectiveWidth=mesh.effectiveBevel;
             if(count){
                 auto v=mesh.vertices.front();minCorner=maxCorner=QVector3D(v.px,v.py,v.pz);
                 for(const auto &p:mesh.vertices){
@@ -160,19 +185,25 @@ FragColor=vec4(c,1);
         }
         // Fit the projected bounds, including extrusion, to the available canvas.
         // Using eight cached AABB corners keeps mouse rotation inexpensive.
-        float loX=1e6f,hiX=-1e6f,loY=1e6f,hiY=-1e6f;
+        float loX=1e6f,hiX=-1e6f,loY=1e6f,hiY=-1e6f,loZ=1e6f,hiZ=-1e6f;
         for(int i=0;i<8;++i){
             auto p=model.map(QVector3D(i&1?minCorner.x():maxCorner.x(),
                                        i&2?minCorner.y():maxCorner.y(),
                                        i&4?minCorner.z():maxCorner.z()));
             loX=std::min(loX,p.x());hiX=std::max(hiX,p.x());loY=std::min(loY,p.y());hiY=std::max(hiY,p.y());
+            loZ=std::min(loZ,p.z());hiZ=std::max(hiZ,p.z());
         }
         const float centerX=(loX+hiX)*.5f,centerY=(loY+hiY)*.5f;
         const float half=std::max(.05f,std::max((hiY-loY)*.5f,(hiX-loX)*.5f/std::max(aspect,.01f)))*1.12f/std::max(zoom,.1f);
-        projection.ortho(centerX-half*aspect,centerX+half*aspect,centerY-half,centerY+half,-8,8);
+        projection.ortho(centerX-half*aspect,centerX+half*aspect,centerY-half,centerY+half,-hiZ-.05f,-loZ+.05f);
         program.bind();
         program.setUniformValue("mvp",projection*model);
         program.setUniformValue("normalMatrix",model.normalMatrix());
+        const float height=std::min(effectiveWidth,geometry.depth*.45f);
+        program.setUniformValue("roundedBevel",geometry.profile==2&&height>0);
+        program.setUniformValue("bevelShoulder",geometry.depth*.5f-height);
+        program.setUniformValue("bevelHeight",std::max(height,1e-7f));
+        program.setUniformValue("bevelRatio",height/std::max(effectiveWidth,1e-7f));
         program.setUniformValue("base",QVector3D(color.redF(),color.greenF(),color.blueF()));
         program.setUniformValue("flank",QVector3D(flank.redF(),flank.greenF(),flank.blueF()));
         program.setUniformValue("edgeColour",QVector3D(edgeColour.redF(),edgeColour.greenF(),edgeColour.blueF()));
@@ -202,6 +233,7 @@ private:
     QOpenGLBuffer buffer{QOpenGLBuffer::VertexBuffer};
     QOpenGLVertexArrayObject vao;
     int count=0;
+    float effectiveWidth=0;
     QPointF last;
     QVector3D minCorner{-1,-1,-.5f},maxCorner{1,1,.5f};
 };
@@ -219,7 +251,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.2.3");
+        setWindowTitle("RBSB 3D Maker • Development 0.2.4");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -243,7 +275,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.3 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.4 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -424,6 +456,29 @@ public:
         qInfo()<<"High and Ultra render close-up passed; visible samples:"<<lit;
         return true;
     }
+    bool checkTipWorkspace(const QString &high,const QString &ultra){
+        // Match the reported cyan RBSB rounded bevel, with the lower S
+        // terminal facing the camera, at a larger real viewport.
+        resize(1920,1080);selectInspector(2);QApplication::processEvents();
+        if(!view->ready)return false;
+        view->color=view->flank=view->edgeColour=view->backColour=QColor("#37b9d1");
+        view->background=QColor("#080a0d");syncColours();
+        profiles->setCurrentIndex(2);bevel->setValue(56);
+        view->rx=15;view->ry=25;view->rz=0;view->zoom=3.0f;refreshAngles();
+        auto shot=[&](int q,const QString &file){
+            quality->setCurrentIndex(q);view->rebuild();QApplication::processEvents();
+            const auto im=view->grabFramebuffer();
+            if(im.isNull()||view->geometry.quality!=MeshQuality(q))return false;
+            int cyan=0;
+            for(int y=0;y<im.height();y+=4)for(int x=0;x<im.width();x+=4){
+                const auto p=im.pixelColor(x,y);
+                if(p.blue()>50&&p.green()>p.red()+12&&p.blue()>p.red()+15)++cyan;
+            }
+            qInfo()<<"Cyan terminal close-up quality"<<q<<"visible samples"<<cyan;
+            return cyan>100&&(file.isEmpty()||grab().save(file));
+        };
+        return shot(1,high)&&shot(2,ultra);
+    }
     bool checkColourWorkspace(const QString &preview){
         selectInspector(3);QApplication::processEvents();
         if(!view->ready||!colourInspector->isVisible())return false;
@@ -580,6 +635,9 @@ int main(int argc,char **argv){
     const auto args=app.arguments();
     if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
     w.show();
+    if(args.contains("--tip-smoke")){
+        const int i=args.indexOf("--tip-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTipWorkspace(args.value(i+1),args.value(i+2))?0:9);});
+    }
     if(args.contains("--smooth-smoke")){
         const int i=args.indexOf("--smooth-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSmoothWorkspace(args.value(i+1),args.value(i+2))?0:8);});
     }
