@@ -144,6 +144,8 @@ public:
     bool ready=false, dirty=true;
     QString failure;
     explicit Viewport(QWidget *parent=nullptr):QOpenGLWidget(parent) {
+        // Default interactive artwork to the faster mesh; saved projects restore their own quality.
+        geometry.quality=MeshQuality::Preview;
         setMinimumSize(320,240); setFocusPolicy(Qt::StrongFocus);
         lightOverlay=new LightOverlay(this,[this](QPainter &p){paintLightHandles(p);});lightOverlay->setGeometry(rect());
     }
@@ -956,7 +958,7 @@ public:
         });
 
         auto *viewPanel=page(4,"View settings");auto *transforms=new QFormLayout;viewPanel->addLayout(transforms);
-        quality=new QComboBox;quality->addItems({"Preview (fast)","High (smooth)","Ultra (close-up)"});quality->setCurrentIndex(1);
+        quality=new QComboBox;quality->addItems({"Preview (Fast)","High (smooth)","Ultra (close-up)"});quality->setCurrentIndex(int(view->geometry.quality));
         quality->setToolTip("Higher quality subdivides curved outlines and bevels more finely. All modes use smooth normals.");
         transforms->addRow("Mesh quality",quality);
         connect(quality,&QComboBox::currentIndexChanged,this,[this](int i){view->geometry.quality=MeshQuality(i);view->rebuild();});
@@ -1235,6 +1237,8 @@ public:
         auto fail=[](const QString &why){qCritical()<<"Project UI QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
         if(!view->ready||!QDir().mkpath(folder)||hasUnsavedChanges())return fail("initial state");
+        if(view->geometry.quality!=MeshQuality::Preview||quality->currentIndex()!=int(MeshQuality::Preview)||
+           quality->currentText()!="Preview (Fast)")return fail("startup preview quality");
         auto path=[&](const QString &name){return QDir(folder).filePath(name);};
         const auto file=path("editable-artwork.rbsb3d"),copy=path("updated-copy.rbsb3d");
         // Start with a realistic two-line design and add distinct selection
@@ -1266,7 +1270,12 @@ public:
         if(!maybeSaveChanges())return fail("clean state");startNewProject();settle();
         if(!view->text.isEmpty()||!projectPath.isEmpty()||hasUnsavedChanges()||edit->document()->isUndoAvailable())
             return fail("new clean document");
+        if(view->geometry.quality!=MeshQuality::Preview||quality->currentIndex()!=int(MeshQuality::Preview))
+            return fail("new project did not reset to Preview (Fast)");
         if(!openNative(file,false)){return fail("reopen");}settle();
+        if(view->geometry.quality!=MeshQuality::High||quality->currentIndex()!=int(MeshQuality::High))
+            return fail("saved High mesh quality was not restored");
+        qInfo()<<"Mesh quality defaults passed: startup and new project Preview (Fast), saved High restored.";
         const auto actual=encodeNativeProject(captureProject());
         if(actual!=original){
             QFile expected(path("expected-state.json"));if(expected.open(QIODevice::WriteOnly))expected.write(original);

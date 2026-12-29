@@ -14,6 +14,8 @@ Development prototype, not a production release.
 
 Not yet implemented: full HDR environment maps, multi-interface/ray-traced scene refraction, cast shadows, vector shape import, animation, app-wide undo, and vector/animation export.
 
+Newly opened workspaces and blank new projects default to **View settings → Mesh quality → Preview (Fast)**. High and Ultra remain available, and saved projects retain their selected quality. Explicit template samples continue to use High for their standard appearance.
+
 ## Advanced materials
 
 Open **Materials** from the left toolbar. Five original advanced finishes complement the existing seven: polished gold, polished silver, chrome, brushed metal and glass. The metals use a directional studio environment, Fresnel response and roughness-dependent GGX highlights; the brushed finish has directional broadening and antialiased grain. Adjust Roughness (inverse of Gloss), Metallic, Reflections, Glass Transmission and Refraction (IOR 1.00–2.50). The artwork-wide advanced controls are shared by all advanced finishes; the Selection panel can still assign a finish to individual characters. Legacy finishes render with their previous shaders.
