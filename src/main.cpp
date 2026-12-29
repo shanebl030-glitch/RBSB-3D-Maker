@@ -1,6 +1,7 @@
 #include "mesh.h"
 #include "xara_import.h"
 #include "tests.h"
+#include "colour_inspector.h"
 #include <QApplication>
 #include <QMainWindow>
 #include <QOpenGLWidget>
@@ -51,7 +52,6 @@
 #include <QSlider>
 #include <QLabel>
 #include <QPushButton>
-#include <QColorDialog>
 #include <QTimer>
 #include <QImage>
 #include <QStatusBar>
@@ -67,7 +67,16 @@ class Viewport final : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core
 public:
     QString text="RBSB";
     QFont font=QFont("DejaVu Sans",12,QFont::Bold);
-    QColor color=QColor("#37b9d1"), flank=QColor("#278399"), background=QColor("#0e131a");
+    QColor color=QColor("#37b9d1"), flank=QColor("#278399"), edgeColour=QColor("#309eb5"), backColour=QColor("#37b9d1"), background=QColor("#0e131a");
+    QColor &surface(ColourTarget target){
+        switch(target){
+        case ColourTarget::Front:return color;
+        case ColourTarget::Sides:return flank;
+        case ColourTarget::Bevel:return edgeColour;
+        case ColourTarget::Back:return backColour;
+        default:return background;
+        }
+    }
     MeshOptions geometry;
     float rx=15, ry=-25, rz=0, zoom=1;
     bool ready=false, dirty=true;
@@ -97,13 +106,17 @@ uniform mat4 mvp;
 uniform mat3 normalMatrix;
 out vec3 N;
 out float S;
-void main(){gl_Position=mvp*vec4(position,1);N=normalize(normalMatrix*normal);S=side;}
+flat out float backSurface;
+void main(){gl_Position=mvp*vec4(position,1);N=normalize(normalMatrix*normal);S=side;backSurface=(side<0.1&&normal.z<0.0)?1.0:0.0;}
 )";
         const char *fs=R"(#version 330 core
 in vec3 N;
 in float S;
+flat in float backSurface;
 uniform vec3 base;
 uniform vec3 flank;
+uniform vec3 edgeColour;
+uniform vec3 backColour;
 out vec4 FragColor;
 void main(){
 vec3 n=normalize(N);
@@ -111,7 +124,8 @@ vec3 l=normalize(vec3(-0.5,0.9,1.8));
 float key=max(dot(n,l),0.0);
 float fill=max(dot(n,normalize(vec3(1,-0.4,0.8))),0.0);
 float spec=pow(max(dot(n,normalize(l+vec3(0,0,1))),0.0),28.0);
-vec3 c=mix(base,flank,S)*(0.22+0.65*key+0.25*fill)+vec3(spec*0.25);
+vec3 diffuse=S>0.8?flank:(S>0.2?edgeColour:(backSurface>0.5?backColour:base));
+vec3 c=diffuse*(0.22+0.65*key+0.25*fill)+vec3(spec*0.25);
 FragColor=vec4(c,1);
 }
 )";
@@ -161,6 +175,8 @@ FragColor=vec4(c,1);
         program.setUniformValue("normalMatrix",model.normalMatrix());
         program.setUniformValue("base",QVector3D(color.redF(),color.greenF(),color.blueF()));
         program.setUniformValue("flank",QVector3D(flank.redF(),flank.greenF(),flank.blueF()));
+        program.setUniformValue("edgeColour",QVector3D(edgeColour.redF(),edgeColour.greenF(),edgeColour.blueF()));
+        program.setUniformValue("backColour",QVector3D(backColour.redF(),backColour.greenF(),backColour.blueF()));
         program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
         program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
         program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
@@ -203,7 +219,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.2.1");
+        setWindowTitle("RBSB 3D Maker • Development 0.2.2");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -227,7 +243,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.1 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.2 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -316,11 +332,13 @@ public:
             statusBar()->showMessage(QString("%1 triangles • OpenGL 3.3").arg(vertices/3));
         });
         auto *colourPanel=page(3,"Surface colours");
-        faceButton=new QPushButton;sideButton=new QPushButton;bgButton=new QPushButton;
-        for(auto *button:{faceButton,sideButton,bgButton})colourPanel->addWidget(button);
-        colourPanel->addStretch();
-        auto connectColour=[this](QPushButton *button,QColor *c){connect(button,&QPushButton::clicked,this,[this,c]{auto selected=QColorDialog::getColor(*c,this);if(selected.isValid()){*c=selected;updateSwatches();view->update();}});};
-        connectColour(faceButton,&view->color);connectColour(sideButton,&view->flank);connectColour(bgButton,&view->background);updateSwatches();
+        colourInspector=new ColourInspector;colourPanel->addWidget(colourInspector,1);
+        syncColours();
+        connect(colourInspector,&ColourInspector::colourEdited,this,[this](int target,const QColor &c){
+            if(target<0||target>=int(ColourTarget::Count))return;
+            view->surface(ColourTarget(target))=c;
+            view->update();
+        });
 
         auto *viewPanel=page(4,"View settings");auto *transforms=new QFormLayout;viewPanel->addLayout(transforms);
         x=slider(transforms,"Tilt X", -180,180,15);y=slider(transforms,"Turn Y",-180,180,-25);z=slider(transforms,"Roll Z",-180,180,0);zoom=slider(transforms,"Zoom %",30,400,100);
@@ -379,6 +397,31 @@ public:
         if(!large.isEmpty()&&!grab().save(large))return fail("save large screenshot");
         qInfo()<<"Workspace layout passed: compact/large canvas, dock, rail, editing, hide/show";return true;
     }
+    bool checkColourWorkspace(const QString &preview){
+        selectInspector(3);QApplication::processEvents();
+        if(!view->ready||!colourInspector->isVisible())return false;
+        const auto before=view->grabFramebuffer();
+        if(!colourInspector->checkControls())return false;
+        for(int i=0;i<int(ColourTarget::Count);++i)
+            if(view->surface(ColourTarget(i))!=colourInspector->colour(ColourTarget(i)))return false;
+        QApplication::processEvents();
+        const auto after=view->grabFramebuffer();
+        if(before.isNull()||after.isNull()||before==after){qCritical()<<"Colour edits did not change framebuffer";return false;}
+        int gold=0;
+        for(int y=0;y<after.height();y+=4)for(int x=0;x<after.width();x+=4){
+            auto p=after.pixelColor(x,y);if(p.red()>100&&p.red()>p.green()+10&&p.green()>p.blue()+20)++gold;
+        }
+        if(gold<100){qCritical()<<"Gold colour not visible"<<gold;return false;}
+        if(!preview.isEmpty()&&!grab().save(preview))return false;
+        // Render from the back to verify that a separate rear-face colour reaches the shader.
+        view->rx=0;view->ry=180;view->rz=0;view->update();QApplication::processEvents();
+        auto backImage=view->grabFramebuffer();int rear=0;
+        for(int y=0;y<backImage.height();y+=4)for(int x=0;x<backImage.width();x+=4){
+            auto p=backImage.pixelColor(x,y);if(p.blue()>70&&p.blue()>p.red()+10&&p.green()>p.red()+5)++rear;
+        }
+        if(rear<100){qCritical()<<"Rear face colour not visible"<<rear;return false;}
+        qInfo()<<"Live colour rendering passed, front and rear samples:"<<gold<<rear;return true;
+    }
     bool loadProject(const QString &path,bool interactive){
         QFile file(path);
         if(!file.open(QIODevice::ReadOnly)){
@@ -399,8 +442,8 @@ public:
         depth->setValue(qRound(project.geometry.depth*100));profiles->setCurrentIndex(project.geometry.profile);bevel->setValue(qRound(project.geometry.bevelWidth*1000));
         spacing->setValue(qRound(project.geometry.lineSpacing));track->setValue(qRound(project.geometry.tracking));align->setCurrentIndex(int(project.geometry.align));
         view->rx=project.rx;view->ry=project.ry;view->rz=project.rz;view->zoom=1;
-        view->color=project.face;view->flank=project.side;view->background=project.background;
-        refreshAngles();updateSwatches();refreshStyleControls();syncText();
+        view->color=project.face;view->flank=project.side;view->edgeColour=project.side;view->backColour=project.face;view->background=project.background;
+        refreshAngles();syncColours();refreshStyleControls();syncText();
         setWindowTitle("RBSB 3D Maker • Imported "+QFileInfo(path).fileName());
         if(interactive&&!project.warnings.isEmpty())QMessageBox::information(this,"Xara import — development preview",
              "The text and supported settings are editable. These properties are approximate or unavailable:\n\n"+project.warnings.join("\n"));
@@ -426,7 +469,7 @@ private:
         return QIcon(pix);
     }
     QComboBox *align,*profiles;QLabel *effective;
-    QPushButton *faceButton,*sideButton,*bgButton;
+    ColourInspector *colourInspector;
     bool styleSync=false;
     void applyFormat(const QTextCharFormat &fmt){
         if(styleSync)return;
@@ -463,10 +506,10 @@ private:
         x->setValue(qRound(rx));y->setValue(qRound(ry));z->setValue(qRound(rz));zoom->setValue(qRound(view->zoom*100));
         view->rx=rx;view->ry=ry;view->rz=rz;
     }
-    void updateSwatches(){
-        auto set=[](QPushButton *b,QString label,QColor c){b->setText(label+"  "+c.name().toUpper());
-            b->setStyleSheet("background:"+c.name()+";color:"+(c.lightness()>130?QString("#101820"):QString("#ffffff"))+";padding:6px;");};
-        set(faceButton,"Face",view->color);set(sideButton,"Sides",view->flank);set(bgButton,"Background",view->background);
+    void syncColours(){
+        for(int i=0;i<int(ColourTarget::Count);++i){
+            auto target=ColourTarget(i);colourInspector->setColour(target,view->surface(target));
+        }
     }
 };
 static int geometryTest(){
@@ -509,6 +552,9 @@ int main(int argc,char **argv){
     const auto args=app.arguments();
     if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
     w.show();
+    if(args.contains("--colour-smoke")){
+        const int i=args.indexOf("--colour-smoke");QTimer::singleShot(600,&app,[&,i]{app.exit(w.checkColourWorkspace(args.value(i+1))?0:7);});
+    }
     if(args.contains("--layout-smoke")){
         const int i=args.indexOf("--layout-smoke");QTimer::singleShot(500,&app,[&,i]{app.exit(w.checkLayout(args.value(i+1),args.value(i+2))?0:5);});
     }
