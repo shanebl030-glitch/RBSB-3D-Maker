@@ -2,7 +2,7 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 2A — v0.2.4-dev
+## Stage 2A — v0.2.5-dev
 
 Development prototype, not a production release.
 
@@ -12,12 +12,22 @@ Development prototype, not a production release.
 - Experimental Xara 3D Maker XML `.x3d` import: editable characters and font runs, approximate size, colours, global depth, bevel and view angles. Missing fonts use the system fallback. Import warns about unsupported or approximate settings. This is not standard X3D scene import, and does not overwrite the source.
 - No production release; exact Xara appearance, mixed depths/materials, shadows, lighting, texture and animation import are pending.
 
-Not yet implemented: remaining bevel profiles, advanced materials, textures, editable lights, shadows, vector shape import, animation, native project files, app-wide undo, and export.
+Not yet implemented: remaining bevel profiles, advanced materials, textures, editable lights, shadows, vector shape import, animation, native project files, app-wide undo, and vector/animation export.
+
+## Image export
+
+Choose **File → Export image** (Ctrl+E), or the Export image toolbar button. Render a real offscreen image at the chosen pixel dimensions; editor controls are not included.
+
+- PNG, JPEG, WebP, TIFF and BMP. PNG, WebP and TIFF support transparent backgrounds; JPEG and BMP use the current canvas background.
+- Full HD, 4K, square and 8K presets, plus custom dimensions from 64 to 8192 pixels per side (33,554,432 pixels total). Actual maximum depends on available graphics hardware and memory.
+- Fit all artwork or use the current zoom, retaining the current rotation and material colours.
+- Match the editor mesh quality or select High/Ultra independently; JPEG/WebP quality and optional multisampling. Multisampling is reduced for very large renders or hardware limits. Image encoding is local and the file is saved atomically.
+- This exports a flat raster image, not an editable native project. Native project save and additional export types are separate stages.
 
 ## Build on Linux Mint
 
 ```sh
-sudo apt install build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev libglu1-mesa-dev libpolyclipping-dev
+sudo apt install build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ./build/rbsb-3d-maker
