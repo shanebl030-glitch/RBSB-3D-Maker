@@ -1484,9 +1484,28 @@ public:
         if(saved.image.isNull()||!saveNativeTo(file,false))return fail("save design");
         startNewProject();settle();
         if(view->geometry.design.mode!=DesignMode::Text||!designButtons[0]->isChecked())return fail("new project resets design");
-        if(!openNative(file,false)||state()!=changed||!designButtons[4]->isChecked()||
-           designShapeBox->currentIndex()!=1||designBorder->value()!=12||view->renderExport(opt).image!=saved.image)
-            return fail("reopened design and matching render");
+        if(!openNative(file,false))return fail("reopen design file");
+        settle();
+        if(state()!=changed){
+            QFile expected(path("expected-state.json"));if(expected.open(QIODevice::WriteOnly))expected.write(changed);
+            QFile actual(path("actual-state.json"));if(actual.open(QIODevice::WriteOnly))actual.write(state());
+            return fail("reopened design state differs");
+        }
+        if(!designButtons[4]->isChecked()||designShapeBox->currentIndex()!=1||designBorder->value()!=12)
+            return fail("reopened design UI differs");
+        const auto reopened=view->renderExport(opt);
+        if(!reopened.error.isEmpty()||reopened.image.size()!=saved.image.size())return fail("reopened export");
+        saved.image.save(path("saved-design-export.png"));reopened.image.save(path("reopened-design-export.png"));
+        // Follow the established native-project rendering regression:
+        // software GL may vary by edge samples; editable state is exact.
+        qint64 different=0;const auto a=saved.image.convertToFormat(QImage::Format_ARGB32_Premultiplied),
+            b=reopened.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        for(int y=0;y<a.height();++y)for(int x=0;x<a.width();++x){
+            const QRgb l=a.pixel(x,y),r=b.pixel(x,y);
+            if(std::max({std::abs(qRed(l)-qRed(r)),std::abs(qGreen(l)-qGreen(r)),std::abs(qBlue(l)-qBlue(r)),std::abs(qAlpha(l)-qAlpha(r))})>16)++different;
+        }
+        qInfo()<<"Reopened design pixel differences above 16:" << different;
+        if(different*1000>qint64(a.width())*a.height()*2)return fail("reopened design rendered artwork differs");
         // Front-on, opaque fixture: the centre of a single I is physically
         // absent in a cut-out, but opaque in the raised-board design.
         auto p=captureProject();p.text="I";p.font=QFont("DejaVu Sans",12,QFont::Bold);
