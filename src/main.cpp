@@ -5,6 +5,7 @@
 #include "image_export.h"
 #include "camera.h"
 #include "style_presets.h"
+#include "project_io.h"
 #include <QApplication>
 #include <QMainWindow>
 #include <QOpenGLWidget>
@@ -68,6 +69,9 @@
 #include <QColorSpace>
 #include <QStatusBar>
 #include <QFileInfo>
+#include <QCloseEvent>
+#include <QFontDatabase>
+#include <QSet>
 #include <QDir>
 #include <QDebug>
 #include <algorithm>
@@ -148,6 +152,10 @@ public:
     void rebuild(){dirty=true;update();}
     QVector3D angles()const{return {rx,ry,rz};}
     QVector3D fitAngles()const{return fitReference;}
+    void restoreCamera(const NativeProject &p){
+        rx=p.angles.x();ry=p.angles.y();rz=p.angles.z();fitReference=p.fitAngles;zoom=p.zoom;panOffset=p.pan;
+        emit orientationChanged();update();
+    }
     QPointF positionOffset()const{return panOffset;}
     void setPanOffset(QPointF offset){
         if(!std::isfinite(offset.x())||!std::isfinite(offset.y()))return;
@@ -590,7 +598,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.3.2");
+        setWindowTitle("RBSB 3D Maker • Development 0.3.3");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -600,10 +608,25 @@ public:
         view->background=QColor("#080a0d");
 
         auto *file=menuBar()->addMenu("&File");
-        auto *open=file->addAction(style()->standardIcon(QStyle::SP_DialogOpenButton),"Open Xara project…");
+        auto *newAction=file->addAction(style()->standardIcon(QStyle::SP_FileIcon),"New project");
+        newAction->setShortcut(QKeySequence::New);
+        connect(newAction,&QAction::triggered,this,[this]{if(maybeSaveChanges())startNewProject();});
+        auto *open=file->addAction(style()->standardIcon(QStyle::SP_DialogOpenButton),"Open project…");
         open->setShortcut(QKeySequence::Open);
         connect(open,&QAction::triggered,this,[this]{
-            const auto path=QFileDialog::getOpenFileName(this,"Open Xara project",{},"Xara 3D Maker (*.x3d)");
+            const auto path=QFileDialog::getOpenFileName(this,"Open RBSB project",projectPath,
+                "RBSB 3D Maker projects (*.rbsb3d)");
+            if(!path.isEmpty())openNative(path,true);
+        });
+        auto *save=file->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),"Save project");
+        save->setShortcut(QKeySequence::Save);
+        connect(save,&QAction::triggered,this,[this]{saveProject(false);});
+        auto *saveAs=file->addAction("Save project as…");saveAs->setShortcut(QKeySequence::SaveAs);
+        connect(saveAs,&QAction::triggered,this,[this]{saveProject(true);});
+        file->addSeparator();
+        auto *importAction=file->addAction("Import Xara project…");
+        connect(importAction,&QAction::triggered,this,[this]{
+            const auto path=QFileDialog::getOpenFileName(this,"Import Xara project",{},"Xara 3D Maker (*.x3d)");
             if(!path.isEmpty())loadProject(path,true);
         });
         auto *templates=file->addAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView),"Templates…");
@@ -620,11 +643,11 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.3.2 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.3.3 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
-        addToolBar(Qt::TopToolBarArea,commands);commands->addAction(open);commands->addAction(templates);commands->addAction(exportAction);
+        addToolBar(Qt::TopToolBarArea,commands);commands->addAction(newAction);commands->addAction(open);commands->addAction(save);commands->addSeparator();commands->addAction(templates);commands->addAction(exportAction);
         commands->addSeparator();auto *editAction=commands->addAction(toolIcon(0),"Edit text");editAction->setShortcut(QKeySequence("Ctrl+T"));
         connect(editAction,&QAction::triggered,this,[this]{selectInspector(0);edit->setFocus();});
         commands->addAction(fit);commands->addAction(reset);
@@ -877,6 +900,14 @@ public:
         statusBar()->showMessage("Development preview • OpenGL 3.3");
         statusBar()->addPermanentWidget(new QLabel("Drag to rotate · Shift: fine · Ctrl+drag: move · Wheel: zoom"));
         QTimer::singleShot(600,this,[this]{if(!view->ready)statusBar()->showMessage("Graphics initialization failed: "+view->failure);});
+        initialProject=captureProject();
+        setProjectIdentity(QString(),false);
+        // The document contains more than text: drag gestures, colour and
+        // material controls also count as modifications. Compare the canonical
+        // editable state for the title and always check synchronously before
+        // a potentially destructive action.
+        auto *dirtyTimer=new QTimer(this);dirtyTimer->setInterval(300);
+        connect(dirtyTimer,&QTimer::timeout,this,[this]{updateDirtyIndicator();});dirtyTimer->start();
     }
     static void applyTheme(bool light){
         if(light){qApp->setPalette(qApp->style()->standardPalette());return;}
@@ -937,6 +968,94 @@ public:
         }
         if(lit<100||(!close.isEmpty()&&!grab().save(close)))return false;
         qInfo()<<"High and Ultra render close-up passed; visible samples:"<<lit;
+        return true;
+    }
+    bool checkProjectWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Project UI QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder)||hasUnsavedChanges())return fail("initial state");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        const auto file=path("editable-artwork.rbsb3d"),copy=path("updated-copy.rbsb3d");
+        // Start with a realistic two-line design and add distinct selection
+        // geometry, colour, lighting and precision camera settings.
+        resize(1600,900);applyPreset(stylePresets().size()-1,2);
+        auto c=edit->textCursor();c.setPosition(5);c.movePosition(QTextCursor::End,QTextCursor::KeepAnchor);edit->setTextCursor(c);
+        selectInspector(1);depth->setValue(7);partWidth->setValue(6);partProfile->setCurrentIndex(5);
+        partFinish->setCurrentIndex(int(SurfaceFinish::SatinMetal)+1);
+        setPartProperty(PART_COLOUR,QColor::fromRgba64(51000,45000,19000,65535));
+        setPartProperty(PART_COLOUR+1,QColor("#bd713b"));
+        c=edit->textCursor();c.clearSelection();c.movePosition(QTextCursor::End);edit->setTextCursor(c);
+        // Preserve blank lines and Unicode along with edited runs, not just
+        // the apparent text or a flattened image.
+        c.insertText(QString::fromUtf8(u8"\n\nCafé 😀\n"),charFormat(TextStyleRun{0,0,"DejaVu Sans",16,true,true}));
+        edit->setTextCursor(c);settle();
+        track->setValue(104);spacing->setValue(94);quality->setCurrentIndex(int(MeshQuality::High));
+        view->color=QColor("#c7b760");view->gradientEnd=QColor("#ecd09b");view->background=QColor("#080a0d");syncColours();
+        view->lighting.lights[1]={42.125f,-18.125f,.457f,QColor("#bad8ff"),true};view->lighting.ambient=.264f;view->refreshLights();
+        view->rx=0;view->ry=-18;view->rz=0;view->fit();
+        NativeProject pose=captureProject();pose.angles={11.25f,-24.625f,2.125f};pose.zoom=.84f;pose.pan={.03625,-.0275};view->restoreCamera(pose);
+        selectInspector(4);settle();
+        const auto original=encodeNativeProject(captureProject());RasterOptions opt;opt.size={1024,576};opt.transparent=true;opt.fit=false;
+        const auto oldRender=view->renderExport(opt);
+        if(!oldRender.error.isEmpty()||oldRender.image.isNull()||!hasUnsavedChanges()||!saveNativeTo(file,false)||hasUnsavedChanges())
+            return fail("first save or dirty flag");
+        updateDirtyIndicator();if(isWindowModified()||!windowTitle().contains("editable-artwork.rbsb3d"))return fail("saved title");
+        // A clean project must not prompt and opening a new blank project
+        // clears filename, formatted content, undo stack and camera.
+        if(!maybeSaveChanges())return fail("clean state");startNewProject();settle();
+        if(!view->text.isEmpty()||!projectPath.isEmpty()||hasUnsavedChanges()||edit->document()->isUndoAvailable())
+            return fail("new clean document");
+        if(!openNative(file,false)){return fail("reopen");}settle();
+        const auto actual=encodeNativeProject(captureProject());
+        if(actual!=original){
+            QFile expected(path("expected-state.json"));if(expected.open(QIODevice::WriteOnly))expected.write(original);
+            QFile got(path("actual-state.json"));if(got.open(QIODevice::WriteOnly))got.write(actual);
+            return fail("reopened editable state differs");
+        }
+        if(hasUnsavedChanges()||edit->document()->isUndoAvailable()||view->fitAngles()!=pose.fitAngles||
+           view->angles()!=pose.angles||view->positionOffset()!=pose.pan||view->zoom!=pose.zoom||
+           profiles->currentIndex()!=view->geometry.profile||bevel->value()!=qRound(view->geometry.bevelWidth*1000)||
+           colourInspector->colour(ColourTarget::Front)!=view->color)
+            return fail("reopened UI or camera state");
+        const auto newRender=view->renderExport(opt);
+        if(!newRender.error.isEmpty()||newRender.image.size()!=oldRender.image.size())return fail("reopen export");
+        // The software GL renderer can differ by edge samples. The entire
+        // artwork and framing should agree, not just the bounding box.
+        qint64 different=0;const auto a=oldRender.image.convertToFormat(QImage::Format_ARGB32_Premultiplied),
+            b=newRender.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        for(int y=0;y<a.height();++y)for(int x=0;x<a.width();++x){
+            const QRgb l=a.pixel(x,y),r=b.pixel(x,y);
+            if(std::max({std::abs(qRed(l)-qRed(r)),std::abs(qGreen(l)-qGreen(r)),std::abs(qBlue(l)-qBlue(r)),std::abs(qAlpha(l)-qAlpha(r))})>16)++different;
+        }
+        if(different*1000>qint64(a.width())*a.height()*2)return fail("reopened rendered artwork differs");
+        selectInspector(0);settle();
+        if(!grab().save(path("reopened-workspace.png"))||!newRender.image.save(path("reopened-artwork.png")))return fail("reopen evidence");
+        // Camera-only edits must trigger the same unsaved protection as edits
+        // to text. Cancel must not discard and Save must update the same path.
+        view->setPanOffset({.075,-.014});updateDirtyIndicator();
+        if(!hasUnsavedChanges()||!isWindowModified()||resolveUnsavedChoice(QMessageBox::Cancel)||
+           !resolveUnsavedChoice(QMessageBox::Discard)||!hasUnsavedChanges())return fail("unsaved choices");
+        if(!resolveUnsavedChoice(QMessageBox::Save)||hasUnsavedChanges()||projectPath!=QFileInfo(file).absoluteFilePath())
+            return fail("Save choice updates current file");
+        NativeProject saved;QString error;
+        if(!readNativeProject(file,saved,error)||saved.pan!=QPointF(.075,-.014))return fail("updated file missing camera edit");
+        // Save As must make a separate file. A bad replacement must leave the
+        // active document, identity and unsaved edits exactly as they were.
+        c=edit->textCursor();c.movePosition(QTextCursor::End);edit->setTextCursor(c);edit->insertPlainText("Updated");settle();
+        const auto updated=encodeNativeProject(captureProject());
+        if(!saveNativeTo(copy,false)||hasUnsavedChanges()||projectPath!=QFileInfo(copy).absoluteFilePath()||
+           !readNativeProject(file,saved,error)||saved.text.endsWith("Updated"))return fail("Save As changed original");
+        edit->insertPlainText("!");settle();
+        const auto unsaved=encodeNativeProject(captureProject());
+        QFile bad(path("bad.rbsb3d"));if(!bad.open(QIODevice::WriteOnly)||bad.write("{broken")!=7)return fail("bad file setup");bad.close();
+        if(openNative(bad.fileName(),false)||encodeNativeProject(captureProject())!=unsaved||!hasUnsavedChanges()||
+           projectPath!=QFileInfo(copy).absoluteFilePath()||saveNativeTo(path("missing/fail.rbsb3d"),false))
+            return fail("failed open or save changed active state");
+        if(!openNative(copy,false)||encodeNativeProject(captureProject())!=updated||hasUnsavedChanges())return fail("copy reopen");
+        // A new/imported design always gets its own native path. No attempt
+        // to save to an Xara source is allowed.
+        if(saveNativeTo(path("source.x3d"),false))return fail("wrong file extension");
+        qInfo()<<"Native project workspace passed: full editable round trip, render match, safe Save and Save As, dirty choices, New, corrupted-file protection and failed writes.";
         return true;
     }
     bool checkPartWorkspace(const QString &folder){
@@ -1543,6 +1662,28 @@ public:
         if(rear<100){qCritical()<<"Rear face colour not visible"<<rear;return false;}
         qInfo()<<"Live colour rendering passed, front and rear samples:"<<gold<<rear;return true;
     }
+    bool openNative(const QString &path,bool interactive){
+        NativeProject p;QString error;
+        if(!readNativeProject(path,p,error)){
+            qWarning()<<error;
+            if(interactive)QMessageBox::warning(this,"Open project failed",error);
+            return false;
+        }
+        if(interactive&&!maybeSaveChanges())return false;
+        applyNativeState(p);setProjectIdentity(QFileInfo(path).absoluteFilePath(),false);
+        statusBar()->showMessage("Opened "+QFileInfo(path).fileName(),5000);
+        if(interactive){
+            // Files keep the requested font names, not proprietary font data.
+            const auto available=QFontDatabase::families();QSet<QString> missing;
+            auto check=[&](const QString &name){if(!name.isEmpty()&&!available.contains(name,Qt::CaseInsensitive))missing.insert(name);};
+            check(p.font.family());for(const auto &r:p.geometry.runs)check(r.family);
+            if(!missing.isEmpty()){
+                QStringList names(missing.begin(),missing.end());names.sort(Qt::CaseInsensitive);
+                QMessageBox::information(this,"Missing fonts","The project is still editable. The original font names are preserved; install the following fonts for the original appearance:\n\n"+names.join("\n"));
+            }
+        }
+        return true;
+    }
     bool loadProject(const QString &path,bool interactive){
         QFile file(path);
         if(!file.open(QIODevice::ReadOnly)){
@@ -1555,30 +1696,115 @@ public:
             if(interactive)QMessageBox::warning(this,"Unable to open Xara project",project.error);
             return false;
         }
-        edit->blockSignals(true);edit->clear();
-        auto cursor=edit->textCursor();
-        for(const auto &r:project.geometry.runs)cursor.insertText(project.text.mid(r.start,r.length),charFormat(r));
-        edit->setTextCursor(cursor);edit->blockSignals(false);
-        view->font=project.font;view->geometry=project.geometry;
-        // Clamp the imported value as well as the widget, including when the
-        // slider is already at its maximum and emits no valueChanged signal.
-        view->geometry.bevelWidth=std::clamp(project.geometry.bevelWidth,0.f,MaxBevelWidth/1000.f);
-        quality->setCurrentIndex(int(view->geometry.quality));
-        // Imported depth is a document default, never a selection edit.
-        view->geometry.depth=std::clamp(qRound(project.geometry.depth*100),1,100)/100.f;
-        profiles->setCurrentIndex(project.geometry.profile);bevel->setValue(qRound(view->geometry.bevelWidth*1000));
-        view->geometry.bevelWidth=bevel->value()/1000.f;
-        spacing->setValue(qRound(project.geometry.lineSpacing));track->setValue(qRound(project.geometry.tracking));align->setCurrentIndex(int(project.geometry.align));
-        view->rx=project.rx;view->ry=project.ry;view->rz=project.rz;view->fit();
-        view->applyLook({project.face,project.side,project.side,project.face,project.background,QColor("#ffd64a"),SurfaceFinish::Classic});
-        view->setLighting(defaultLighting());
-        refreshAngles();syncColours();refreshStyleControls();syncText();
-        setWindowTitle("RBSB 3D Maker • Imported "+QFileInfo(path).fileName());
+        if(interactive&&!maybeSaveChanges())return false;
+        NativeProject p;p.text=project.text;p.font=project.font;p.geometry=project.geometry;
+        // Imported values are approximate and constrained to the same UI limits.
+        p.geometry.depth=std::clamp(qRound(p.geometry.depth*100),1,100)/100.f;
+        p.geometry.bevelWidth=std::clamp(qRound(p.geometry.bevelWidth*1000),0,MaxBevelWidth)/1000.f;
+        p.geometry.tracking=std::clamp(qRound(p.geometry.tracking),50,200);
+        p.geometry.lineSpacing=std::clamp(qRound(p.geometry.lineSpacing),50,250);
+        p.angles=p.fitAngles=QVector3D(project.rx,project.ry,project.rz);
+        p.look={project.face,project.side,project.side,project.face,project.background,QColor("#ffd64a"),SurfaceFinish::Classic};
+        applyNativeState(p);
+        // An imported source is never a native save destination.
+        setProjectIdentity(QString(),true,QFileInfo(path).completeBaseName());
         if(interactive&&!project.warnings.isEmpty())QMessageBox::information(this,"Xara import — development preview",
              "The text and supported settings are editable. These properties are approximate or unavailable:\n\n"+project.warnings.join("\n"));
         return true;
     }
+protected:
+    void closeEvent(QCloseEvent *event)override{
+        if(maybeSaveChanges())QMainWindow::closeEvent(event);else event->ignore();
+    }
 private:
+    QString projectPath,importName;
+    QByteArray savedProjectState;
+    bool importedUnsaved=false;
+    NativeProject initialProject;
+    NativeProject captureProject()const{
+        NativeProject p;p.text=view->text;p.font=view->font;p.geometry=view->geometry;
+        p.look=view->look();p.lighting=view->lighting;p.angles=view->angles();p.fitAngles=view->fitAngles();
+        p.zoom=view->zoom;p.pan=view->positionOffset();return p;
+    }
+    bool hasUnsavedChanges()const{return importedUnsaved||encodeNativeProject(captureProject())!=savedProjectState;}
+    void updateDirtyIndicator(){
+        const bool dirty=hasUnsavedChanges();if(isWindowModified()!=dirty)setWindowModified(dirty);
+    }
+    void setProjectIdentity(const QString &path,bool imported,const QString &name={}){
+        projectPath=path;importedUnsaved=imported;importName=name;
+        savedProjectState=encodeNativeProject(captureProject());
+        const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
+        setWindowTitle("RBSB 3D Maker • Development 0.3.3 — "+display+"[*]");
+        setWindowModified(imported);
+    }
+    void applyNativeState(const NativeProject &p){
+        // Validation has completed before any live state is changed.
+        // Rebuild the rich text from explicit UTF-16 offsets, preserving
+        // gaps (newlines), trailing lines, and independent character styling.
+        {
+            const QSignalBlocker block(edit);
+            edit->clear();
+            QTextCursor c=edit->textCursor();
+            TextStyleRun fallback;fallback.family=p.font.family();fallback.bold=p.font.bold();fallback.italic=p.font.italic();
+            int pos=0;
+            for(const auto &run:p.geometry.runs){
+                if(run.start>pos)c.insertText(p.text.mid(pos,run.start-pos),charFormat(fallback));
+                c.insertText(p.text.mid(run.start,run.length),charFormat(run));
+                pos=run.start+run.length;
+            }
+            if(pos<p.text.size())c.insertText(p.text.mid(pos),charFormat(fallback));
+            c.movePosition(QTextCursor::End);edit->setTextCursor(c);
+            if(p.text.isEmpty())edit->setCurrentCharFormat(charFormat(fallback));
+            edit->document()->clearUndoRedoStacks();
+        }
+        view->font=p.font;view->geometry=p.geometry;
+        // Updating widgets must not round the saved defaults or accidentally
+        // send a selection-scoped edit to the new document.
+        {
+            const QSignalBlocker a(profiles),b(bevel),c(quality),d(track),e(spacing),f(align);
+            profiles->setCurrentIndex(p.geometry.profile);bevel->setValue(qRound(p.geometry.bevelWidth*1000));
+            bevelReadout->setText(QString::number(bevel->value(),'f',1));
+            quality->setCurrentIndex(int(p.geometry.quality));track->setValue(qRound(p.geometry.tracking));
+            spacing->setValue(qRound(p.geometry.lineSpacing));align->setCurrentIndex(int(p.geometry.align));
+        }
+        view->applyLook(p.look);view->setLighting(p.lighting);syncColours();
+        view->restoreCamera(p);refreshStyleControls();syncText();refreshAngles();
+    }
+    void startNewProject(){
+        NativeProject p=initialProject;p.text.clear();p.geometry.runs.clear();
+        applyNativeState(p);setProjectIdentity(QString(),false);selectInspector(0);edit->setFocus();
+    }
+    bool saveNativeTo(const QString &path,bool interactive){
+        QString error;
+        if(!writeNativeProject(path,captureProject(),error)){
+            qWarning()<<error;
+            if(interactive)QMessageBox::warning(this,"Save project failed",error+"\nYour previous saved project has not been replaced.");
+            return false;
+        }
+        setProjectIdentity(QFileInfo(path).absoluteFilePath(),false);
+        statusBar()->showMessage("Saved "+QFileInfo(path).fileName(),5000);return true;
+    }
+    bool saveProject(bool saveAs){
+        if(!saveAs&&!projectPath.isEmpty())return saveNativeTo(projectPath,true);
+        QFileDialog dialog(this,"Save editable project",projectPath.isEmpty()?QDir::homePath():QFileInfo(projectPath).absolutePath(),
+                           "RBSB 3D Maker projects (*.rbsb3d)");
+        dialog.setAcceptMode(QFileDialog::AcceptSave);dialog.setFileMode(QFileDialog::AnyFile);dialog.setDefaultSuffix("rbsb3d");
+        const auto suggested=!projectPath.isEmpty()?QFileInfo(projectPath).fileName():
+            (importName.isEmpty()?QString("Artwork"):importName)+".rbsb3d";
+        dialog.selectFile(suggested);
+        if(dialog.exec()!=QDialog::Accepted||dialog.selectedFiles().isEmpty())return false;
+        return saveNativeTo(dialog.selectedFiles().first(),true);
+    }
+    bool resolveUnsavedChoice(QMessageBox::StandardButton answer){
+        if(answer==QMessageBox::Save)return saveProject(false);
+        return answer==QMessageBox::Discard;
+    }
+    bool maybeSaveChanges(){
+        if(!hasUnsavedChanges())return true;
+        return resolveUnsavedChoice(QMessageBox::warning(this,"Unsaved project",
+            "Save changes to the current artwork before continuing?",
+            QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save));
+    }
     QTextEdit *edit;QFontComboBox *fonts;QToolButton *bold,*italic;
     QSpinBox *size,*track,*spacing;QSlider *depth=nullptr,*bevel,*x,*y,*z,*zoom;
     QDoubleSpinBox *angleX=nullptr,*angleY=nullptr,*angleZ=nullptr,*positionX=nullptr,*positionY=nullptr;
@@ -1890,9 +2116,13 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--import-test"))return importTest();
     if(app.arguments().contains("--smooth-test"))return smoothTest();
     if(app.arguments().contains("--part-test"))return partTest();
+    if(app.arguments().contains("--project-test"))return nativeProjectTest();
     Window w;
     const auto args=app.arguments();
     if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
+    if(args.contains("--open-project")){const int i=args.indexOf("--open-project");if(i+1>=args.size()||!w.openNative(args.at(i+1),false))return 4;}
+    // Desktop/file-manager association invokes the binary with a single path.
+    if(args.size()==2&&args.at(1).endsWith(".rbsb3d",Qt::CaseInsensitive)&&!w.openNative(args.at(1),true))return 4;
     w.show();
     if(args.contains("--camera-smoke")){
         const int i=args.indexOf("--camera-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkCameraWorkspace(args.value(i+1),args.value(i+2),args.value(i+3))?0:11);});
@@ -1902,6 +2132,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--lighting-smoke")){
         const int i=args.indexOf("--lighting-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkLightingWorkspace(args.value(i+1))?0:14);});
+    }
+    if(args.contains("--project-smoke")){
+        const int i=args.indexOf("--project-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkProjectWorkspace(args.value(i+1))?0:16);});
     }
     if(args.contains("--part-smoke")){
         const int i=args.indexOf("--part-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkPartWorkspace(args.value(i+1))?0:15);});

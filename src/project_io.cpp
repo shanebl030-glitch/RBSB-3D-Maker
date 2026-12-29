@@ -1,0 +1,259 @@
+#include "project_io.h"
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QTemporaryDir>
+#include <QDebug>
+#include <cmath>
+#include <algorithm>
+
+namespace {
+constexpr int MaxBytes=16*1024*1024, MaxTextUnits=20000, FormatVersion=1;
+const QString FormatId="RBSB-3D-Maker";
+QJsonValue rgba(const QColor &colour){
+    if(!colour.isValid())return QJsonValue(QJsonValue::Null);
+    const auto c=colour.toRgb().rgba64();
+    return QJsonArray{int(c.red()),int(c.green()),int(c.blue()),int(c.alpha())};
+}
+QJsonArray vector3(const QVector3D &v){return {double(v.x()),double(v.y()),double(v.z())};}
+QJsonObject partJson(const PartStyle &p){
+    QJsonArray colours;for(const auto &c:p.colours)colours.append(rgba(c));
+    return {{"depth",p.depth},{"width",p.width},{"profile",p.profile},{"finish",p.finish},{"colours",colours}};
+}
+QJsonObject runJson(const TextStyleRun &r){
+    return {{"start",r.start},{"length",r.length},{"family",r.family},{"size",r.sizePercent},
+            {"bold",r.bold},{"italic",r.italic},{"part",partJson(r.part)}};
+}
+bool sameStyle(const TextStyleRun &a,const TextStyleRun &b){
+    return a.family==b.family&&a.sizePercent==b.sizePercent&&a.bold==b.bold&&a.italic==b.italic&&partJson(a.part)==partJson(b.part);
+}
+bool validUtf16(const QString &s){
+    for(qsizetype i=0;i<s.size();++i){
+        if(s.at(i).isHighSurrogate()){
+            if(++i>=s.size()||!s.at(i).isLowSurrogate())return false;
+        }else if(s.at(i).isLowSurrogate())return false;
+    }
+    return true;
+}
+bool boundary(const QString &s,int at){return at==0||at==s.size()||!s.at(at).isLowSurrogate();}
+struct Reader{
+    QString error;
+    void bad(const QString &field){if(error.isEmpty())error="Invalid project field: "+field;}
+    QJsonObject object(const QJsonValue &v,const QString &field){
+        if(!v.isObject())bad(field);return v.toObject();
+    }
+    QJsonArray array(const QJsonValue &v,const QString &field,int count=-1){
+        if(!v.isArray()||(count>=0&&v.toArray().size()!=count)){bad(field);return {};}
+        return v.toArray();
+    }
+    QString string(const QJsonValue &v,const QString &field,int limit){
+        if(!v.isString()||v.toString().size()>limit||!validUtf16(v.toString())){bad(field);return {};}
+        return v.toString();
+    }
+    double real(const QJsonValue &v,const QString &field,double low,double high){
+        const auto n=v.toDouble();
+        if(!v.isDouble()||!std::isfinite(n)||n<low||n>high){bad(field);return low;}
+        return n;
+    }
+    int integer(const QJsonValue &v,const QString &field,int low,int high){
+        const double n=real(v,field,low,high);
+        if(n!=std::floor(n)){bad(field);return low;}
+        return int(n);
+    }
+    bool boolean(const QJsonValue &v,const QString &field){
+        if(!v.isBool())bad(field);return v.toBool();
+    }
+    QColor colour(const QJsonValue &v,const QString &field,bool allowInherit=false){
+        if(allowInherit&&v.isNull())return {};
+        const auto a=array(v,field,4);if(a.size()!=4)return {};
+        return QColor::fromRgba64(quint16(integer(a.at(0),field,0,65535)),quint16(integer(a.at(1),field,0,65535)),
+                                  quint16(integer(a.at(2),field,0,65535)),quint16(integer(a.at(3),field,0,65535)));
+    }
+    QVector3D angles(const QJsonValue &v,const QString &field){
+        const auto a=array(v,field,3);if(a.size()!=3)return {};
+        return {float(real(a.at(0),field,-180,180)),float(real(a.at(1),field,-180,180)),float(real(a.at(2),field,-180,180))};
+    }
+};
+bool nativeSuffix(const QString &path){return QFileInfo(path).suffix().compare("rbsb3d",Qt::CaseInsensitive)==0;}
+}
+
+QByteArray encodeNativeProject(const NativeProject &p){
+    QJsonArray runs;
+    // Canonicalise adjacent fragments with identical editable attributes.
+    // QTextDocument may combine such runs when loading.
+    TextStyleRun pending;bool have=false;
+    for(const auto &r:p.geometry.runs){
+        if(have&&pending.start+pending.length==r.start&&sameStyle(pending,r)){pending.length+=r.length;continue;}
+        if(have)runs.append(runJson(pending));pending=r;have=true;
+    }
+    if(have)runs.append(runJson(pending));
+    const auto &g=p.geometry;
+    const auto &l=p.look;
+    QJsonArray lights;
+    for(const auto &light:p.lighting.lights)lights.append(QJsonObject{
+        {"azimuth",double(light.azimuth)},{"elevation",double(light.elevation)},{"intensity",double(light.intensity)},
+        {"colour",rgba(light.colour)},{"enabled",light.enabled}});
+    const QJsonObject root{
+        {"format",FormatId},{"version",FormatVersion},{"text",p.text},
+        {"font",QJsonObject{{"family",p.font.family()},{"weight",int(p.font.weight())},{"italic",p.font.italic()}}},
+        {"geometry",QJsonObject{{"depth",double(g.depth)},{"bevelWidth",double(g.bevelWidth)},{"profile",g.profile},
+            {"tracking",double(g.tracking)},{"lineSpacing",double(g.lineSpacing)},{"align",int(g.align)},{"quality",int(g.quality)},{"runs",runs}}},
+        {"surface",QJsonObject{{"front",rgba(l.front)},{"sides",rgba(l.sides)},{"bevel",rgba(l.bevel)},{"back",rgba(l.back)},
+            {"background",rgba(l.background)},{"gradientEnd",rgba(l.gradientEnd)},{"finish",int(l.finish)}}},
+        {"lighting",QJsonObject{{"ambient",double(p.lighting.ambient)},{"lights",lights}}},
+        {"camera",QJsonObject{{"angles",vector3(p.angles)},{"fitAngles",vector3(p.fitAngles)},{"zoom",double(p.zoom)},
+            {"pan",QJsonArray{p.pan.x(),p.pan.y()}}}}
+    };
+    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &error){
+    error.clear();
+    if(data.isEmpty()||data.size()>MaxBytes){error="Project is empty or exceeds the 16 MiB file limit.";return false;}
+    QJsonParseError parse;const auto doc=QJsonDocument::fromJson(data,&parse);
+    if(parse.error!=QJsonParseError::NoError||!doc.isObject()){error="Invalid or damaged RBSB project JSON.";return false;}
+    const auto root=doc.object();
+    if(root.value("format").toString()!=FormatId){error="Not an RBSB 3D Maker project.";return false;}
+    if(!root.value("version").isDouble()||root.value("version").toDouble()!=FormatVersion){
+        error="Unsupported RBSB project version. Open it with a compatible version of RBSB 3D Maker.";return false;
+    }
+    Reader r;NativeProject p;
+    p.text=r.string(root.value("text"),"text",MaxTextUnits);
+    // Qt canonical plain text uses LF, and runs use UTF-16 positions.
+    if(p.text.contains(QChar('\r'))||p.text.contains(QChar(0x2028))||p.text.contains(QChar(0x2029))||
+       p.text.contains(QChar(0x00a0))||p.text.contains(QChar(0)))r.bad("text normalization");
+    const auto f=r.object(root.value("font"),"font");
+    const auto family=r.string(f.value("family"),"font.family",512);
+    if(family.isEmpty())r.bad("font.family");
+    p.font=QFont(family,12,r.integer(f.value("weight"),"font.weight",1,1000),r.boolean(f.value("italic"),"font.italic"));
+    const auto g=r.object(root.value("geometry"),"geometry");
+    p.geometry.depth=float(r.real(g.value("depth"),"geometry.depth",double(.01f),1));
+    p.geometry.bevelWidth=float(r.real(g.value("bevelWidth"),"geometry.bevelWidth",0,double(.036f)));
+    p.geometry.profile=r.integer(g.value("profile"),"geometry.profile",0,int(bevelProfiles().size())-1);
+    p.geometry.tracking=float(r.real(g.value("tracking"),"geometry.tracking",50,200));
+    p.geometry.lineSpacing=float(r.real(g.value("lineSpacing"),"geometry.lineSpacing",50,250));
+    p.geometry.align=TextAlign(r.integer(g.value("align"),"geometry.align",0,2));
+    p.geometry.quality=MeshQuality(r.integer(g.value("quality"),"geometry.quality",0,2));
+    const auto runs=r.array(g.value("runs"),"geometry.runs");
+    if(runs.size()>p.text.size())r.bad("geometry.runs count");
+    int lastEnd=0;
+    for(const auto &item:runs){
+        if(!r.error.isEmpty())break;
+        const auto o=r.object(item,"run");
+        TextStyleRun t;
+        t.start=r.integer(o.value("start"),"run.start",0,int(p.text.size()));
+        t.length=r.integer(o.value("length"),"run.length",1,std::max(1,int(p.text.size())));
+        const int end=t.start+t.length;
+        if(t.start<lastEnd||end>p.text.size()||!boundary(p.text,t.start)||!boundary(p.text,end)){
+            r.bad("run range");break;
+        }
+        for(int i=lastEnd;i<t.start;++i)if(p.text.at(i)!=QChar('\n'))r.bad("unformatted text gap");
+        lastEnd=end;
+        t.family=r.string(o.value("family"),"run.family",512);
+        t.sizePercent=r.integer(o.value("size"),"run.size",10,300);
+        t.bold=r.boolean(o.value("bold"),"run.bold");t.italic=r.boolean(o.value("italic"),"run.italic");
+        const auto m=r.object(o.value("part"),"run.part");
+        t.part.depth=r.integer(m.value("depth"),"part.depth",-1,100);
+        if(t.part.depth==0)r.bad("part.depth");
+        t.part.width=r.integer(m.value("width"),"part.width",-1,36);
+        t.part.profile=r.integer(m.value("profile"),"part.profile",-1,int(bevelProfiles().size())-1);
+        t.part.finish=r.integer(m.value("finish"),"part.finish",-1,int(surfaceFinishNames().size())-1);
+        const auto colours=r.array(m.value("colours"),"part.colours",5);
+        if(colours.size()==5)for(int i=0;i<5;++i)t.part.colours[size_t(i)]=r.colour(colours.at(i),"part.colour",true);
+        p.geometry.runs.push_back(t);
+    }
+    for(int i=lastEnd;i<p.text.size();++i)if(p.text.at(i)!=QChar('\n'))r.bad("unformatted text suffix");
+    const auto l=r.object(root.value("surface"),"surface");
+    p.look={r.colour(l.value("front"),"surface.front"),r.colour(l.value("sides"),"surface.sides"),
+        r.colour(l.value("bevel"),"surface.bevel"),r.colour(l.value("back"),"surface.back"),
+        r.colour(l.value("background"),"surface.background"),r.colour(l.value("gradientEnd"),"surface.gradientEnd"),
+        SurfaceFinish(r.integer(l.value("finish"),"surface.finish",0,int(surfaceFinishNames().size())-1))};
+    const auto rig=r.object(root.value("lighting"),"lighting");
+    p.lighting.ambient=float(r.real(rig.value("ambient"),"lighting.ambient",0,1));
+    const auto lights=r.array(rig.value("lights"),"lighting.lights",3);
+    if(lights.size()==3)for(int i=0;i<3;++i){
+        const auto light=r.object(lights.at(i),"light");
+        p.lighting.lights[size_t(i)]={float(r.real(light.value("azimuth"),"light.azimuth",-180,180)),
+            float(r.real(light.value("elevation"),"light.elevation",-90,90)),float(r.real(light.value("intensity"),"light.intensity",0,2)),
+            r.colour(light.value("colour"),"light.colour"),r.boolean(light.value("enabled"),"light.enabled")};
+    }
+    const auto camera=r.object(root.value("camera"),"camera");
+    p.angles=r.angles(camera.value("angles"),"camera.angles");p.fitAngles=r.angles(camera.value("fitAngles"),"camera.fitAngles");
+    p.zoom=float(r.real(camera.value("zoom"),"camera.zoom",double(.3f),4));
+    const auto offset=r.array(camera.value("pan"),"camera.pan",2);
+    if(offset.size()==2)p.pan={r.real(offset.at(0),"camera.pan.x",-1,1),r.real(offset.at(1),"camera.pan.y",-1,1)};
+    if(!r.error.isEmpty()){error=r.error;return false;}
+    project=std::move(p);return true;
+}
+bool readNativeProject(const QString &path,NativeProject &project,QString &error){
+    if(!nativeSuffix(path)){error="Select an .rbsb3d project file.";return false;}
+    QFile file(path);
+    if(!file.open(QIODevice::ReadOnly)){error=file.errorString();return false;}
+    if(file.size()>MaxBytes){error="Project exceeds the 16 MiB file limit.";return false;}
+    const auto data=file.read(MaxBytes+1);
+    if(file.error()!=QFileDevice::NoError){error=file.errorString();return false;}
+    return decodeNativeProject(data,project,error);
+}
+bool writeNativeProject(const QString &path,const NativeProject &project,QString &error){
+    if(!nativeSuffix(path)){error="Save editable projects with the .rbsb3d extension.";return false;}
+    const auto data=encodeNativeProject(project);
+    NativeProject validated;
+    if(!decodeNativeProject(data,validated,error))return false;
+    // No direct-write fallback: never truncate the previous saved version
+    // if the temporary write or atomic replacement fails.
+    QSaveFile file(path);file.setDirectWriteFallback(false);
+    if(!file.open(QIODevice::WriteOnly)){error=file.errorString();return false;}
+    if(file.write(data)!=data.size()){error=file.errorString();file.cancelWriting();return false;}
+    if(!file.commit()){error=file.errorString();return false;}
+    return true;
+}
+int nativeProjectTest(){
+    auto fail=[](const QString &why){qCritical()<<"Native project regression:"<<why;return 1;};
+    NativeProject p;
+    p.text=QString::fromUtf8(u8"RBSB\n\nA😀 café\n");
+    p.font=QFont("DejaVu Sans",12,QFont::Bold,true);
+    p.geometry.runs={{0,4,"DejaVu Serif",125,true,false},{6,int(p.text.size())-7,"DejaVu Sans",27,false,true}};
+    auto &part=p.geometry.runs[1].part;part.depth=8;part.width=12;part.profile=30;part.finish=6;
+    part.colours[0]=QColor::fromRgba64(12345,45678,50000,65535);part.colours[4]=QColor("#fedcba");
+    p.geometry.depth=.31f;p.geometry.bevelWidth=.036f;p.geometry.profile=33;p.geometry.quality=MeshQuality::Ultra;
+    p.geometry.tracking=116;p.geometry.lineSpacing=91;p.geometry.align=TextAlign::Right;
+    p.look.front=QColor::fromRgba64(4321,55678,65432,65535);p.look.finish=SurfaceFinish::SatinMetal;
+    p.lighting.lights[2]={-146.75f,36.25f,1.45f,QColor("#ffa946"),true};
+    p.lighting.ambient=.3725f;p.angles={12.34f,-24.56f,3.21f};p.fitAngles={0,60,0};p.zoom=1.237f;p.pan={.0825,-.0575};
+    const auto bytes=encodeNativeProject(p);
+    NativeProject restored;QString error;
+    if(!decodeNativeProject(bytes,restored,error)||encodeNativeProject(restored)!=bytes)return fail("complete state round trip: "+error);
+    QTemporaryDir dir;if(!dir.isValid())return fail("temporary directory");
+    const auto path=dir.filePath("Artwork.rbsb3d");
+    if(!writeNativeProject(path,p,error)||!readNativeProject(path,restored,error)||encodeNativeProject(restored)!=bytes)
+        return fail("atomic save/reopen: "+error);
+    const auto root=QJsonDocument::fromJson(bytes).object();
+    auto reject=[&](const QByteArray &bad){
+        NativeProject previous=p;QString reason;
+        return !decodeNativeProject(bad,previous,reason)&&!reason.isEmpty()&&encodeNativeProject(previous)==bytes;
+    };
+    auto changed=root;changed["version"]=2;
+    if(!reject(QJsonDocument(changed).toJson())||!reject(bytes.left(bytes.size()/2))||!reject("{}")||
+       !reject(QByteArray(MaxBytes+1,'x')))return fail("corrupt/foreign/future/oversized input");
+    changed=root;auto geometry=root.value("geometry").toObject();auto runs=geometry.value("runs").toArray();
+    auto second=runs.at(1).toObject();second["start"]=1;runs[1]=second;geometry["runs"]=runs;changed["geometry"]=geometry;
+    if(!reject(QJsonDocument(changed).toJson()))return fail("overlapping runs");
+    changed=root;auto camera=root.value("camera").toObject();camera["zoom"]=99;changed["camera"]=camera;
+    if(!reject(QJsonDocument(changed).toJson()))return fail("invalid camera");
+    changed=root;geometry=root.value("geometry").toObject();geometry["depth"]="32";changed["geometry"]=geometry;
+    if(!reject(QJsonDocument(changed).toJson()))return fail("wrong field type");
+    auto invalid=p;invalid.geometry.depth=99;
+    if(writeNativeProject(path,invalid,error)||!readNativeProject(path,restored,error)||encodeNativeProject(restored)!=bytes)
+        return fail("failed save destroyed previous version");
+    if(writeNativeProject(dir.filePath("source.x3d"),p,error)||writeNativeProject(dir.filePath("missing/file.rbsb3d"),p,error))
+        return fail("unsafe or unwritable output path");
+    p.geometry.runs[1].part.depth=17;
+    if(!writeNativeProject(path,p,error)||!readNativeProject(path,restored,error)||encodeNativeProject(restored)!=encodeNativeProject(p))return fail("overwrite update");
+    NativeProject blank;
+    if(!decodeNativeProject(encodeNativeProject(blank),restored,error)||!restored.text.isEmpty())return fail("blank project");
+    qInfo()<<"Native project codec passed: UTF-16, exact 16-bit colour, typography, per-part overrides, light and camera, round trip, version/type/range validation, atomic update and failed-save protection.";
+    return 0;
+}

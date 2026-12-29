@@ -2,7 +2,7 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 3A — v0.3.2-dev
+## Stage 3A — v0.3.3-dev
 
 Development prototype, not a production release.
 
@@ -12,13 +12,19 @@ Development prototype, not a production release.
 - Experimental Xara 3D Maker XML `.x3d` import: editable characters and font runs, approximate size, colours, global depth, bevel and view angles. Missing fonts use the system fallback. Import warns about unsupported or approximate settings. This is not standard X3D scene import, and does not overwrite the source.
 - No production release; exact Xara appearance, imported mixed depths/materials, shadows, imported lighting, texture and animation import are pending.
 
-Not yet implemented: full physically based materials and true refraction, textures, cast shadows, vector shape import, animation, native project files, app-wide undo, and vector/animation export.
+Not yet implemented: full physically based materials and true refraction, textures, cast shadows, vector shape import, animation, app-wide undo, and vector/animation export.
+
+## Editable project files
+
+Use **File → New project** (Ctrl+N), **Open project** (Ctrl+O), **Save project** (Ctrl+S), and **Save project as** (Ctrl+Shift+S). Native `.rbsb3d` files contain versioned JSON with the complete supported editable artwork: text and UTF-16 style runs, fonts/relative size/bold/italic, tracking/line spacing/alignment, mesh quality, default and per-part geometry, exact RGBA colours, material finishes, three-light rig, rotation, fit-reference orientation, zoom and canvas offsets. Fonts are referenced by name, not embedded, and absent fonts use the system fallback. Native projects are distinct from exported raster images. File-manager MIME association and command-line `--open-project path.rbsb3d` are supported.
+
+Save writes atomically without direct-write fallback. Opening validates format, schema version, bounds and character runs before replacing the active design; malformed, oversized (over 16 MiB or 20,000 UTF-16 text units) and newer-version files are rejected. Mesh rendering still has its existing 2,000-unit limit. Dirty-state protection covers text, styles, lighting, colour, geometry and camera changes; New/Open/Import/Quit ask to Save, Discard or Cancel when changes are unsaved. **File → Import Xara project** remains experimental, and imported artwork saves to a new native file without modifying the original .x3d. Unsaved crash recovery/autosave and future asset embedding are not yet implemented.
 
 ## Selection properties
 
 Select text in the Text editing panel, then open **Selection** on the left rail. Set per-selection depth (1–100), bevel profile, width (0–36), finish and independent front, extrusion, bevel, back or gradient-end colour. Each property can inherit the artwork defaults; clearing the selection's overrides does not change its fonts or characters. Unselected text cannot be modified by these controls. **Extrude** now automatically targets the highlighted text, including single letters and mixed-depth selections, with a scope label and an inherited-depth reset. With nothing highlighted, the same slider changes the artwork default; existing explicit depth overrides are preserved. Bevel and Surface colours still provide whole-artwork defaults. Text shape is generated in one layout, preserving the relative positions of glyphs; a shared ligature is treated as a single visual glyph. Independent parts share the same centre plane. The Heritage Gold template now gives the headline and slogan separate depth and bevel proportions.
 
-The 33 original bevel profiles include smooth and faceted cross sections. The new matte finish suppresses specular reflection; true glass transmission, physically based roughness, texture mapping and shadows remain pending. Native project saving is a priority for the next increment, so changes in this development preview are not yet persistable as editable projects.
+The 33 original bevel profiles include smooth and faceted cross sections. The new matte finish suppresses specular reflection; true glass transmission, physically based roughness, texture mapping and shadows remain pending. The native project format preserves supported material and geometry settings along with editable text runs.
 
 ## Templates and finishes
 
@@ -50,7 +56,7 @@ Choose **File → Export image** (Ctrl+E), or the Export image toolbar button. R
 - Full HD, 4K, square and 8K presets, plus custom dimensions from 64 to 8192 pixels per side (33,554,432 pixels total). Actual maximum depends on available graphics hardware and memory.
 - Fit all artwork independently or use the editor's fixed fit reference and current zoom, retaining the current rotation and material colours. Current-view export retains the relative pan; Fit-all export centres the artwork.
 - Match the editor mesh quality or select High/Ultra independently; JPEG/WebP quality and optional multisampling. Multisampling is reduced for very large renders or hardware limits. Image encoding is local and the file is saved atomically.
-- This exports a flat raster image, not an editable native project. Native project save and additional export types are separate stages.
+- This exports a flat raster image, not an editable native project. Use Save project for editable native files; additional export types remain future work.
 
 ## Build on Linux Mint
 

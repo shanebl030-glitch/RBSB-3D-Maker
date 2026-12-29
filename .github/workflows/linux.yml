@@ -43,6 +43,10 @@ jobs:
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --lighting-smoke artifacts/lighting
       - name: Independent selection geometry, materials and main Extrude scope
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --part-smoke artifacts/selection
+      - name: Native project save, reopen, edit and render round trip
+        run: |
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --project-smoke artifacts/projects
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project artifacts/projects/updated-copy.rbsb3d --smoke artifacts/projects/fresh-process.png
       - name: Template gallery and material rendering regression
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --template-smoke artifacts/templates
       - name: Real raster image export and format round-trip QA
@@ -64,12 +68,17 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" rbsb-3d-maker --template-smoke artifacts/installed-templates
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --lighting-smoke artifacts/installed-lighting
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --part-smoke artifacts/installed-selection
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --project-smoke artifacts/installed-projects
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" rbsb-3d-maker --open-project artifacts/installed-projects/updated-copy.rbsb3d --smoke artifacts/installed-projects/fresh-process.png
+          grep -F 'MimeType=application/x-rbsb3d;' /usr/share/applications/rbsb-3d-maker.desktop
+          test -f /usr/share/mime/packages/rbsb-3d-maker.xml
           sudo apt-get remove -y rbsb-3d-maker
           # A directly executed command may remain in Bash's command hash
           # even after dpkg has removed the executable. Verify files and
           # refresh the lookup before checking that the command is gone.
           test ! -e /usr/bin/rbsb-3d-maker
           test ! -e /usr/share/applications/rbsb-3d-maker.desktop
+          test ! -e /usr/share/mime/packages/rbsb-3d-maker.xml
           hash -r
           ! command -v rbsb-3d-maker
       - name: Upload development evidence
