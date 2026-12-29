@@ -2,7 +2,7 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 3C — v0.5.0-dev
+## Stage 3D — v0.6.0-dev1
 
 Development prototype, not a production release.
 
@@ -16,13 +16,25 @@ Not yet implemented: full HDR environment maps, multi-interface/ray-traced scene
 
 Newly opened workspaces and blank new projects default to **View settings → Mesh quality → Preview (Fast)**. High and Ultra remain available, and saved projects retain their selected quality. Explicit template samples continue to use High for their standard appearance.
 
+## Design modes
+
+Choose a design directly from the left-hand **Design** group. The right-hand inspector exposes the appropriate properties.
+
+- **Text only**: original free-standing 3D lettering; default for new projects.
+- **Button**: solid panel with near-flat lettering.
+- **Board**: solid panel with independently extruded lettering.
+- **Cut-out**: genuine three-dimensional letter-shaped holes through the panel, including preserved counters (e.g. the centres of O and B). These counters may be separate islands; this is not a fabrication-ready stencil.
+- **Border**: open extruded frame surrounding the lettering; no background panel.
+
+Choose an oval, rounded rectangle, rectangle or circle. Adjust padding, panel thickness, edge bevel, border width, panel colour and panel finish independently of text. Panel geometry fits the complete text outline, including multiple lines. Text surface textures remain independent; the panel uses its own solid material. The same real meshes render in preview and exported images. Design selections and settings participate in editable projects, Undo/Redo and unsaved-change tracking. Sample-text templates intentionally restore Text only; style-only templates preserve the active design. Xara design flags are approximated using the original oval geometry; original shape assets, proportions and panel materials are not imported.
+
 ## Advanced materials
 
 Open **Materials** from the left toolbar. Five original advanced finishes complement the existing seven: polished gold, polished silver, chrome, brushed metal and glass. The metals use a directional studio environment, Fresnel response and roughness-dependent GGX highlights; the brushed finish has directional broadening and antialiased grain. Adjust Roughness (inverse of Gloss), Metallic, Reflections, Glass Transmission and Refraction (IOR 1.00–2.50). The artwork-wide advanced controls are shared by all advanced finishes; the Selection panel can still assign a finish to individual characters. Legacy finishes render with their previous shaders.
 
 Glass computes Snell-law refraction into the procedural studio environment, has a Fresnel-dependent transparent alpha channel, and composites over the selected solid background when transparency is disabled. Transparent PNG output preserves fractional alpha. This is a real-time, depth-tested single-interface preview: objects behind glass, multiple optical interfaces, dispersive caustics, and image/HDR environments are not yet supported. A locally rendered procedural studio is used instead of downloaded or embedded photos. The same rendering pipeline is used for preview and image export.
 
-Native projects saved by v0.5.0 use schema 3, including advanced settings and embedded texture assets. Existing v0.3.3 schema-1 and v0.4.0 schema-2 projects open with their previous settings unchanged. Earlier builds refuse schema 3 rather than silently dropping assets. Save a copy if you need to roll back to an earlier build.
+Native projects saved by v0.6.0 use schema 4, including design settings, advanced materials and embedded texture assets. Existing schema-1, -2 and -3 projects open in Text only mode, preserving their text and other supported settings. Earlier builds refuse schema 4 rather than silently dropping design settings. Save a copy if you need to roll back to an earlier build.
 
 ## Surface textures
 
@@ -32,7 +44,7 @@ Imported source images are limited to 32 MiB, 4096 px per side and 16 megapixels
 
 ## Undo and redo
 
-Use **Edit → Undo** (Ctrl+Z) and **Edit → Redo** (Ctrl+Shift+Z or Ctrl+Y) anywhere in the artwork workspace, including while editing text. The text editor also exposes the same actions in its right-click menu. A single session history covers editable text and styling, individual-character overrides, extrusion, bevel, colours, materials, embedded textures and mapping, lighting, templates, mesh quality and camera position. Continuous mouse drags are grouped into one edit; clicks and keyboard edits create separate steps. Non-artwork selection or inspector navigation does not add history. A new edit after Undo discards the redo branch.
+Use **Edit → Undo** (Ctrl+Z) and **Edit → Redo** (Ctrl+Shift+Z or Ctrl+Y) anywhere in the artwork workspace, including while editing text. The text editor also exposes the same actions in its right-click menu. A single session history covers editable text and styling, individual-character overrides, extrusion, bevel, colours, materials, embedded textures and mapping, lighting, templates, mesh quality, design mode and panel settings, and camera position. Continuous mouse drags are grouped into one edit; clicks and keyboard edits create separate steps. Non-artwork selection or inspector navigation does not add history. A new edit after Undo discards the redo branch.
 
 Saving or Save As retains the history and returning to the saved state clears the modified flag. New/Open/Import starts a new history; the history is session-only, not stored in the project file. Up to 64 undo steps are retained, reduced for large artwork by an estimated 192 MiB history budget (the newest edit is kept undoable). Imported texture buffers are retained in memory for Undo/Redo even if their original files were removed.
 

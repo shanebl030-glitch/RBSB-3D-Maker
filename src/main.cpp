@@ -265,6 +265,8 @@ in vec3 localPosition;
 flat in float backSurface;
 uniform mat3 normalMatrix;
 uniform bool roundedBevel;
+uniform float batchCentreZ;
+uniform bool useSurfaceTextures;
 uniform float bevelShoulder;
 uniform float bevelHeight;
 uniform float bevelRatio;
@@ -365,15 +367,16 @@ vec3 n=normalize(N);
 // the interpolated local height per fragment instead of interpolating
 // angles across thin ring triangles; this keeps highlights continuous.
 if(roundedBevel&&S>0.2&&S<0.8&&length(contourDir)>0.000001){
-    float h=clamp((abs(localZ)-bevelShoulder)/bevelHeight,0.0,1.0);
+    float relativeZ=localZ-batchCentreZ;
+    float h=clamp((abs(relativeZ)-bevelShoulder)/bevelHeight,0.0,1.0);
     vec2 d=normalize(contourDir);
-    vec3 localN=normalize(vec3(d*bevelRatio*sqrt(max(0.0,1.0-h*h)),sign(localZ)*h));
+    vec3 localN=normalize(vec3(d*bevelRatio*sqrt(max(0.0,1.0-h*h)),sign(relativeZ)*h));
     n=normalize(normalMatrix*localN);
 }
 vec3 diffuse=S>0.8?flank:(S>0.2?edgeColour:(backSurface>0.5?backColour:base));
 int textureIndex=S>0.8?3:(S>0.2?2:(backSurface>0.5?1:0));
 vec4 texel=vec4(0);
-if(textureSettings[textureIndex].x>.5){
+if(useSurfaceTextures&&textureSettings[textureIndex].x>.5){
     vec3 localNormal=normalize(transpose(normalMatrix)*n);
     texel=surfaceTile(textureIndex,localNormal);
     diffuse=mix(diffuse,texel.rgb,texel.a);
@@ -721,7 +724,6 @@ private:
         program.bind();
         program.setUniformValue("mvp",frame.projection*frame.model);
         program.setUniformValue("normalMatrix",frame.model.normalMatrix());
-        Q_UNUSED(opts);
         auto rgb=[](const QColor &c){return QVector3D(c.redF(),c.greenF(),c.blueF());};
         program.setUniformValue("localMin",scene.minCorner);
         program.setUniformValue("localSpan",scene.maxCorner-scene.minCorner);
@@ -747,14 +749,22 @@ private:
             program.setUniformValue("bevelShoulder",batch.depth*.5f-height);
             program.setUniformValue("bevelHeight",std::max(height,1e-7f));
             program.setUniformValue("bevelRatio",height/std::max(batch.effectiveBevel,1e-7f));
+            program.setUniformValue("batchCentreZ",batch.centreZ);
+            program.setUniformValue("useSurfaceTextures",!batch.support);
             const auto &p=batch.style;
-            auto colour=[&](int i,const QColor &fallback){return rgb(p.colours[size_t(i)].isValid()?p.colours[size_t(i)]:fallback);};
+            auto colour=[&](int i,const QColor &fallback){
+                if(batch.support){
+                    const QColor c=opts.design.colour;
+                    return rgb(i==1?c.darker(115):i==2?c.lighter(135):i==4?c.lighter(125):c);
+                }
+                return rgb(p.colours[size_t(i)].isValid()?p.colours[size_t(i)]:fallback);
+            };
             program.setUniformValue("base",colour(0,style.front));
             program.setUniformValue("flank",colour(1,style.sides));
             program.setUniformValue("edgeColour",colour(2,style.bevel));
             program.setUniformValue("backColour",colour(3,style.back));
             program.setUniformValue("gradientEnd",colour(4,style.gradientEnd));
-            program.setUniformValue("finish",p.finish>=0?p.finish:int(style.finish));
+            program.setUniformValue("finish",batch.support?opts.design.finish:p.finish>=0?p.finish:int(style.finish));
             glDrawArrays(GL_TRIANGLES,GLint(batch.first),GLsizei(batch.count));
         }
         unbindSurfaceTextures();program.release();target.release();
@@ -788,7 +798,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.5.0");
+        setWindowTitle("RBSB 3D Maker • Development 0.6.0");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -843,7 +853,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.5.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.6.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -880,8 +890,25 @@ public:
         rail=new QToolBar("Tool access");rail->setObjectName("toolRail");rail->setMovable(false);
         rail->setOrientation(Qt::Vertical);rail->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);rail->setIconSize(QSize(23,23));
         addToolBar(Qt::LeftToolBarArea,rail);viewMenu->addAction(rail->toggleViewAction());
+        auto *designGroup=new QWidget;
+        auto *designLayout=new QVBoxLayout(designGroup);designLayout->setContentsMargins(3,4,3,4);designLayout->setSpacing(2);
+        auto *designLabel=new QLabel("DESIGN");designLabel->setAlignment(Qt::AlignCenter);designLayout->addWidget(designLabel);
+        auto *designChoice=new QButtonGroup(this);designChoice->setExclusive(true);
+        const QStringList modeNames{"Text only","Button","Board","Cut-out","Border"};
+        const QStringList modeTips{"Free-standing 3D lettering","Flat lettering on a solid button","Raised lettering on a solid plaque",
+                                  "Letter-shaped holes through a solid plaque","Free-standing lettering inside an open frame"};
+        for(int i=0;i<modeNames.size();++i){
+            auto *button=new QToolButton;button->setText(modeNames[i]);button->setIcon(designIcon(i));
+            button->setIconSize(QSize(19,19));button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            button->setToolTip(modeTips[i]);button->setAccessibleName(modeNames[i]);button->setCheckable(true);
+            button->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+            button->setStyleSheet("QToolButton { text-align: left; padding: 3px; border: 1px solid transparent; border-radius: 4px; } QToolButton:hover { border-color: palette(mid); } QToolButton:checked { border-color: palette(highlight); background: palette(alternate-base); }");
+            designChoice->addButton(button,i);designButtons[size_t(i)]=button;designLayout->addWidget(button);
+            connect(button,&QToolButton::clicked,this,[this,i]{setDesignMode(DesignMode(i),true);});
+        }
+        designButtons[0]->setChecked(true);rail->addWidget(designGroup);rail->addSeparator();
         auto *group=new QActionGroup(this);group->setExclusive(true);
-        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures"};
+        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures","Design"};
         for(int i=0;i<names.size();++i){
             auto *a=rail->addAction(toolIcon(i),names[i]);a->setCheckable(true);group->addAction(a);quick.push_back(a);
             a->setToolTip(names[i]+" properties");connect(a,&QAction::triggered,this,[this,i]{selectInspector(i);});
@@ -1179,6 +1206,42 @@ public:
         editTexture(textureX,&SurfaceTexture::offsetX);editTexture(textureY,&SurfaceTexture::offsetY);
         editTexture(textureBump,&SurfaceTexture::bump);
         texturesPanel->addStretch();syncTextureControls();
+        auto *designPanel=page(9,"Design settings");
+        designHint=new QLabel;designHint->setWordWrap(true);designPanel->addWidget(designHint);
+        auto *designForm=new QFormLayout;designPanel->addLayout(designForm);
+        designModeBox=new QComboBox;designModeBox->addItems({"Text only","Button","Board","Board with cut-outs","Border"});
+        designForm->addRow("Design",designModeBox);
+        designShapeBox=new QComboBox;designShapeBox->addItems({"Oval","Rounded rectangle","Rectangle","Circle"});
+        designForm->addRow("Shape",designShapeBox);
+        auto spin=[&](const QString &label,int low,int high,const QString &suffix){
+            auto *field=new QSpinBox;field->setRange(low,high);field->setSuffix(suffix);
+            field->setKeyboardTracking(false);designForm->addRow(label,field);return field;
+        };
+        designPadding=spin("Padding",5,100," %");
+        designThickness=spin("Panel depth",2,100," %");
+        designBorder=spin("Frame width",2,40," %");
+        designBevel=spin("Edge bevel",0,36,"");
+        designColour=new QPushButton;designForm->addRow("Panel colour",designColour);
+        designFinishBox=new QComboBox;designFinishBox->addItems(surfaceFinishNames());designForm->addRow("Panel finish",designFinishBox);
+        connect(designModeBox,&QComboBox::currentIndexChanged,this,[this](int i){if(!designSync)setDesignMode(DesignMode(i),false);});
+        connect(designShapeBox,&QComboBox::currentIndexChanged,this,[this](int i){
+            if(!designSync){view->geometry.design.shape=DesignShape(i);view->rebuild();queueHistoryCheckpoint();}
+        });
+        auto bindDesign=[&](QSpinBox *field,int DesignSettings::*member){
+            connect(field,&QSpinBox::valueChanged,this,[this,member](int n){
+                if(!designSync){view->geometry.design.*member=n;view->rebuild();queueHistoryCheckpoint();}
+            });
+        };
+        bindDesign(designPadding,&DesignSettings::padding);bindDesign(designThickness,&DesignSettings::thickness);
+        bindDesign(designBorder,&DesignSettings::borderWidth);bindDesign(designBevel,&DesignSettings::bevel);
+        connect(designFinishBox,&QComboBox::currentIndexChanged,this,[this](int i){
+            if(!designSync){view->geometry.design.finish=i;view->update();queueHistoryCheckpoint();}
+        });
+        connect(designColour,&QPushButton::clicked,this,[this]{
+            const QColor c=QColorDialog::getColor(view->geometry.design.colour,this,"Panel colour");
+            if(c.isValid()){view->geometry.design.colour=c;syncDesignControls();view->update();queueHistoryCheckpoint();}
+        });
+        designPanel->addStretch();syncDesignControls();
         refreshPartControls();
         connect(toolbox,&QToolBox::currentChanged,this,[this](int i){
             if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
@@ -1378,6 +1441,66 @@ public:
         if(undoAction->isEnabled()||redoAction->isEnabled()||hasUnsavedChanges()||history.size()!=1||
            view->geometry.quality!=MeshQuality::Preview)return fail("new project history boundary");
         qInfo()<<"Artwork history passed: keyboard shortcuts, text and selection, geometry, colours, material, lights, embedded texture and mapping, grouped drag, template, branch, clean save, open/new and bounded history.";
+        return true;
+    }
+    bool checkDesignWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Design UI QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output directory");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto state=[&]{return nativeProjectState(captureProject());};
+        if(view->geometry.design.mode!=DesignMode::Text||!designButtons[0]->isChecked())return fail("default Text mode");
+        applyPreset(stylePresets().size()-1,2);quality->setCurrentIndex(int(MeshQuality::Preview));
+        resize(1600,900);settle();
+        const auto original=view->text;
+        RasterOptions opt;opt.size={800,480};opt.transparent=true;opt.fit=true;opt.meshQuality=0;
+        QList<QImage> images;
+        resetHistory();
+        for(int i=0;i<5;++i){
+            if(!designButtons[size_t(i)]->isVisible())return fail("left design choice hidden");
+            designButtons[size_t(i)]->click();settle();
+            if(view->geometry.design.mode!=DesignMode(i)||designModeBox->currentIndex()!=i||
+               !designButtons[size_t(i)]->isChecked()||toolbox->currentIndex()!=9||view->text!=original)
+                return fail("left selector synchronization");
+            if(designShapeBox->isEnabled()!=(i>0)||designBorder->isEnabled()!=(i==4))return fail("controls enabled state");
+            const auto render=view->renderExport(opt);
+            if(!render.error.isEmpty()||render.image.isNull()||images.contains(render.image))return fail("distinct mode export: "+render.error);
+            images.append(render.image);
+            const auto name=QStringList{"text","button","board","cutout","border"}.at(i);
+            if(!render.image.save(path(name+"-export.png"))||!grab().save(path(name+"-workspace.png")))return fail("save visual evidence");
+        }
+        checkpointHistory();const auto border=state();
+        stepHistory(-1);settle();
+        if(view->geometry.design.mode!=DesignMode::Cutout||!designButtons[3]->isChecked()||designModeBox->currentIndex()!=3)return fail("Undo mode");
+        stepHistory(1);settle();
+        if(state()!=border||!designButtons[4]->isChecked())return fail("Redo mode");
+        designShapeBox->setCurrentIndex(1);designPadding->setValue(26);designThickness->setValue(19);
+        designBorder->setValue(12);designBevel->setValue(13);designFinishBox->setCurrentIndex(7);settle();
+        const auto &d=view->geometry.design;
+        if(d.shape!=DesignShape::RoundedRectangle||d.padding!=26||d.thickness!=19||d.borderWidth!=12||d.bevel!=13||d.finish!=7)
+            return fail("independent panel settings");
+        const auto changed=state();const auto saved=view->renderExport(opt);
+        const auto file=path("design-saved.rbsb3d");
+        if(saved.image.isNull()||!saveNativeTo(file,false))return fail("save design");
+        startNewProject();settle();
+        if(view->geometry.design.mode!=DesignMode::Text||!designButtons[0]->isChecked())return fail("new project resets design");
+        if(!openNative(file,false)||state()!=changed||!designButtons[4]->isChecked()||
+           designShapeBox->currentIndex()!=1||designBorder->value()!=12||view->renderExport(opt).image!=saved.image)
+            return fail("reopened design and matching render");
+        // Front-on, opaque fixture: the centre of a single I is physically
+        // absent in a cut-out, but opaque in the raised-board design.
+        auto p=captureProject();p.text="I";p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        p.geometry.runs={{0,1,"DejaVu Sans",100,true,false,{}}};p.geometry.design=DesignSettings{};
+        p.geometry.design.bevel=0;p.geometry.profile=0;p.geometry.quality=MeshQuality::Preview;
+        p.look.finish=SurfaceFinish::Classic;p.look.textures={};p.angles=p.fitAngles={0,0,0};p.zoom=1;p.pan={};
+        p.geometry.design.mode=DesignMode::Cutout;applyNativeState(p);settle();
+        const auto hole=view->renderExport(opt);
+        p.geometry.design.mode=DesignMode::Board;applyNativeState(p);settle();
+        const auto solid=view->renderExport(opt);
+        const QPoint centre(opt.size.width()/2,opt.size.height()/2);
+        if(hole.image.isNull()||solid.image.isNull()||hole.image.pixelColor(centre).alpha()>5||solid.image.pixelColor(centre).alpha()<250)
+            return fail("true transparent cut-out versus solid board");
+        qInfo()<<"Design workspace passed: five left selectors, real distinct renders, transparent cut-out, settings, Undo/Redo, new and exact reopen.";
         return true;
     }
     bool checkProjectWorkspace(const QString &folder){
@@ -2465,7 +2588,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.5.0 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.6.0 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -2488,7 +2611,7 @@ private:
             if(p.text.isEmpty())edit->setCurrentCharFormat(charFormat(fallback));
             edit->document()->clearUndoRedoStacks();
         }
-        view->font=p.font;view->geometry=p.geometry;
+        view->font=p.font;view->geometry=p.geometry;syncDesignControls();
         // Updating widgets must not round the saved defaults or accidentally
         // send a selection-scoped edit to the new document.
         {
@@ -2711,6 +2834,7 @@ private:
             quality->setCurrentIndex(int(MeshQuality::High));
             view->geometry.tracking=100;view->geometry.lineSpacing=p.lineSpacing;view->geometry.align=TextAlign::Center;
             view->geometry.quality=MeshQuality::High;
+            view->geometry.design=DesignSettings{};syncDesignControls();
         }
         view->applyLook(p.look);view->setLighting(p.lighting);syncColours();
         view->rx=p.angles.x();view->ry=p.angles.y();view->rz=p.angles.z();view->fit();
@@ -2745,7 +2869,28 @@ private:
     void selectInspector(int i){dock->show();toolbox->setCurrentIndex(i);if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
         if(handles)view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());
         if(i==1||i==6)refreshPartControls();}
+    static QIcon designIcon(int mode){
+        QPixmap pix(48,48);pix.fill(Qt::transparent);QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);
+        const QColor ink("#38bfd8");p.setPen(QPen(ink,2.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        if(mode){
+            if(mode==1||mode==2||mode==3)p.setBrush(QColor("#2b5869"));
+            p.drawRoundedRect(QRectF(3,9,42,30),9,9);
+            if(mode==2)p.drawLine(8,38,38,38);
+            p.setBrush(Qt::NoBrush);
+        }
+        if(mode==3)p.setPen(QPen(QColor("#b3dae4"),2.5,Qt::DashLine,Qt::RoundCap));
+        else if(mode==1)p.setPen(QPen(QColor("#e6f6fa"),2.5,Qt::SolidLine,Qt::RoundCap));
+        const qreal x=mode==0?24:23;
+        if(mode==0||mode==2||mode==4){
+            p.setPen(QPen(QColor("#225b73"),5,Qt::SolidLine,Qt::RoundCap));
+            p.drawLine(QPointF(x-7,18),QPointF(x+9,18));p.drawLine(QPointF(x+1,18),QPointF(x+1,33));
+            p.setPen(QPen(ink,3,Qt::SolidLine,Qt::RoundCap));
+        }
+        p.drawLine(QPointF(x-8,16),QPointF(x+8,16));p.drawLine(QPointF(x,16),QPointF(x,31));
+        return QIcon(pix);
+    }
     static QIcon toolIcon(int i){
+        if(i==9)return designIcon(4);
         // Original simple line icons rather than assets from another product.
         QPixmap pix(48,48);pix.fill(Qt::transparent);QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);
         QPen pen(QColor("#38bfd8"),3.2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);p.setPen(pen);
@@ -2764,6 +2909,31 @@ private:
         return QIcon(pix);
     }
     QComboBox *align,*profiles,*quality,*finishBox;QLabel *effective,*bevelReadout;
+    std::array<QToolButton*,5> designButtons{};
+    QComboBox *designModeBox=nullptr,*designShapeBox=nullptr,*designFinishBox=nullptr;
+    QSpinBox *designPadding=nullptr,*designThickness=nullptr,*designBorder=nullptr,*designBevel=nullptr;
+    QPushButton *designColour=nullptr;QLabel *designHint=nullptr;bool designSync=false;
+    void syncDesignControls(){
+        if(!designModeBox)return;
+        designSync=true;const auto &d=view->geometry.design;const int mode=int(d.mode);
+        designModeBox->setCurrentIndex(mode);designButtons[size_t(mode)]->setChecked(true);
+        designShapeBox->setCurrentIndex(int(d.shape));designPadding->setValue(d.padding);designThickness->setValue(d.thickness);
+        designBorder->setValue(d.borderWidth);designBevel->setValue(d.bevel);designFinishBox->setCurrentIndex(d.finish);
+        const bool panel=d.mode!=DesignMode::Text;
+        for(QWidget *field:std::initializer_list<QWidget*>{designShapeBox,designPadding,designThickness,designBevel,designColour,designFinishBox})
+            field->setEnabled(panel);
+        designBorder->setEnabled(d.mode==DesignMode::Border);
+        designColour->setText(d.colour.name().toUpper());
+        designColour->setStyleSheet(QString("QPushButton { background: %1; color: %2; }").arg(d.colour.name(),d.colour.lightness()>128?"#111111":"#ffffff"));
+        const QStringList hints{"Free-standing 3D text.","Flat lettering on a solid button.","Raised 3D letters on a solid plaque.",
+                                "True holes through the plaque. Letter counters may form separate islands.",
+                                "An open 3D frame surrounding free-standing letters."};
+        designHint->setText(hints.value(mode));designSync=false;
+    }
+    void setDesignMode(DesignMode mode,bool openPanel){
+        if(view->geometry.design.mode!=mode){view->geometry.design.mode=mode;view->rebuild();queueHistoryCheckpoint();}
+        syncDesignControls();if(openPanel)selectInspector(9);
+    }
     QComboBox *textureTarget=nullptr,*texturePresets=nullptr;
     QCheckBox *textureEnabled=nullptr;
     QLabel *textureThumbnail=nullptr,*textureName=nullptr;
@@ -2892,6 +3062,7 @@ int main(int argc,char **argv){
     QApplication app(argc,argv);
     app.setStyle(QStyleFactory::create("Fusion"));Window::applyTheme(false);
     if(app.arguments().contains("--geometry-test"))return geometryTest();
+    if(app.arguments().contains("--design-test"))return designTest();
     if(app.arguments().contains("--camera-test"))return cameraMathTest();
     if(app.arguments().contains("--bevel-test"))return bevelTest();
     if(app.arguments().contains("--typography-test"))return typographyTest();
@@ -2921,6 +3092,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--lighting-smoke")){
         const int i=args.indexOf("--lighting-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkLightingWorkspace(args.value(i+1))?0:14);});
+    }
+    if(args.contains("--design-smoke")){
+        const int i=args.indexOf("--design-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkDesignWorkspace(args.value(i+1))?0:20);});
     }
     if(args.contains("--undo-smoke")){
         const int i=args.indexOf("--undo-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkUndoWorkspace(args.value(i+1))?0:19);});

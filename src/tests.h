@@ -5,3 +5,5 @@ int importTest();
 int smoothTest();
 
 int partTest();
+
+int designTest();

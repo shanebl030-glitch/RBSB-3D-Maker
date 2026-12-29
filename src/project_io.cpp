@@ -11,7 +11,7 @@
 #include <algorithm>
 
 namespace {
-constexpr int MaxBytes=24*1024*1024, MaxTextUnits=20000, FormatVersion=3;
+constexpr int MaxBytes=24*1024*1024, MaxTextUnits=20000, FormatVersion=4;
 const QString FormatId="RBSB-3D-Maker";
 QJsonValue rgba(const QColor &colour){
     if(!colour.isValid())return QJsonValue(QJsonValue::Null);
@@ -109,6 +109,9 @@ static QByteArray serializeProject(const NativeProject &p,bool embedAssets){
         {"font",QJsonObject{{"family",p.font.family()},{"weight",int(p.font.weight())},{"italic",p.font.italic()}}},
         {"geometry",QJsonObject{{"depth",double(g.depth)},{"bevelWidth",double(g.bevelWidth)},{"profile",g.profile},
             {"tracking",double(g.tracking)},{"lineSpacing",double(g.lineSpacing)},{"align",int(g.align)},{"quality",int(g.quality)},{"runs",runs}}},
+        {"design",QJsonObject{{"mode",int(g.design.mode)},{"shape",int(g.design.shape)},{"padding",g.design.padding},
+            {"thickness",g.design.thickness},{"borderWidth",g.design.borderWidth},{"bevel",g.design.bevel},
+            {"colour",rgba(g.design.colour)},{"finish",g.design.finish}}},
         {"surface",QJsonObject{{"front",rgba(l.front)},{"sides",rgba(l.sides)},{"bevel",rgba(l.bevel)},{"back",rgba(l.back)},
             {"background",rgba(l.background)},{"gradientEnd",rgba(l.gradientEnd)},{"finish",int(l.finish)},
             {"advanced",QJsonObject{{"roughness",l.advanced.roughness},{"metalness",l.advanced.metalness},
@@ -132,7 +135,7 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
     const auto root=doc.object();
     if(root.value("format").toString()!=FormatId){error="Not an RBSB 3D Maker project.";return false;}
     const auto version=root.value("version");
-    if(!version.isDouble()||(version.toDouble()!=1&&version.toDouble()!=2&&version.toDouble()!=FormatVersion)){
+    if(!version.isDouble()||(version.toDouble()!=1&&version.toDouble()!=2&&version.toDouble()!=3&&version.toDouble()!=FormatVersion)){
         error="Unsupported RBSB project version. Open it with a compatible version of RBSB 3D Maker.";return false;
     }
     Reader r;NativeProject p;
@@ -154,6 +157,18 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
     p.geometry.lineSpacing=float(r.real(g.value("lineSpacing"),"geometry.lineSpacing",50,250));
     p.geometry.align=TextAlign(r.integer(g.value("align"),"geometry.align",0,2));
     p.geometry.quality=MeshQuality(r.integer(g.value("quality"),"geometry.quality",0,2));
+    if(version.toInt()>=4){
+        const auto d=r.object(root.value("design"),"design");
+        auto &setting=p.geometry.design;
+        setting.mode=DesignMode(r.integer(d.value("mode"),"design.mode",0,4));
+        setting.shape=DesignShape(r.integer(d.value("shape"),"design.shape",0,3));
+        setting.padding=r.integer(d.value("padding"),"design.padding",5,100);
+        setting.thickness=r.integer(d.value("thickness"),"design.thickness",2,100);
+        setting.borderWidth=r.integer(d.value("borderWidth"),"design.borderWidth",2,40);
+        setting.bevel=r.integer(d.value("bevel"),"design.bevel",0,36);
+        setting.colour=r.colour(d.value("colour"),"design.colour");
+        setting.finish=r.integer(d.value("finish"),"design.finish",0,int(surfaceFinishNames().size())-1);
+    }
     const auto runs=r.array(g.value("runs"),"geometry.runs");
     if(runs.size()>p.text.size())r.bad("geometry.runs count");
     int lastEnd=0;
@@ -267,6 +282,7 @@ int nativeProjectTest(){
     part.colours[0]=QColor::fromRgba64(12345,45678,50000,65535);part.colours[4]=QColor("#fedcba");
     p.geometry.depth=.31f;p.geometry.bevelWidth=.036f;p.geometry.profile=33;p.geometry.quality=MeshQuality::Ultra;
     p.geometry.tracking=116;p.geometry.lineSpacing=91;p.geometry.align=TextAlign::Right;
+    p.geometry.design={DesignMode::Border,DesignShape::RoundedRectangle,27,19,12,22,QColor::fromRgba64(9854,22782,49191,65535),9};
     p.look.front=QColor::fromRgba64(4321,55678,65432,65535);p.look.finish=SurfaceFinish::Chrome;p.look.advanced={37,84,62,53,167};
     QString assetError;
     if(!makeTexturePreset(0,p.look.textures[0],assetError)||!makeTexturePreset(3,p.look.textures[2],assetError))
@@ -287,18 +303,25 @@ int nativeProjectTest(){
         NativeProject previous=p;QString reason;
         return !decodeNativeProject(bad,previous,reason)&&!reason.isEmpty()&&encodeNativeProject(previous)==bytes;
     };
-    auto changed=root;changed["version"]=4;
+    auto changed=root;changed["version"]=5;
     if(!reject(QJsonDocument(changed).toJson())||!reject(bytes.left(bytes.size()/2))||!reject("{}")||
        !reject(QByteArray(MaxBytes+1,'x')))return fail("corrupt/foreign/future/oversized input");
     // A genuine version-one payload has no advanced material object.
-    auto old=root;old["version"]=1;auto oldSurface=old.value("surface").toObject();
+    auto old=root;old["version"]=1;old.remove("design");auto oldSurface=old.value("surface").toObject();
     oldSurface.remove("advanced");oldSurface.remove("textures");oldSurface["finish"]=int(SurfaceFinish::SatinMetal);old["surface"]=oldSurface;
     if(!decodeNativeProject(QJsonDocument(old).toJson(),restored,error)||
        restored.look.finish!=SurfaceFinish::SatinMetal||restored.look.advanced.roughness!=25||
        restored.look.advanced.ior!=145||restored.look.textures[0].active())return fail("version one backward compatibility: "+error);
-    auto v2=root;v2["version"]=2;auto v2surf=v2.value("surface").toObject();v2surf.remove("textures");v2["surface"]=v2surf;
+    auto v2=root;v2["version"]=2;v2.remove("design");auto v2surf=v2.value("surface").toObject();v2surf.remove("textures");v2["surface"]=v2surf;
     if(!decodeNativeProject(QJsonDocument(v2).toJson(),restored,error)||
        restored.look.advanced.ior!=167||restored.look.textures[0].active())return fail("version two migration");
+    auto v3=root;v3["version"]=3;v3.remove("design");
+    if(!decodeNativeProject(QJsonDocument(v3).toJson(),restored,error)||restored.geometry.design.mode!=DesignMode::Text||
+       !restored.look.textures[0].active()||restored.look.textures[0].digest!=p.look.textures[0].digest)return fail("version three design migration");
+    changed=root;auto badDesign=root.value("design").toObject();badDesign["mode"]=5;changed["design"]=badDesign;
+    if(!reject(QJsonDocument(changed).toJson()))return fail("invalid design mode");
+    changed=root;badDesign=root.value("design").toObject();badDesign["borderWidth"]=0;changed["design"]=badDesign;
+    if(!reject(QJsonDocument(changed).toJson()))return fail("invalid border width");
     changed=root;auto corruptSurface=root.value("surface").toObject();auto textureArray=corruptSurface.value("textures").toArray();
     auto badTexture=textureArray.at(0).toObject();badTexture["png"]="bad!";textureArray[0]=badTexture;
     corruptSurface["textures"]=textureArray;changed["surface"]=corruptSurface;

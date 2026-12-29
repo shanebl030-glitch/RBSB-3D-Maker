@@ -108,6 +108,11 @@ int importTest(){
                     QByteArray("<Xara3D><Text><Char>65</Char></Text></Xara3D><Other/>")}){
         if(parse(bad).ok)return fail("Malformed or unsafe import accepted");
     }
+    for(const auto &tag:{QByteArray("Button"),QByteArray("Board"),QByteArray("BoardWithHoles"),QByteArray("Border")}){
+        const auto imported=parse("<Xara3D><"+tag+">True</"+tag+"><Text><Char>65</Char></Text></Xara3D>");
+        if(!imported.ok||imported.geometry.design.mode==DesignMode::Text||!valid(makeTextMesh(imported.text,imported.font,imported.geometry).vertices))
+            return fail("approximate imported design mode");
+    }
     if(parse(QByteArray(16*1024*1024+1,'x')).ok)return fail("Oversized import accepted");
     qInfo()<<"Xara import: text, styles, colours, geometry, warnings, Unicode and malformed-input rejection passed";return 0;
 }
@@ -236,5 +241,76 @@ int partTest(){
         const auto mesh=makeTextMesh(word,font,o);if(!valid(mesh.vertices))return fail("Styled Unicode mesh");
     }
     qInfo()<<"Independent parts: depth, profile, bevel width, material assignment, shared layout, reset and Unicode passed.";
+    return 0;
+}
+
+namespace {
+bool capCovers(const MeshResult &mesh,const MeshBatch &batch,float x,float y,bool front){
+    const auto cross=[&](const Vertex &a,const Vertex &b){
+        return (a.px-x)*(b.py-y)-(a.py-y)*(b.px-x);
+    };
+    for(size_t i=batch.first;i+2<batch.first+batch.count;i+=3){
+        const auto &a=mesh.vertices[i],&b=mesh.vertices[i+1],&c=mesh.vertices[i+2];
+        if(a.side!=0||b.side!=0||c.side!=0||(front?a.nz<.99f:a.nz>-.99f))continue;
+        const float u=cross(a,b),v=cross(b,c),w=cross(c,a);
+        if((u>=-1e-8f&&v>=-1e-8f&&w>=-1e-8f)||(u<=1e-8f&&v<=1e-8f&&w<=1e-8f))return true;
+    }
+    return false;
+}
+}
+int designTest(){
+    QFont f("DejaVu Sans",12,QFont::Bold);
+    MeshOptions o;o.quality=MeshQuality::Preview;o.design.bevel=0;o.design.thickness=18;
+    for(int shape=0;shape<4;++shape)for(int mode=0;mode<5;++mode){
+        o.design.shape=DesignShape(shape);o.design.mode=DesignMode(mode);
+        const auto mesh=makeTextMesh("I",f,o);
+        const size_t expected=mode==0||mode==3?1:2;
+        if(!valid(mesh.vertices)||mesh.batches.size()!=expected){
+            qCritical()<<"Design shape/mode mesh failed"<<shape<<mode;return 1;
+        }
+        if(mesh.batches.front().support!=(mode!=0))return fail("design batch roles");
+        if(mode==0)continue;
+        const auto &body=mesh.batches.front();
+        const bool solid=mode==1||mode==2;
+        if(capCovers(mesh,body,0,0,true)!=solid||capCovers(mesh,body,0,0,false)!=solid){
+            qCritical()<<"Design front/rear coverage failed"<<shape<<mode;return 1;
+        }
+        bool wall=false;for(size_t i=body.first;i<body.first+body.count;++i)wall=wall||mesh.vertices[i].side==1;
+        if(!wall||std::abs(body.depth-.18f)>.00001f)return fail("panel depth and walls");
+        if(expected==2){
+            const auto &letters=mesh.batches[1];
+            if(letters.support||!capCovers(mesh,letters,0,0,true))return fail("letter batch");
+            if(mode==1&&std::abs(letters.depth-.004f)>.00001f)return fail("flat button lettering");
+            if(mode==2&&(letters.centreZ+letters.depth*.5f<.2f||letters.centreZ-letters.depth*.5f>0))
+                return fail("raised lettering sits on board");
+        }
+    }
+    o.design.mode=DesignMode::Text;
+    const auto glyph=makeTextMesh("O",f,o);
+    o.design.mode=DesignMode::Cutout;
+    const auto cut=makeTextMesh("O",f,o);
+    if(!valid(cut.vertices)||!capCovers(cut,cut.batches[0],0,0,true)||!capCovers(cut,cut.batches[0],0,0,false))
+        return fail("cutout preserves enclosed counter island");
+    bool tested=false;
+    for(size_t i=0;i+2<glyph.vertices.size();i+=3){
+        const auto &a=glyph.vertices[i],&b=glyph.vertices[i+1],&c=glyph.vertices[i+2];
+        if(a.side!=0||a.nz<.99f)continue;
+        const float x=(a.px+b.px+c.px)/3,y=(a.py+b.py+c.py)/3;
+        if(capCovers(cut,cut.batches[0],x,y,true)||capCovers(cut,cut.batches[0],x,y,false))
+            return fail("glyph stroke not removed on both caps");
+        tested=true;
+    }
+    if(!tested)return fail("cutout stroke fixture");
+    for(int mode=1;mode<=4;++mode){
+        o.design.mode=DesignMode(mode);o.design.shape=DesignShape::Oval;o.design.bevel=18;
+        o.profile=2;o.bevelWidth=.02f;
+        const auto mesh=makeTextMesh("RBSB\nDesign",f,o);
+        if(!valid(mesh.vertices)||mesh.batches.empty()||!mesh.batches.front().support||
+           mesh.batches.front().effectiveBevel<=0)return fail("bevelled multiline design");
+        const auto blank=makeTextMesh("",f,o);
+        if(!valid(blank.vertices)||blank.batches.size()!=1||!blank.batches[0].support)return fail("blank design shape");
+    }
+    o.design.padding=0;if(!makeTextMesh("I",f,o).vertices.empty())return fail("invalid design settings");
+    qInfo()<<"Design geometry passed: 20 shape/mode combinations, true front/back holes, enclosed counters, panel walls, flat and raised depth, bevelled multiline and blank shapes.";
     return 0;
 }

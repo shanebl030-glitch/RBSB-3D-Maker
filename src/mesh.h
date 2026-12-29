@@ -14,6 +14,15 @@ struct Vertex {
 };
 enum class TextAlign { Left, Center, Right };
 enum class MeshQuality { Preview, High, Ultra };
+enum class DesignMode { Text, Button, Board, Cutout, Border };
+enum class DesignShape { Oval, RoundedRectangle, Rectangle, Circle };
+struct DesignSettings {
+    DesignMode mode=DesignMode::Text;
+    DesignShape shape=DesignShape::Oval;
+    int padding=18, thickness=12, borderWidth=8, bevel=18;
+    QColor colour=QColor("#395469");
+    int finish=5; // Satin metal, using the append-only finish IDs.
+};
 
 // Negative values/invalid colours inherit the artwork defaults.
 struct PartStyle {
@@ -41,12 +50,15 @@ struct MeshOptions {
     TextAlign align = TextAlign::Center;
     std::vector<TextStyleRun> runs;
     MeshQuality quality = MeshQuality::High;
+    DesignSettings design;
 };
 struct MeshBatch {
     size_t first=0,count=0;
     float depth=0,effectiveBevel=0;
     int profile=0;
     PartStyle style;
+    float centreZ=0;
+    bool support=false;
 };
 struct MeshResult {
     std::vector<Vertex> vertices;

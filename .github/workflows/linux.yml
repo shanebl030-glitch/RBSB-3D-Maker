@@ -54,6 +54,11 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project artifacts/textures/embedded-textures.rbsb3d --smoke artifacts/textures/fresh-process.png
       - name: Artwork-wide undo and redo with keyboard and grouped gestures
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --undo-smoke artifacts/history
+      - name: Original design modes, cutout and border preview and export
+        run: |
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --design-smoke artifacts/designs
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project tests/legacy-v3.rbsb3d --smoke artifacts/designs/legacy-v3.png
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project artifacts/designs/design-saved.rbsb3d --smoke artifacts/designs/fresh-process.png
       - name: Native project save, reopen, edit and render round trip
         run: |
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --project-smoke artifacts/projects
@@ -83,6 +88,8 @@ jobs:
           QT_QPA_PLATFORM=offscreen rbsb-3d-maker --texture-test
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --texture-smoke artifacts/installed-textures
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --undo-smoke artifacts/installed-history
+          QT_QPA_PLATFORM=offscreen rbsb-3d-maker --design-test
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --design-smoke artifacts/installed-designs
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --project-smoke artifacts/installed-projects
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" rbsb-3d-maker --open-project artifacts/installed-projects/updated-copy.rbsb3d --smoke artifacts/installed-projects/fresh-process.png
           grep -F 'MimeType=application/x-rbsb3d;' /usr/share/applications/rbsb-3d-maker.desktop

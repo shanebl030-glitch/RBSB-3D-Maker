@@ -32,6 +32,10 @@ Add original procedural textures and bounded raster image imports, independently
 
 Add shared artwork-wide Undo/Redo across text and geometry, colour/material/texture editing, lighting, templates and camera; Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, contextual text menu, bounded session history, grouped drags and saved-state dirty tracking. Test keyboard focus, exact state restoration, branch invalidation, embedded assets, New/Open boundaries and the installed package. History persistence and autosave/recovery are separate future work.
 
+## Owner-requested design modes (v0.6.0-dev1, Stage 3D)
+
+Five original left-rail design choices: free text, flat button lettering, raised board lettering, true letter-shaped through-holes, and open frame. Four original outline shapes, independent panel/bevel/frame dimensions and materials, retained editable text and textures, native schema-4 persistence (migrate schemas 1–3), undo/redo, shared preview/export mesh. Automated shape/mode, both cap holes, counter topology, mode selector, independent settings, alpha export, persistence and package QA. Do not copy third-party UI/icons or bundled shape assets. Physical GPU acceptance and owner review remain required.
+
 ## QA policy
 
 Develop in feature branches and draft pull requests; CI is evidence, not a substitute for physical GPU acceptance. No merging release candidates or publishing production packages without owner approval. Track defects and distinguish implemented, tested, and pending features. Do not redistribute proprietary Xara assets.

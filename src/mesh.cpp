@@ -844,13 +844,49 @@ static MeshResult buildPart(const Paths &input,const MeshOptions &o,MeshQuality 
     }
     result.effectiveBevel=w;return result;
 }
+// Original closed outlines for plaque and frame designs, in the same
+// model coordinates as the shaped text. All contours are CCW.
+static Path designOutline(DesignShape shape,double rx,double ry,MeshQuality quality){
+    Path p;
+    const int quarter=quality==MeshQuality::Preview?24:quality==MeshQuality::High?48:96;
+    if(shape==DesignShape::Rectangle){
+        for(const QPointF &v:{QPointF(rx,ry),QPointF(-rx,ry),QPointF(-rx,-ry),QPointF(rx,-ry)})appendPoint(p,v);
+    }else if(shape==DesignShape::RoundedRectangle){
+        const double radius=.24*std::min(rx,ry);
+        const QPointF centres[]={{rx-radius,ry-radius},{-rx+radius,ry-radius},
+                                  {-rx+radius,-ry+radius},{rx-radius,-ry+radius}};
+        for(int corner=0;corner<4;++corner)for(int i=0;i<=quarter;++i){
+            const double a=(corner+i/double(quarter))*pi/2;
+            appendPoint(p,centres[corner]+QPointF(radius*std::cos(a),radius*std::sin(a)));
+        }
+    }else{
+        if(shape==DesignShape::Circle)rx=ry=std::max(rx,ry);
+        for(int i=0;i<quarter*4;++i){
+            const double a=2*pi*i/(quarter*4);appendPoint(p,{rx*std::cos(a),ry*std::sin(a)});
+        }
+    }
+    if(p.size()>1&&p.front()==p.back())p.pop_back();
+    if(!Orientation(p))ReversePath(p);
+    return p;
+}
+static bool designDifference(const Path &outer,const Paths &holes,Paths &result){
+    Clipper c;
+    if(!c.AddPath(outer,ptSubject,true))return false;
+    if(!holes.empty())c.AddPaths(holes,ptClip,true);
+    return c.Execute(ctDifference,result,pftNonZero,pftNonZero)&&!result.empty();
+}
 MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions &o){
     MeshResult result;
-    if(text.trimmed().isEmpty()||text.size()>2000||!std::isfinite(o.depth)||o.depth<=0||o.depth>3||
+    const auto &d=o.design;
+    const bool panel=d.mode!=DesignMode::Text;
+    if((text.trimmed().isEmpty()&&!panel)||text.size()>2000||!std::isfinite(o.depth)||o.depth<=0||o.depth>3||
        !std::isfinite(o.bevelWidth)||o.bevelWidth<0||!std::isfinite(o.tracking)||o.tracking<50||o.tracking>200||
-       !std::isfinite(o.lineSpacing)||o.lineSpacing<50||o.lineSpacing>250||o.profile<0||o.profile>=bevelProfiles().size())return result;
+       !std::isfinite(o.lineSpacing)||o.lineSpacing<50||o.lineSpacing>250||o.profile<0||o.profile>=bevelProfiles().size()||
+       int(d.mode)<0||int(d.mode)>4||int(d.shape)<0||int(d.shape)>3||d.padding<5||d.padding>100||
+       d.thickness<2||d.thickness>100||d.borderWidth<2||d.borderWidth>40||d.bevel<0||d.bevel>36||
+       !d.colour.isValid()||d.finish<0||d.finish>11)return result;
     const auto parts=shapedText(text,font,o);
-    QRectF bounds;bool anyBevel=false;
+    QRectF bounds;bool anyBevel=panel&&d.bevel>0;
     for(const auto &p:parts){
         if(p.path.isEmpty())continue;
         bounds=bounds.united(p.path.boundingRect());
@@ -858,7 +894,10 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         float width=p.style.width>=0?p.style.width/1000.f:o.bevelWidth;
         anyBevel=anyBevel||(profile>0&&width>0);
     }
-    if(bounds.isEmpty())return result;
+    if(bounds.isEmpty()){
+        if(!panel)return result;
+        bounds=QRectF(0,0,2,1);
+    }
     auto quality=MeshQuality(std::clamp(int(o.quality),0,2));
     std::vector<Paths> inputs;
     const size_t budget=anyBevel?24000:100000;
@@ -869,21 +908,70 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         quality=MeshQuality(int(quality)-1);
     }
     result.effectiveQuality=quality;bool first=true;
+    auto append=[&](MeshResult mesh,const MeshOptions &options,const PartStyle &style,float z,bool support){
+        if(mesh.vertices.empty()||result.vertices.size()+mesh.vertices.size()>8000000)return false;
+        for(auto &v:mesh.vertices)v.pz+=z;
+        result.batches.push_back({result.vertices.size(),mesh.vertices.size(),options.depth,mesh.effectiveBevel,
+                                  options.profile,style,z,support});
+        result.vertices.insert(result.vertices.end(),mesh.vertices.begin(),mesh.vertices.end());
+        result.outlineVertices+=mesh.outlineVertices;result.bevelBands+=mesh.bevelBands;result.pairedBevelBands+=mesh.pairedBevelBands;
+        result.effectiveBevel=first?mesh.effectiveBevel:std::min(result.effectiveBevel,mesh.effectiveBevel);first=false;
+        return true;
+    };
+    if(panel){
+        const double scale=1/std::max(bounds.width(),bounds.height());
+        double rx=std::max(.075,bounds.width()*scale),ry=std::max(.075,bounds.height()*scale);
+        if(d.shape==DesignShape::Circle)rx=ry=std::max(rx,ry);
+        if(d.shape==DesignShape::Oval||d.shape==DesignShape::Circle){
+            // Fit the actual glyph contours rather than blindly clipping
+            // the corners of a multiline rectangular text layout.
+            double factor=1;
+            for(const auto &group:inputs)for(const auto &path:group)for(const auto &v:path)
+                factor=std::max(factor,std::hypot(v.X/(units*rx),v.Y/(units*ry)));
+            rx*=factor;ry*=factor;
+        }
+        rx=rx*(1+d.padding/100.)+.045;ry=ry*(1+d.padding/100.)+.045;
+        Path inner=designOutline(d.shape,rx,ry,quality);
+        // Verify actual containment before cutting holes. The additional
+        // margin protects text corners and the panel's rounded bevel.
+        auto contains=[&]{
+            for(const auto &group:inputs)for(const auto &path:group)for(const auto &v:path)
+                if(PointInPolygon(v,inner)!=1)return false;
+            return true;
+        };
+        for(int attempts=0;attempts<5&&!contains();++attempts){
+            rx*=1.15;ry*=1.15;inner=designOutline(d.shape,rx,ry,quality);
+        }
+        if(!contains())return {};
+        Paths body;
+        if(d.mode==DesignMode::Cutout){
+            // The complete text outline is a boolean subtraction, including
+            // true counters (the centre islands of O, B, etc.).
+            Clipper glyphs;bool have=false;Paths cut;
+            for(const auto &group:inputs)if(!group.empty()){glyphs.AddPaths(group,ptSubject,true);have=true;}
+            if(have&&!glyphs.Execute(ctUnion,cut,pftNonZero,pftNonZero))return {};
+            if(!designDifference(inner,cut,body))return {};
+        }else if(d.mode==DesignMode::Border){
+            const double width=2*std::min(rx,ry)*d.borderWidth/100.;
+            if(!designDifference(designOutline(d.shape,rx+width,ry+width,quality),Paths{inner},body))return {};
+        }else body={inner};
+        MeshOptions support;support.depth=d.thickness/100.f;support.profile=d.bevel?2:0;
+        support.bevelWidth=d.bevel/1000.f;
+        // Board and button front surfaces sit at z=0. A free-standing
+        // border shares the original text's midplane.
+        const float z=d.mode==DesignMode::Border?0.f:-support.depth*.5f;
+        if(!append(buildPart(body,support,quality),support,{},z,true))return {};
+    }
+    if(d.mode==DesignMode::Cutout)return result;
     for(size_t i=0;i<parts.size();++i){
         if(inputs[i].empty())continue;
         const auto &style=parts[i].style;
         MeshOptions part;part.depth=style.depth>0?std::clamp(style.depth,1,100)/100.f:o.depth;
         part.profile=style.profile>=0?std::clamp(style.profile,0,int(bevelProfiles().size())-1):o.profile;
         part.bevelWidth=style.width>=0?std::clamp(style.width,0,36)/1000.f:o.bevelWidth;
-        auto mesh=buildPart(inputs[i],part,quality);
-        if(mesh.vertices.empty())return {};
-        // Preserve a common centred XY layout but independently extrude around
-        // the same midplane; shader uniforms are assigned per draw batch.
-        if(result.vertices.size()+mesh.vertices.size()>8000000)return {};
-        result.batches.push_back({result.vertices.size(),mesh.vertices.size(),part.depth,mesh.effectiveBevel,part.profile,style});
-        result.vertices.insert(result.vertices.end(),mesh.vertices.begin(),mesh.vertices.end());
-        result.outlineVertices+=mesh.outlineVertices;result.bevelBands+=mesh.bevelBands;result.pairedBevelBands+=mesh.pairedBevelBands;
-        result.effectiveBevel=first?mesh.effectiveBevel:std::min(result.effectiveBevel,mesh.effectiveBevel);first=false;
+        if(d.mode==DesignMode::Button){part.depth=.004f;part.profile=0;part.bevelWidth=0;}
+        const float z=(d.mode==DesignMode::Button||d.mode==DesignMode::Board)?part.depth*.5f-.001f:0.f;
+        if(!append(buildPart(inputs[i],part,quality),part,style,z,false))return {};
     }
     return result;
 }

@@ -3,7 +3,7 @@
 #include <QByteArray>
 #include <QPointF>
 
-// Version 3 embeds bounded raster PNG textures; earlier versions remain readable.
+// Version 4 adds editable design geometry; versions 1–3 remain readable.
 struct NativeProject {
     QString text;
     QFont font=QFont("DejaVu Sans",12,QFont::Bold);

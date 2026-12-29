@@ -112,7 +112,14 @@ XaraImport importXara3D(QIODevice &source){
         else if(tag=="ObserverRho"){p.rz=clamped(val,p.rz,-180,180);hasCamera=true;}
         else if(tag=="Animated")hasAnimation=flag(val);
         else if(tag=="Shadow")hasShadow=flag(val);
-        else if(tag=="Button"||tag=="Board"||tag=="BoardWithHoles"||tag=="Border")hasShape|=flag(val);
+        else if(tag=="Button"||tag=="Board"||tag=="BoardWithHoles"||tag=="Border"){
+            if(flag(val)){
+                hasShape=true;
+                const auto mode=tag=="Button"?DesignMode::Button:tag=="Board"?DesignMode::Board:
+                    tag=="BoardWithHoles"?DesignMode::Cutout:DesignMode::Border;
+                if(int(mode)>int(p.geometry.design.mode))p.geometry.design.mode=mode;
+            }
+        }
         else if(tag.endsWith("TextureID")&&!val.trimmed().isEmpty())hasTexture=true;
     }
     while(!xml.atEnd())xml.readNext();
@@ -126,7 +133,8 @@ XaraImport importXara3D(QIODevice &source){
     if(hasLights)p.warnings<<"Original light settings are not yet applied.";
     if(hasAnimation)p.warnings<<"Animation is not yet imported.";
     if(hasTexture)p.warnings<<"Texture data is not yet imported.";
-    if(hasShape)p.warnings<<"Button/board/border geometry is not yet imported.";
+    if(hasShape){p.geometry.design.colour=p.side;
+        p.warnings<<"Button/board/border mode is approximated with RBSB's original oval design; original outlines, dimensions and panel materials are not imported.";}
     if(hasShadow)p.warnings<<"Shadows are not yet imported.";
     if(hasCamera)p.warnings<<"Camera angles are approximate; original perspective is not yet calibrated.";
     p.warnings<<"Relative text size, HSV colours and extrusion are interpreted approximately.";
