@@ -20,7 +20,7 @@ QStringList surfaceFinishNames(){
 const QList<StylePreset> &stylePresets(){
     using F=SurfaceFinish;
     static const QList<StylePreset> presets{
-        {"Mirror steel","STEEL","DejaVu Sans",true,false,17,2,32,{10,-20,10},
+        {"Mirror steel","STEEL","DejaVu Sans",true,false,17,2,25,{10,-20,10},
             {QColor("#d0e3ef"),QColor("#9caab8"),QColor("#f0f7ff"),QColor("#aebdcb"),QColor("#06090e"),QColor("#fff9e8"),F::StudioMetal}},
         {"Royal gold","GOLD","DejaVu Serif",true,false,16,2,33,{9,-15,0},
             {QColor("#ffc653"),QColor("#b67625"),QColor("#ffe3a0"),QColor("#d09c3c"),QColor("#100d09"),QColor("#fff0a0"),F::StudioMetal}},
@@ -55,7 +55,7 @@ TemplateGallery::TemplateGallery(QWidget *parent,const QList<QImage> &previews):
         card->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);card->setIconSize(QSize(232,131));
         card->setMinimumSize(248,164);card->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
         card->setCheckable(true);card->setAutoRaise(false);
-        card->setStyleSheet("QToolButton { padding: 7px; border: 1px solid palette(mid); border-radius: 5px; background: palette(button); } QToolButton:hover { border: 1px solid palette(highlight); } QToolButton:checked { border: 2px solid palette(highlight); background: palette(alternate-base); }");
+        card->setStyleSheet("QToolButton { padding: 7px; border: 1px solid palette(mid); border-radius: 5px; background: palette(button); } QToolButton:hover { border: 1px solid palette(text); } QToolButton:checked { border: 2px solid palette(highlight); background: palette(alternate-base); }");
         const bool valid=i<previews.size()&&!previews[i].isNull();
         if(valid)card->setIcon(QIcon(QPixmap::fromImage(previews[i])));
         else{card->setEnabled(false);card->setToolTip("Preview could not be rendered.");}

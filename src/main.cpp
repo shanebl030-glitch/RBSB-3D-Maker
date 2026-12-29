@@ -686,7 +686,12 @@ public:
         if(view->text!=myText||view->geometry.runs.size()<2||
            view->geometry.runs.front().family!=presets[2].family||view->geometry.runs.back().sizePercent!=25)
             return fail("font-only mode destroyed size or text");
+        // A fresh sample restores its own layout, even after unusual spacing.
+        track->setValue(147);spacing->setValue(180);align->setCurrentIndex(int(TextAlign::Left));
+        quality->setCurrentIndex(int(MeshQuality::Preview));
         applyPreset(2,2);selectInspector(3);QApplication::processEvents();
+        if(track->value()!=100||spacing->value()!=100||align->currentIndex()!=int(TextAlign::Center)||
+           quality->currentIndex()!=int(MeshQuality::High))return fail("sample did not restore layout");
         auto before=view->renderExport(opt).image;
         colourInspector->selectTarget(ColourTarget::GradientEnd);
         auto *hex=colourInspector->findChild<QLineEdit*>("hexColour");
@@ -1025,6 +1030,15 @@ private:
         }
         depth->setValue(p.depth);profiles->setCurrentIndex(p.profile);bevel->setValue(p.width);
         view->geometry.depth=p.depth/100.f;view->geometry.profile=p.profile;view->geometry.bevelWidth=p.width/1000.f;
+        if(textMode==2){
+            // The sample mode replaces the document layout as well as the
+            // text; otherwise a prior extreme tracking or spacing value would
+            // make the result different from its preview.
+            track->setValue(100);spacing->setValue(100);align->setCurrentIndex(int(TextAlign::Center));
+            quality->setCurrentIndex(int(MeshQuality::High));
+            view->geometry.tracking=100;view->geometry.lineSpacing=100;view->geometry.align=TextAlign::Center;
+            view->geometry.quality=MeshQuality::High;
+        }
         view->applyLook(p.look);syncColours();
         view->rx=p.angles.x();view->ry=p.angles.y();view->rz=p.angles.z();view->fit();
         refreshStyleControls();syncText();
