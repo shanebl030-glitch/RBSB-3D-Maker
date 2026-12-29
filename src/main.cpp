@@ -555,7 +555,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.3.0");
+        setWindowTitle("RBSB 3D Maker • Development 0.3.1");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -585,7 +585,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.3.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.3.1 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -645,7 +645,7 @@ public:
         auto *textPanel=page(0,"Text editing");
         edit=new QTextEdit;edit->setAcceptRichText(false);edit->setPlaceholderText("Enter text");edit->setMinimumHeight(150);
         textPanel->addWidget(edit,1);
-        auto *tip=new QLabel("Select characters here to change their typography or open Selection for independent depth, bevel and material.");tip->setWordWrap(true);textPanel->addWidget(tip);
+        auto *tip=new QLabel("Select characters here, then use Extrude for their depth or Selection for independent bevel and material.");tip->setWordWrap(true);textPanel->addWidget(tip);
         auto initial=TextStyleRun{};initial.family=view->font.family();initial.bold=true;
         edit->textCursor().insertText(view->text,charFormat(initial));syncText();
         connect(edit,&QTextEdit::textChanged,this,[this]{syncText();});
@@ -660,8 +660,18 @@ public:
         connect(align,&QComboBox::currentIndexChanged,this,[this](int v){view->geometry.align=TextAlign(v);view->rebuild();});
 
         auto *meshPanel=page(1,"Extrusion");
-        auto *geo=new QFormLayout;meshPanel->addLayout(geo);depth=slider(geo,"Depth",1,100,22);meshPanel->addStretch();
-        connect(depth,&QSlider::valueChanged,this,[this](int v){view->geometry.depth=v/100.f;view->rebuild();});
+        depthScope=new QLabel;depthScope->setTextFormat(Qt::PlainText);depthScope->setWordWrap(true);
+        meshPanel->addWidget(depthScope);
+        auto *geo=new QFormLayout;meshPanel->addLayout(geo);depth=slider(geo,"Depth",1,100,22,0,&depthReadout);
+        depthReadout->setMinimumWidth(depthReadout->fontMetrics().horizontalAdvance("Mixed")+4);
+        depth->setToolTip("Changes highlighted text only; with no selection, changes the default for text that inherits depth.");
+        inheritDepth=new QPushButton("Inherit artwork depth");meshPanel->addWidget(inheritDepth);meshPanel->addStretch();
+        connect(depth,&QSlider::valueChanged,this,[this](int v){editExtrusionDepth(v);});
+        // Releasing the slider at its displayed position is also an explicit
+        // choice when a selection initially contains different depths.
+        connect(depth,&QSlider::sliderReleased,this,[this]{if(depthMixed)editExtrusionDepth(depth->value());});
+        connect(inheritDepth,&QPushButton::clicked,this,[this]{setPartProperty(PART_DEPTH,-1);});
+        refreshExtrusionControl();
         auto *bevelPanel=page(2,"Bevel profile");
         profiles=new QComboBox;profiles->addItems(bevelProfiles());profiles->setCurrentIndex(2);
         bevelPanel->addWidget(profiles);
@@ -804,7 +814,7 @@ public:
         connect(toolbox,&QToolBox::currentChanged,this,[this](int i){
             if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
             view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());
-            if(i==6)refreshPartControls();
+            if(i==1||i==6)refreshPartControls();
         });
         connect(dock,&QDockWidget::visibilityChanged,this,[this](bool on){view->setLightHandles(on&&toolbox->currentIndex()==5&&handles->isChecked());});
         selectInspector(2);
@@ -908,7 +918,59 @@ public:
         select(0,0);settle();if(partSettings->isEnabled())return fail("No-selection guard");
         setPartProperty(PART_DEPTH,100);
         if(view->geometry.runs.front().part!=original.front().part)return fail("Unselected text changed");
+        // Main Extrude tool must follow the text selection, including the
+        // focus change from the Text page to the rail action.
+        applyPreset(stylePresets().size()-1,2);selectInspector(0);edit->setFocus();
+        select(5,view->text.size());settle();quick[1]->trigger();settle();
+        const float baseDepth=view->geometry.depth;
+        const auto originalTitle=view->geometry.runs.front().part;
+        const auto originalSubtitle=view->geometry.runs.back().part;
+        if(!edit->textCursor().hasSelection()||toolbox->currentIndex()!=1||
+           depth->value()!=4||depthMixed||!inheritDepth->isEnabled()||
+           !depthScope->text().startsWith("Selected text:"))return fail("Extrude selection scope or readout");
+        const auto beforeDepth=view->renderExport(full);
+        depth->setValue(12);settle();
+        PartStyle expectedSubtitle=originalSubtitle;expectedSubtitle.depth=12;
+        if(view->geometry.depth!=baseDepth||view->geometry.runs.front().part!=originalTitle||
+           view->geometry.runs.back().part!=expectedSubtitle||partDepth->value()!=12||
+           depthReadout->text()!="12")return fail("Main Extrude modified unselected text or other properties");
+        const auto afterDepth=view->renderExport(full);
+        if(!beforeDepth.error.isEmpty()||!afterDepth.error.isEmpty()||beforeDepth.image==afterDepth.image||
+           !afterDepth.image.save(QDir(folder).filePath("selected-extrusion.png"))||
+           !grab().save(QDir(folder).filePath("extrusion-workspace.png")))return fail("Selected extrusion render");
+        // Selection changes alone must never alter geometry or overrides.
+        select(0,1);settle();
+        if(depth->value()!=18||view->geometry.runs.front().part!=originalTitle||
+           view->geometry.runs.back().part!=expectedSubtitle)return fail("Readout changed geometry");
+        depth->setValue(27);settle();
+        auto at=[&](int index){
+            for(const auto &r:view->geometry.runs)if(index>=r.start&&index<r.start+r.length)return r.part;
+            return PartStyle{};
+        };
+        if(at(0).depth!=27||at(1)!=originalTitle||at(5)!=expectedSubtitle||
+           view->geometry.depth!=baseDepth)return fail("Single-letter Extrude scope");
+        select(0,view->text.size());settle();
+        if(!depthMixed||depthReadout->text()!="Mixed")return fail("Mixed selection readout");
+        depth->setValue(9);settle();
+        if(depthMixed||depthReadout->text()!="9"||at(0).depth!=9||at(1).depth!=9||at(5).depth!=9||
+           view->geometry.depth!=baseDepth)return fail("Mixed range depth assignment");
+        select(5,view->text.size());settle();inheritDepth->click();settle();
+        if(at(5).depth!=-1||at(0).depth!=9||depth->value()!=qRound(baseDepth*100))
+            return fail("Inherit selection depth");
+        select(0,0);settle();
+        if(inheritDepth->isEnabled()||depth->value()!=qRound(baseDepth*100)||
+           !depthScope->text().startsWith("Artwork default"))return fail("No selection scope");
+        depth->setValue(31);settle();
+        if(std::abs(view->geometry.depth-.31f)>.00001f||at(5).depth!=-1||at(0).depth!=9||
+           at(1).depth!=9||depthReadout->text()!="31")return fail("Artwork default or override preservation");
+        // Changing templates while text is selected updates the default, not
+        // the selected text's explicit depth.
+        select(0,1);settle();applyPreset(0,0);settle();
+        if(at(0).depth!=9||at(1).depth!=9||at(5).depth!=-1||
+           std::abs(view->geometry.depth-stylePresets().front().depth/100.f)>.00001f||
+           depth->value()!=9)return fail("Template applied via selection slider");
         qInfo()<<"Selection UI, isolated geometry and material, Heritage sample, clean export, clear and no-selection guard passed.";
+        qInfo()<<"Main Extrude slider: scope survives tool switch, subtitle and single-letter isolation, mixed depth, inherit, artwork default, template isolation and live export passed.";
         return true;
     }
     bool checkTemplateWorkspace(const QString &folder){
@@ -1372,7 +1434,9 @@ public:
         // slider is already at its maximum and emits no valueChanged signal.
         view->geometry.bevelWidth=std::clamp(project.geometry.bevelWidth,0.f,MaxBevelWidth/1000.f);
         quality->setCurrentIndex(int(view->geometry.quality));
-        depth->setValue(qRound(project.geometry.depth*100));profiles->setCurrentIndex(project.geometry.profile);bevel->setValue(qRound(view->geometry.bevelWidth*1000));
+        // Imported depth is a document default, never a selection edit.
+        view->geometry.depth=std::clamp(qRound(project.geometry.depth*100),1,100)/100.f;
+        profiles->setCurrentIndex(project.geometry.profile);bevel->setValue(qRound(view->geometry.bevelWidth*1000));
         view->geometry.bevelWidth=bevel->value()/1000.f;
         spacing->setValue(qRound(project.geometry.lineSpacing));track->setValue(qRound(project.geometry.tracking));align->setCurrentIndex(int(project.geometry.align));
         view->rx=project.rx;view->ry=project.ry;view->rz=project.rz;view->fit();
@@ -1386,7 +1450,44 @@ public:
     }
 private:
     QTextEdit *edit;QFontComboBox *fonts;QToolButton *bold,*italic;
-    QSpinBox *size,*track,*spacing;QSlider *depth,*bevel,*x,*y,*z,*zoom;
+    QSpinBox *size,*track,*spacing;QSlider *depth=nullptr,*bevel,*x,*y,*z,*zoom;
+    QLabel *depthScope=nullptr,*depthReadout=nullptr;
+    QPushButton *inheritDepth=nullptr;
+    bool depthMixed=false;
+    void refreshExtrusionControl(){
+        if(!depth||!depthScope||!depthReadout||!inheritDepth)return;
+        const auto cursor=edit->textCursor();
+        const int globalDepth=std::clamp(qRound(view->geometry.depth*100),1,100);
+        int shown=globalDepth;
+        bool first=true;
+        depthMixed=false;
+        if(cursor.hasSelection()){
+            for(const auto &r:view->geometry.runs){
+                if(r.start>=cursor.selectionEnd()||r.start+r.length<=cursor.selectionStart())continue;
+                const int effectiveDepth=r.part.depth>0?r.part.depth:globalDepth;
+                if(first){shown=effectiveDepth;first=false;}
+                else if(shown!=effectiveDepth)depthMixed=true;
+            }
+        }
+        auto excerpt=cursor.selectedText().replace(QChar(0x2029),' ').simplified();
+        if(excerpt.size()>80)excerpt=excerpt.left(77)+"…";
+        depthScope->setText(cursor.hasSelection()
+            ? QString("Selected text: %1%2").arg(excerpt,depthMixed?"\nMixed depths — adjust to set a common depth.":"")
+            : QString("Artwork default\nApplies to text without its own depth."));
+        const QSignalBlocker block(depth);
+        depth->setValue(shown);
+        depthReadout->setText(depthMixed?"Mixed":QString::number(shown));
+        inheritDepth->setEnabled(cursor.hasSelection());
+    }
+    void editExtrusionDepth(int value){
+        if(edit->textCursor().hasSelection()){
+            setPartProperty(PART_DEPTH,value);
+        }else{
+            view->geometry.depth=value/100.f;
+            view->rebuild();
+            refreshExtrusionControl();
+        }
+    }
     QDockWidget *dock;QToolBox *toolbox;QToolBar *commands,*typebar,*rail;
     std::vector<QAction*> quick;
     QLabel *partHeading=nullptr;
@@ -1413,6 +1514,7 @@ private:
         return defaults[std::clamp(i,0,4)];
     }
     void refreshPartControls(){
+        refreshExtrusionControl();
         if(!partSettings||partSync)return;partSync=true;
         const auto selection=edit->textCursor();
         const bool has=selection.hasSelection();bool mixed=false;const auto p=selectedPart(&mixed);
@@ -1508,7 +1610,8 @@ private:
             }
             edit->blockSignals(false);
         }
-        depth->setValue(p.depth);profiles->setCurrentIndex(p.profile);bevel->setValue(p.width);
+        // Presets set defaults directly, even if text remains highlighted.
+        profiles->setCurrentIndex(p.profile);bevel->setValue(p.width);
         view->geometry.depth=p.depth/100.f;view->geometry.profile=p.profile;view->geometry.bevelWidth=p.width/1000.f;
         if(textMode==2){
             // The sample mode replaces the document layout as well as the
@@ -1550,7 +1653,8 @@ private:
             .arg(QFileInfo(path).fileName()).arg(options.size.width()).arg(options.size.height()).arg(names.value(int(rendered.quality)),aa),12000);
     }
     void selectInspector(int i){dock->show();toolbox->setCurrentIndex(i);if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
-        if(handles)view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());}
+        if(handles)view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());
+        if(i==1||i==6)refreshPartControls();}
     static QIcon toolIcon(int i){
         // Original simple line icons rather than assets from another product.
         QPixmap pix(48,48);pix.fill(Qt::transparent);QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);

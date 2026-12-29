@@ -2,7 +2,7 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 3A — v0.3.0-dev
+## Stage 3A — v0.3.1-dev
 
 Development prototype, not a production release.
 
@@ -16,7 +16,7 @@ Not yet implemented: full physically based materials and true refraction, textur
 
 ## Selection properties
 
-Select text in the Text editing panel, then open **Selection** on the left rail. Set per-selection depth (1–100), bevel profile, width (0–36), finish and independent front, extrusion, bevel, back or gradient-end colour. Each property can inherit the artwork defaults; clearing the selection's overrides does not change its fonts or characters. Unselected text cannot be modified by these controls. The whole artwork still has its default Extrusion, Bevel and Surface colours controls. Text shape is generated in one layout, preserving the relative positions of glyphs; a shared ligature is treated as a single visual glyph. Independent parts share the same centre plane. The Heritage Gold template now gives the headline and slogan separate depth and bevel proportions.
+Select text in the Text editing panel, then open **Selection** on the left rail. Set per-selection depth (1–100), bevel profile, width (0–36), finish and independent front, extrusion, bevel, back or gradient-end colour. Each property can inherit the artwork defaults; clearing the selection's overrides does not change its fonts or characters. Unselected text cannot be modified by these controls. **Extrude** now automatically targets the highlighted text, including single letters and mixed-depth selections, with a scope label and an inherited-depth reset. With nothing highlighted, the same slider changes the artwork default; existing explicit depth overrides are preserved. Bevel and Surface colours still provide whole-artwork defaults. Text shape is generated in one layout, preserving the relative positions of glyphs; a shared ligature is treated as a single visual glyph. Independent parts share the same centre plane. The Heritage Gold template now gives the headline and slogan separate depth and bevel proportions.
 
 The 33 original bevel profiles include smooth and faceted cross sections. The new matte finish suppresses specular reflection; true glass transmission, physically based roughness, texture mapping and shadows remain pending. Native project saving is a priority for the next increment, so changes in this development preview are not yet persistable as editable projects.
 

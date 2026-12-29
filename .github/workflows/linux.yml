@@ -41,7 +41,7 @@ jobs:
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --camera-smoke artifacts/camera-front.png artifacts/camera-turned.png
       - name: Interactive three-light controls and clean export regression
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --lighting-smoke artifacts/lighting
-      - name: Independent selection geometry and materials
+      - name: Independent selection geometry, materials and main Extrude scope
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --part-smoke artifacts/selection
       - name: Template gallery and material rendering regression
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --template-smoke artifacts/templates
