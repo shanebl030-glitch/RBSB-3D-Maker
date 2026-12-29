@@ -2,6 +2,10 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
+## Stage 4A — v0.7.0-dev1 (cast shadows)
+
+The Lighting inspector now includes optional independent cast shadows with colour, opacity, softness, direction (azimuth/elevation), and backdrop distance/toggle. A directional depth map uses the actual scene mesh, so raised text and bevels can cast onto a board and a cut-out or border retains open shadow paths. The preview uses a 1024-pixel shadow map, raster export up to 4096 pixels (bounded by graphics hardware), and all tiles share one map and full-output camera. Transparent exports preserve the backdrop shadow's partial alpha. The first increment uses filtered shadow maps, not ray tracing or transparent-material transmission. Floor reflections, ambient occlusion, environment maps and extra background modes remain future stages. Existing projects default to disabled shadows. Changed shadow settings use schema 7; unchanged settings retain schema 5/6 compatibility.
+
 ## Stage 3D — v0.6.0-dev4
 
 Development prototype, not a production release.

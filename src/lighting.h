@@ -24,9 +24,23 @@ struct DirectionalLight {
         return enabled?QVector3D(colour.redF(),colour.greenF(),colour.blueF())*intensity:QVector3D();
     }
 };
+// Directional shadow source, in camera space like the existing light rig.
+struct ShadowSettings {
+    bool enabled=false, backdrop=true;
+    int opacity=65, softness=30, distance=12, azimuth=-32, elevation=28;
+    QColor colour=QColor("#101018");
+    QVector3D direction()const{
+        return DirectionalLight{float(azimuth),float(elevation),1,Qt::white,true}.direction();
+    }
+    bool operator==(const ShadowSettings &o)const{
+        return enabled==o.enabled&&backdrop==o.backdrop&&opacity==o.opacity&&softness==o.softness&&
+            distance==o.distance&&azimuth==o.azimuth&&elevation==o.elevation&&colour==o.colour;
+    }
+};
 struct LightingRig {
     std::array<DirectionalLight,3> lights;
     float ambient=.22f;
+    ShadowSettings shadows;
 };
 inline LightingRig defaultLighting(){
     LightingRig r;
@@ -36,10 +50,11 @@ inline LightingRig defaultLighting(){
     return r;
 }
 inline bool sameLighting(const LightingRig &a,const LightingRig &b){
-    if(a.ambient!=b.ambient)return false;
+    if(a.ambient!=b.ambient||!(a.shadows==b.shadows))return false;
     for(size_t i=0;i<a.lights.size();++i){
         const auto &x=a.lights[i],&y=b.lights[i];
         if(x.azimuth!=y.azimuth||x.elevation!=y.elevation||x.intensity!=y.intensity||x.colour!=y.colour||x.enabled!=y.enabled)return false;
     }
     return true;
 }
+

@@ -211,7 +211,7 @@ public:
     }
     ~Viewport() override {
         if(ready && context() && context()->isValid()) {
-            makeCurrent(); glDeleteTextures(2*TextureCount,textureIds.data()); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
+            makeCurrent(); glDeleteTextures(2*TextureCount,textureIds.data()); glDeleteTextures(1,&shadowTexture); glDeleteFramebuffers(1,&shadowFbo); depthProgram.removeAllShaders(); backdropProgram.removeAllShaders(); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
         }
     }
     void rebuild(){dirty=true;update();}
@@ -270,6 +270,9 @@ public:
                 const float zoomFactor=preset||o.fit?1.f:zoom;
                 const auto style=preset?preset->look:look();
                 const auto rig=preset?preset->lighting:lighting;
+                if(!prepareShadowMap(exportBuffer,scene,pose,rig.shadows,4096)){
+                    r.error="Unable to allocate the shadow map. Disable cast shadows or try another graphics driver.";return r;
+                }
                 auto allocate=[&](QSize size,int requested,bool requireMSAA){
                     std::unique_ptr<QOpenGLFramebufferObject> fb;
                     for(int n=requested;;n=n>2?2:0){
@@ -386,6 +389,28 @@ void main(){
   backSurface=(side<0.1&&normal.z<0.0)?1.0:0.0;
 }
 )";
+        const QByteArray shadowGLSL=R"(
+uniform sampler2DShadow shadowDepth;
+uniform float shadowRadius;
+uniform float shadowOpacity;
+uniform vec3 shadowTint;
+float shadowCoverage(vec3 clip,float bias){
+    vec3 p=clip*.5+.5;
+    // Border depth is 1; clamp the receiver beyond the caster bounds so
+    // an empty light ray stays lit even for a distant backdrop.
+    float z=min(p.z-bias,.999999);
+    if(z<=0.0)return 0.0;
+    if(shadowRadius<=0.0)return 1.0-texture(shadowDepth,vec3(p.xy,z));
+    float sum=0.0,weight=0.0;
+    for(int y=-2;y<=2;++y)for(int x=-2;x<=2;++x){
+        vec2 d=vec2(x,y)*.5;
+        float w=exp(-1.7*dot(d,d));
+        sum+=w*(1.0-texture(shadowDepth,vec3(p.xy+d*shadowRadius,z)));
+        weight+=w;
+    }
+    return sum/weight;
+}
+)";
         const char *fs=R"(#version 330 core
 in vec3 N;
 in float S;
@@ -424,6 +449,10 @@ uniform vec4 textureSettings[4];  // enabled, bump, image H/W aspect, reserved
 uniform vec3 lightDirection[3];
 uniform vec3 lightEnergy[3];
 uniform float ambient;
+uniform bool shadowsEnabled;
+uniform mat4 shadowMatrix;
+uniform vec3 shadowDirection;
+// SHADOW_HELPER
 out vec4 FragColor;
 float softBand(float x,float center,float width){
     float d=(x-center)/width;return exp(-d*d);
@@ -634,13 +663,51 @@ if(finish!=0){
     }
 }
 c=clamp(c,0.0,1.0);
+if(shadowsEnabled){
+    vec3 lightClip=(shadowMatrix*vec4(localPosition,1.0)).xyz;
+    // Slope bias limits self-shadowing artifacts along shallow bevels.
+    float bias=.00035+.0011*(1.0-max(dot(normalize(N),shadowDirection),0.0));
+    float amount=shadowCoverage(lightClip,bias)*shadowOpacity;
+    c=mix(c,c*.25+shadowTint*.55,amount);
+}
 if(transparentOutput)FragColor=vec4(c*alpha,alpha);
 else FragColor=vec4(mix(background,c,alpha),1.0);
 }
 )";
         if(!program.addShaderFromSourceCode(QOpenGLShader::Vertex,vs) ||
-           !program.addShaderFromSourceCode(QOpenGLShader::Fragment,fs) || !program.link()){
+           !program.addShaderFromSourceCode(QOpenGLShader::Fragment,QByteArray(fs).replace("// SHADOW_HELPER",shadowGLSL)) || !program.link()){
             failure=program.log();return;
+        }
+        const char *depthVS=R"(#version 330 core
+layout(location=0) in vec3 position;
+uniform mat4 shadowMatrix;
+void main(){gl_Position=shadowMatrix*vec4(position,1.0);}
+)";
+        const char *depthFS="#version 330 core\nvoid main(){}";
+        const char *backdropVS=R"(#version 330 core
+out vec2 ndc;
+void main(){ndc=vec2((gl_VertexID==1)?3.0:-1.0,(gl_VertexID==2)?3.0:-1.0);gl_Position=vec4(ndc,0.0,1.0);}
+)";
+        const QByteArray backdropFS=QByteArray(R"(#version 330 core
+in vec2 ndc;
+uniform mat4 inverseProjection;
+uniform mat4 receiverMatrix;
+uniform float receiverZ;
+uniform bool transparentOutput;
+uniform vec3 background;
+out vec4 FragColor;
+// SHADOW_HELPER
+void main(){
+  vec3 p=(inverseProjection*vec4(ndc,0.0,1.0)).xyz;p.z=receiverZ;
+  float a=shadowCoverage((receiverMatrix*vec4(p,1.0)).xyz,.0002)*shadowOpacity;
+  FragColor=transparentOutput?vec4(shadowTint*a,a):vec4(mix(background,shadowTint,a),1.0);
+}
+)").replace("// SHADOW_HELPER",shadowGLSL);
+        if(!depthProgram.addShaderFromSourceCode(QOpenGLShader::Vertex,depthVS)||
+           !depthProgram.addShaderFromSourceCode(QOpenGLShader::Fragment,depthFS)||!depthProgram.link()||
+           !backdropProgram.addShaderFromSourceCode(QOpenGLShader::Vertex,backdropVS)||
+           !backdropProgram.addShaderFromSourceCode(QOpenGLShader::Fragment,backdropFS)||!backdropProgram.link()){
+            failure=depthProgram.log()+backdropProgram.log();return;
         }
         if(!vao.create() || !buffer.create()){failure="Could not allocate OpenGL buffers";return;}
         glGenTextures(2*TextureCount,textureIds.data());
@@ -665,6 +732,8 @@ else FragColor=vec4(mix(background,c,alpha),1.0);
             emit geometryChanged(cached.effectiveWidth,cached.count,int(cached.quality),int(cached.outlineVertices));
         }
         const qreal dpr=devicePixelRatioF();
+        if(!prepareShadowMap(buffer,cached,angles(),lighting.shadows,1024))
+            qWarning()<<"Shadow framebuffer unavailable; showing unshadowed preview";
         drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting,panOffset);
     }
     void resizeEvent(QResizeEvent *e) override{
@@ -783,7 +852,86 @@ private:
         std::vector<MeshBatch> batches;
         QVector3D minCorner{-1,-1,-.5f},maxCorner{1,1,.5f};
     };
-    QOpenGLShaderProgram program;
+    QOpenGLShaderProgram program,depthProgram,backdropProgram;
+    GLuint shadowTexture=0,shadowFbo=0;
+    int shadowSize=0;
+    bool shadowReady=false;
+    QMatrix4x4 shadowMatrix,receiverMatrix;
+    float receiverZ=0;
+    bool prepareShadowMap(QOpenGLBuffer &target,const SceneGeometry &scene,QVector3D pose,const ShadowSettings &settings,int requested){
+        shadowReady=false;
+        if(!settings.enabled||settings.opacity==0||scene.count<=0)return true;
+        GLint previousFbo=0,previousRead=0,vp[4],limit=0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&previousFbo);glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&previousRead);
+        glGetIntegerv(GL_VIEWPORT,vp);glGetIntegerv(GL_MAX_TEXTURE_SIZE,&limit);
+        int size=std::min(requested,int(limit));
+        if(size<256)return false;
+        if(!shadowFbo)glGenFramebuffers(1,&shadowFbo);
+        if(!shadowTexture)glGenTextures(1,&shadowTexture);
+        glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,shadowTexture);
+        if(size!=shadowSize){
+            glTexImage2D(GL_TEXTURE_2D,0,GL_DEPTH_COMPONENT24,size,size,0,GL_DEPTH_COMPONENT,GL_UNSIGNED_INT,nullptr);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_BORDER);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_BORDER);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_COMPARE_MODE,GL_COMPARE_REF_TO_TEXTURE);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_COMPARE_FUNC,GL_LEQUAL);
+            const GLfloat border[]={1,1,1,1};glTexParameterfv(GL_TEXTURE_2D,GL_TEXTURE_BORDER_COLOR,border);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER,shadowFbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,shadowTexture,0);
+        glDrawBuffer(GL_NONE);glReadBuffer(GL_NONE);
+        const bool complete=glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+        if(complete){
+            shadowSize=size;
+            const auto model=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,pose,QSize(1,1),1).model;
+            const auto dir=settings.direction();
+            const float span=std::max(.01f,(scene.maxCorner-scene.minCorner).length());
+            const auto center=model.map((scene.minCorner+scene.maxCorner)*.5f);
+            QMatrix4x4 light;light.lookAt(center+dir*span*2,center,QVector3D(0,1,0));
+            const auto combined=light*model;
+            QVector3D lo(1e10f,1e10f,1e10f),hi(-1e10f,-1e10f,-1e10f);
+            float lowest=1e10f;
+            for(int i=0;i<8;++i){
+                const QVector3D p(i&1?scene.minCorner.x():scene.maxCorner.x(),i&2?scene.minCorner.y():scene.maxCorner.y(),i&4?scene.minCorner.z():scene.maxCorner.z());
+                const auto v=combined.map(p);lowest=std::min(lowest,model.map(p).z());
+                lo.setX(std::min(lo.x(),v.x()));lo.setY(std::min(lo.y(),v.y()));lo.setZ(std::min(lo.z(),v.z()));
+                hi.setX(std::max(hi.x(),v.x()));hi.setY(std::max(hi.y(),v.y()));hi.setZ(std::max(hi.z(),v.z()));
+            }
+            const float pad=span*.06f;
+            // Fit a square light frustum: equal texel scale on both axes.
+            const float half=std::max(hi.x()-lo.x(),hi.y()-lo.y())*.5f+pad;
+            const auto c=(lo+hi)*.5f;
+            QMatrix4x4 projection;projection.ortho(c.x()-half,c.x()+half,c.y()-half,c.y()+half,-hi.z()-pad,-lo.z()+pad);
+            receiverMatrix=projection*light;shadowMatrix=receiverMatrix*model;
+            receiverZ=lowest-span*(.008f+.18f*settings.distance/100.f);
+            glViewport(0,0,size,size);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);
+            glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);glDisable(GL_CULL_FACE);
+            glClearDepth(1.0);glClear(GL_DEPTH_BUFFER_BIT);
+            QOpenGLVertexArrayObject::Binder binding(&vao);
+            if(target.bind()&&depthProgram.bind()){
+                depthProgram.setUniformValue("shadowMatrix",shadowMatrix);
+                glDisableVertexAttribArray(1);glDisableVertexAttribArray(2);
+                depthProgram.enableAttributeArray(0);depthProgram.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
+                glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(1.f,2.f);
+                glDrawArrays(GL_TRIANGLES,0,scene.count);
+                glDisable(GL_POLYGON_OFFSET_FILL);
+                depthProgram.release();target.release();shadowReady=true;
+            }
+        }else shadowSize=0;
+        glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(previousFbo));glBindFramebuffer(GL_READ_FRAMEBUFFER,GLuint(previousRead));
+        glViewport(vp[0],vp[1],vp[2],vp[3]);
+        return shadowReady;
+    }
+    void bindShadowUniforms(QOpenGLShaderProgram &shader,const ShadowSettings &s){
+        glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,shadowReady?shadowTexture:0);glActiveTexture(GL_TEXTURE0);
+        shader.setUniformValue("shadowDepth",4);
+        shader.setUniformValue("shadowRadius",s.softness==0?0.f:.025f*s.softness/100.f);
+        shader.setUniformValue("shadowOpacity",s.opacity/100.f);
+        shader.setUniformValue("shadowTint",QVector3D(s.colour.redF(),s.colour.greenF(),s.colour.blueF()));
+    }
     QOpenGLBuffer buffer{QOpenGLBuffer::VertexBuffer};
     QOpenGLVertexArrayObject vao;
     std::array<GLuint,2*TextureCount> textureIds{};
@@ -851,8 +999,24 @@ private:
         if(scene.count<=0)return;
         const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,fullOutput.isValid()?fullOutput:pixels,viewZoom,pan);
         QOpenGLVertexArrayObject::Binder binding(&vao);if(!target.bind())return;
+        const auto projection=tile.isValid()?exportTileProjection(fullOutput,tile)*frame.projection:frame.projection;
+        if(shadowReady&&rig.shadows.backdrop){
+            glDisable(GL_DEPTH_TEST);
+            glDisableVertexAttribArray(0);glDisableVertexAttribArray(1);glDisableVertexAttribArray(2);
+            backdropProgram.bind();bindShadowUniforms(backdropProgram,rig.shadows);
+            backdropProgram.setUniformValue("inverseProjection",projection.inverted());
+            backdropProgram.setUniformValue("receiverMatrix",receiverMatrix);
+            backdropProgram.setUniformValue("receiverZ",receiverZ);
+            backdropProgram.setUniformValue("transparentOutput",transparent);
+            backdropProgram.setUniformValue("background",QVector3D(style.background.redF(),style.background.greenF(),style.background.blueF()));
+            glDrawArrays(GL_TRIANGLES,0,3);backdropProgram.release();glEnable(GL_DEPTH_TEST);
+        }
         program.bind();
-        program.setUniformValue("mvp",tile.isValid()?exportTileProjection(fullOutput,tile)*frame.projection*frame.model:frame.projection*frame.model);
+        bindShadowUniforms(program,rig.shadows);
+        program.setUniformValue("shadowsEnabled",shadowReady);
+        program.setUniformValue("shadowMatrix",shadowMatrix);
+        program.setUniformValue("shadowDirection",rig.shadows.direction());
+        program.setUniformValue("mvp",projection*frame.model);
         program.setUniformValue("normalMatrix",frame.model.normalMatrix());
         auto rgb=[](const QColor &c){return QVector3D(c.redF(),c.greenF(),c.blueF());};
         program.setUniformValue("localMin",scene.minCorner);
@@ -900,7 +1064,7 @@ private:
             program.setUniformValue("finish",batch.support?opts.design.finish:p.finish>=0?p.finish:int(style.finish));
             glDrawArrays(GL_TRIANGLES,GLint(batch.first),GLsizei(batch.count));
         }
-        unbindSurfaceTextures();program.release();target.release();
+        unbindSurfaceTextures();glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);program.release();target.release();
     }
 };
 namespace {
@@ -931,7 +1095,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.6.0");
+        setWindowTitle("RBSB 3D Maker • Development 0.7.0");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -986,7 +1150,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.6.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.7.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -1217,7 +1381,44 @@ public:
         lightPanel->addWidget(handles);
         auto *hint=new QLabel("Drag a numbered handle to aim its light. Hold Shift on a handle to switch front/rear; on empty space Shift makes rotation finer. Ctrl+left or middle/right drag moves artwork.");
         hint->setWordWrap(true);lightPanel->addWidget(hint);
-        auto *resetLights=new QPushButton("Reset lighting");lightPanel->addWidget(resetLights);lightPanel->addStretch();
+        auto *resetLights=new QPushButton("Reset lighting");lightPanel->addWidget(resetLights);
+        auto *shadowHeading=new QLabel("Cast shadows");shadowHeading->setStyleSheet("font-weight: bold;");
+        lightPanel->addWidget(shadowHeading);
+        auto *shadowForm=new QFormLayout;lightPanel->addLayout(shadowForm);
+        shadowEnabled=new QCheckBox("Enable cast shadows");shadowForm->addRow(shadowEnabled);
+        shadowBackdrop=new QCheckBox("Cast onto background");shadowForm->addRow(shadowBackdrop);
+        shadowColour=new QPushButton;shadowForm->addRow("Shadow colour",shadowColour);
+        shadowOpacity=slider(shadowForm,"Opacity %",0,100,65);
+        shadowSoftness=slider(shadowForm,"Softness %",0,100,30);
+        shadowDistance=slider(shadowForm,"Distance %",0,100,12);
+        shadowDistance->setToolTip("Distance between the artwork and the backdrop. Does not move the text or panel.");
+        shadowAzimuth=slider(shadowForm,"Azimuth °",-75,75,-32);
+        shadowElevation=slider(shadowForm,"Elevation °",-75,75,28);
+        auto *shadowHint=new QLabel("A separate directional shadow source casts from the actual 3D mesh, including onto boards and through holes. Background shadows retain alpha when exported.");
+        shadowHint->setWordWrap(true);lightPanel->addWidget(shadowHint);
+        auto *resetShadows=new QPushButton("Reset shadows");lightPanel->addWidget(resetShadows);lightPanel->addStretch();
+        auto bindShadow=[&](QSlider *control,int ShadowSettings::*member){
+            connect(control,&QSlider::valueChanged,this,[this,member](int value){
+                if(lightSync)return;
+                view->lighting.shadows.*member=value;view->update();queueHistoryCheckpoint();
+            });
+        };
+        bindShadow(shadowOpacity,&ShadowSettings::opacity);bindShadow(shadowSoftness,&ShadowSettings::softness);
+        bindShadow(shadowDistance,&ShadowSettings::distance);bindShadow(shadowAzimuth,&ShadowSettings::azimuth);
+        bindShadow(shadowElevation,&ShadowSettings::elevation);
+        connect(shadowEnabled,&QCheckBox::toggled,this,[this](bool on){
+            if(lightSync)return;
+            view->lighting.shadows.enabled=on;refreshLighting();view->update();queueHistoryCheckpoint();
+        });
+        connect(shadowBackdrop,&QCheckBox::toggled,this,[this](bool on){
+            if(lightSync)return;
+            view->lighting.shadows.backdrop=on;refreshLighting();view->update();queueHistoryCheckpoint();
+        });
+        connect(shadowColour,&QPushButton::clicked,this,[this]{
+            const QColor c=QColorDialog::getColor(view->lighting.shadows.colour,this,"Shadow colour");
+            if(c.isValid()){view->lighting.shadows.colour=QColor(c.name());refreshLighting();view->update();queueHistoryCheckpoint();}
+        });
+        connect(resetShadows,&QPushButton::clicked,this,[this]{view->lighting.shadows=ShadowSettings{};refreshLighting();view->update();queueHistoryCheckpoint();});
         connect(lightSelector,&QComboBox::currentIndexChanged,this,[this](int i){
             if(i<0)return;
             view->selectedLight=i;refreshLighting();view->refreshLights();
@@ -1247,7 +1448,7 @@ public:
             if(chosen.isValid())setLightColour(chosen);
         });
         connect(handles,&QCheckBox::toggled,this,[this](bool on){view->setLightHandles(on&&toolbox->currentIndex()==5&&dock->isVisible());});
-        connect(resetLights,&QPushButton::clicked,this,[this]{view->setLighting(defaultLighting());});
+        connect(resetLights,&QPushButton::clicked,this,[this]{auto rig=defaultLighting();rig.shadows=view->lighting.shadows;view->setLighting(rig);queueHistoryCheckpoint();});
         connect(view,&Viewport::lightSelected,this,[this](int i){lightSelector->setCurrentIndex(i);refreshLighting();});
         connect(view,&Viewport::lightingChanged,this,[this]{refreshLighting();});
         refreshLighting();
@@ -2315,6 +2516,86 @@ public:
         qInfo()<<"Advanced materials passed: five finishes, gloss/roughness, metallic and reflections, real partial-alpha PNG, refraction, mixed text and native file round trip.";
         return true;
     }
+    bool checkShadowWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Shadow QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(1,0);designButtons[0]->click();selectInspector(5);
+        handles->setChecked(false);view->finish=SurfaceFinish::Classic;view->background=QColor("#d9dce3");
+        view->rx=5;view->ry=-12;view->rz=0;view->fit();settle();checkpointHistory();
+        RasterOptions opt;opt.size={960,540};opt.transparent=true;opt.meshQuality=int(MeshQuality::Ultra);
+        const auto plain=view->renderExport(opt);
+        if(!plain.error.isEmpty()||plain.image.isNull()||view->lighting.shadows.enabled)return fail("unshadowed export/default");
+        const auto before=nativeProjectState(captureProject());
+        shadowEnabled->setChecked(true);settle();checkpointHistory();
+        const auto after=nativeProjectState(captureProject());
+        if(before==after||!view->lighting.shadows.enabled||!undoAction->isEnabled())return fail("enable control/history");
+        undoAction->trigger();settle();
+        if(nativeProjectState(captureProject())!=before||shadowEnabled->isChecked())return fail("shadow undo");
+        redoAction->trigger();settle();
+        if(nativeProjectState(captureProject())!=after||!shadowEnabled->isChecked())return fail("shadow redo");
+        shadowDistance->setValue(38);shadowAzimuth->setValue(-35);shadowElevation->setValue(23);
+        shadowOpacity->setValue(82);shadowSoftness->setValue(36);settle();
+        const auto soft=view->renderExport(opt);
+        if(!soft.error.isEmpty()||soft.image.isNull()||soft.image==plain.image)return fail("soft shadows");
+        int shadowPixels=0,clearPixels=0;float ma=0;
+        for(int y=0;y<opt.size.height();++y)for(int x=0;x<opt.size.width();++x){
+            const int a=qAlpha(soft.image.pixel(x,y));
+            if(qAlpha(plain.image.pixel(x,y))==0&&a>8&&a<255){++shadowPixels;ma=std::max(ma,float(a));}
+            if(a==0)++clearPixels;
+        }
+        if(shadowPixels<100||clearPixels<100||ma<50)return fail("transparent shadow coverage");
+        if(!soft.image.save(path("soft-shadow-alpha.png")))return fail("alpha evidence");
+        shadowAzimuth->setValue(35);settle();
+        const auto reversed=view->renderExport(opt);
+        if(!reversed.error.isEmpty()||reversed.image==soft.image)return fail("shadow direction");
+        shadowSoftness->setValue(0);settle();
+        const auto hard=view->renderExport(opt);
+        if(!hard.error.isEmpty()||hard.image==reversed.image)return fail("hard/soft control");
+        shadowOpacity->setValue(0);settle();
+        const auto zero=view->renderExport(opt);
+        if(!zero.error.isEmpty()||zero.image!=plain.image)return fail("zero opacity must preserve original");
+        shadowOpacity->setValue(82);shadowSoftness->setValue(36);shadowBackdrop->setChecked(false);settle();
+        const auto noBackdrop=view->renderExport(opt);
+        if(!noBackdrop.error.isEmpty()||noBackdrop.image.isNull())return fail("no backdrop rendering");
+        for(int y=0;y<opt.size.height();++y)for(int x=0;x<opt.size.width();++x)
+            if(qAlpha(plain.image.pixel(x,y))==0&&qAlpha(noBackdrop.image.pixel(x,y))>0)return fail("backdrop toggle alpha");
+        // Board shadows must remain even with the backdrop disabled.
+        designButtons[2]->click();selectInspector(5);view->geometry.design.colour=QColor("#d9a750");
+        view->geometry.design.finish=int(SurfaceFinish::Classic);view->color=QColor("#eae5d3");view->flank=QColor("#b4a38e");
+        view->rebuild();view->fit();settle();shadowEnabled->setChecked(false);settle();
+        const auto boardPlain=view->renderExport(opt);
+        shadowEnabled->setChecked(true);settle();
+        const auto board=view->renderExport(opt);
+        if(!board.error.isEmpty()||board.image.isNull()||!boardPlain.error.isEmpty()||boardPlain.image.isNull())return fail("board rendering");
+        int changedPixels=0;
+        for(int y=0;y<opt.size.height();++y)for(int x=0;x<opt.size.width();++x){
+            const auto a=boardPlain.image.pixel(x,y),b=board.image.pixel(x,y);
+            if(qAlpha(a)==255&&qAlpha(b)==255&&qGray(a)-qGray(b)>12)++changedPixels;
+        }
+        if(changedPixels<100)return fail("no cast shadow on opaque surfaces");
+        if(!board.image.save(path("raised-board-shadow.png")))return fail("board evidence");
+        shadowBackdrop->setChecked(true);shadowAzimuth->setValue(-30);settle();
+        // Tile partitions must not change the light projection / alpha.
+        opt.size={1024,576};
+        const auto tiledA=view->renderExport(opt,nullptr,256),tiledB=view->renderExport(opt,nullptr,512);
+        if(!tiledA.error.isEmpty()||!tiledB.error.isEmpty()||tiledA.image.isNull()||tiledB.image.isNull())return fail("tiled shadow export");
+        qint64 different=0;
+        for(int y=0;y<opt.size.height();++y)for(int x=0;x<opt.size.width();++x){
+            const auto a=tiledA.image.pixel(x,y),b=tiledB.image.pixel(x,y);
+            if(std::max({std::abs(qRed(a)-qRed(b)),std::abs(qGreen(a)-qGreen(b)),std::abs(qBlue(a)-qBlue(b)),std::abs(qAlpha(a)-qAlpha(b))})>12)++different;
+        }
+        if(different*1000>qint64(opt.size.width())*opt.size.height()*3)return fail("tiled shadow continuity");
+        const auto state=nativeProjectState(captureProject());
+        const auto project=path("cast-shadows.rbsb3d");
+        if(!saveNativeTo(project,false)||!openNative(project,false)||nativeProjectState(captureProject())!=state||
+           !shadowEnabled->isChecked()||shadowAzimuth->value()!=-30||shadowSoftness->value()!=36)return fail("shadow project save/reopen");
+        settle();
+        if(!grab().save(path("shadow-workspace.png")))return fail("workspace evidence");
+        qInfo()<<"Cast shadow QA passed: controls, undo/redo, transparency, direction, softness, zero opacity, board surfaces, tile continuity and project persistence."<<"Partial alpha pixels:"<<shadowPixels<<"Surface pixels:"<<changedPixels<<"Tile differences:"<<different;
+        return true;
+    }
     bool checkLightingWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Lighting QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -3017,7 +3298,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.6.0 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.7.0 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -3192,6 +3473,9 @@ private:
     QCheckBox *lightEnabled=nullptr,*handles=nullptr;
     QPushButton *lightColour=nullptr;
     QSlider *lightPower=nullptr,*lightAzimuth=nullptr,*lightElevation=nullptr,*ambientPower=nullptr;
+    QCheckBox *shadowEnabled=nullptr,*shadowBackdrop=nullptr;
+    QPushButton *shadowColour=nullptr;
+    QSlider *shadowOpacity=nullptr,*shadowSoftness=nullptr,*shadowDistance=nullptr,*shadowAzimuth=nullptr,*shadowElevation=nullptr;
     bool lightSync=false;
     DirectionalLight &currentLight(){return view->lighting.lights[size_t(std::clamp(view->selectedLight,0,2))];}
     void setLightColour(const QColor &colour){
@@ -3212,6 +3496,18 @@ private:
         const bool dark=colour.red()*.299+colour.green()*.587+colour.blue()*.114<130;
         lightColour->setStyleSheet(QString("background:%1;color:%2;border:1px solid palette(mid);padding:5px;border-radius:3px;")
             .arg(colour.name(),dark?"white":"black"));
+        if(shadowEnabled){
+            const auto &sh=view->lighting.shadows;
+            shadowEnabled->setChecked(sh.enabled);shadowBackdrop->setChecked(sh.backdrop);
+            shadowOpacity->setValue(sh.opacity);shadowSoftness->setValue(sh.softness);shadowDistance->setValue(sh.distance);
+            shadowAzimuth->setValue(sh.azimuth);shadowElevation->setValue(sh.elevation);
+            shadowColour->setText(sh.colour.name().toUpper());
+            shadowColour->setStyleSheet(QString("background:%1;color:%2;border:1px solid palette(mid);padding:5px;border-radius:3px;")
+                .arg(sh.colour.name(),sh.colour.lightnessF()>.5?"#101010":"#ffffff"));
+            shadowBackdrop->setEnabled(sh.enabled);shadowColour->setEnabled(sh.enabled);
+            for(auto *slider:{shadowOpacity,shadowSoftness,shadowAzimuth,shadowElevation})slider->setEnabled(sh.enabled);
+            shadowDistance->setEnabled(sh.enabled&&sh.backdrop);
+        }
         lightSync=false;
     }
     QList<QImage> previewCache;
@@ -3576,6 +3872,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--material-smoke")){
         const int i=args.indexOf("--material-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkMaterialWorkspace(args.value(i+1))?0:17);});
+    }
+    if(args.contains("--shadow-smoke")){
+        const int i=args.indexOf("--shadow-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkShadowWorkspace(args.value(i+1))?0:21);});
     }
     if(args.contains("--lighting-smoke")){
         const int i=args.indexOf("--lighting-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkLightingWorkspace(args.value(i+1))?0:14);});

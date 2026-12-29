@@ -11,7 +11,7 @@
 #include <algorithm>
 
 namespace {
-constexpr int MaxBytes=48*1024*1024, MaxTextUnits=20000, FormatVersion=6;
+constexpr int MaxBytes=48*1024*1024, MaxTextUnits=20000, FormatVersion=7;
 const QString FormatId="RBSB-3D-Maker";
 QJsonValue rgba(const QColor &colour){
     if(!colour.isValid())return QJsonValue(QJsonValue::Null);
@@ -140,8 +140,8 @@ static QByteArray serializeProject(const NativeProject &p,bool embedAssets){
         {"azimuth",double(light.azimuth)},{"elevation",double(light.elevation)},{"intensity",double(light.intensity)},
         {"colour",rgba(light.colour)},{"enabled",light.enabled}});
     QJsonArray panelColours;for(const auto &c:g.design.surfaceOverrides)panelColours.append(rgba(c));
-    const QJsonObject root{
-        {"format",FormatId},{"version",int(g.design.shape)<4?5:FormatVersion},{"text",p.text},
+    QJsonObject root{
+        {"format",FormatId},{"version",p.lighting.shadows==ShadowSettings{}?(int(g.design.shape)<4?5:6):FormatVersion},{"text",p.text},
         {"font",QJsonObject{{"family",p.font.family()},{"weight",int(p.font.weight())},{"italic",p.font.italic()}}},
         {"geometry",QJsonObject{{"depth",double(g.depth)},{"bevelWidth",double(g.bevelWidth)},{"profile",g.profile},
             {"tracking",double(g.tracking)},{"lineSpacing",double(g.lineSpacing)},{"align",int(g.align)},{"quality",int(g.quality)},{"runs",runs}}},
@@ -156,6 +156,10 @@ static QByteArray serializeProject(const NativeProject &p,bool embedAssets){
         {"camera",QJsonObject{{"angles",vector3(p.angles)},{"fitAngles",vector3(p.fitAngles)},{"zoom",double(p.zoom)},
             {"pan",QJsonArray{p.pan.x(),p.pan.y()}}}}
     };
+    const auto &sh=p.lighting.shadows;
+    if(!(sh==ShadowSettings{}))root["shadows"]=QJsonObject{
+        {"enabled",sh.enabled},{"backdrop",sh.backdrop},{"opacity",sh.opacity},{"softness",sh.softness},
+        {"distance",sh.distance},{"azimuth",sh.azimuth},{"elevation",sh.elevation},{"colour",rgba(sh.colour)}};
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }
 
@@ -170,7 +174,7 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
     const auto root=doc.object();
     if(root.value("format").toString()!=FormatId){error="Not an RBSB 3D Maker project.";return false;}
     const auto version=root.value("version");
-    if(!version.isDouble()||(version.toDouble()!=1&&version.toDouble()!=2&&version.toDouble()!=3&&version.toDouble()!=4&&version.toDouble()!=5&&version.toDouble()!=FormatVersion)){
+    if(!version.isDouble()||(version.toDouble()!=1&&version.toDouble()!=2&&version.toDouble()!=3&&version.toDouble()!=4&&version.toDouble()!=5&&version.toDouble()!=6&&version.toDouble()!=FormatVersion)){
         error="Unsupported RBSB project version. Open it with a compatible version of RBSB 3D Maker.";return false;
     }
     Reader r;NativeProject p;
@@ -259,6 +263,18 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
             float(r.real(light.value("elevation"),"light.elevation",-90,90)),float(r.real(light.value("intensity"),"light.intensity",0,2)),
             r.colour(light.value("colour"),"light.colour"),r.boolean(light.value("enabled"),"light.enabled")};
     }
+    if(version.toInt()>=7){
+        const auto sh=r.object(root.value("shadows"),"shadows");
+        auto &v=p.lighting.shadows;
+        v.enabled=r.boolean(sh.value("enabled"),"shadows.enabled");
+        v.backdrop=r.boolean(sh.value("backdrop"),"shadows.backdrop");
+        v.opacity=r.integer(sh.value("opacity"),"shadows.opacity",0,100);
+        v.softness=r.integer(sh.value("softness"),"shadows.softness",0,100);
+        v.distance=r.integer(sh.value("distance"),"shadows.distance",0,100);
+        v.azimuth=r.integer(sh.value("azimuth"),"shadows.azimuth",-75,75);
+        v.elevation=r.integer(sh.value("elevation"),"shadows.elevation",-75,75);
+        v.colour=r.colour(sh.value("colour"),"shadows.colour");
+    }
     const auto camera=r.object(root.value("camera"),"camera");
     p.angles=r.angles(camera.value("angles"),"camera.angles");p.fitAngles=r.angles(camera.value("fitAngles"),"camera.fitAngles");
     p.zoom=float(r.real(camera.value("zoom"),"camera.zoom",double(.3f),4));
@@ -326,9 +342,18 @@ int nativeProjectTest(){
         NativeProject previous=p;QString reason;
         return !decodeNativeProject(bad,previous,reason)&&!reason.isEmpty()&&encodeNativeProject(previous)==bytes;
     };
-    auto changed=root;changed["version"]=7;
+    auto changed=root;changed["version"]=8;
     if(!reject(QJsonDocument(changed).toJson())||!reject(bytes.left(bytes.size()/2))||!reject("{}")||
        !reject(QByteArray(MaxBytes+1,'x')))return fail("corrupt/foreign/future/oversized input");
+    auto shadowed=p;shadowed.lighting.shadows={true,false,78,54,35,42,-21,QColor("#302544")};
+    const auto shadowBytes=encodeNativeProject(shadowed);
+    if(QJsonDocument::fromJson(shadowBytes).object().value("version").toInt()!=7||
+       !decodeNativeProject(shadowBytes,restored,error)||encodeNativeProject(restored)!=shadowBytes||
+       !(restored.lighting.shadows==shadowed.lighting.shadows))return fail("schema seven shadow round trip");
+    auto badShadow=QJsonDocument::fromJson(shadowBytes).object();auto settings=badShadow.value("shadows").toObject();
+    settings["softness"]=101;badShadow["shadows"]=settings;
+    if(!reject(QJsonDocument(badShadow).toJson())||!decodeNativeProject(bytes,restored,error)||
+       !(restored.lighting.shadows==ShadowSettings{}))return fail("shadow range and legacy defaults");
     // A genuine version-one payload has no advanced material object.
     auto old=root;old["version"]=1;old.remove("design");auto oldSurface=old.value("surface").toObject();
     oldSurface.remove("advanced");oldSurface.remove("textures");oldSurface["finish"]=int(SurfaceFinish::SatinMetal);old["surface"]=oldSurface;
