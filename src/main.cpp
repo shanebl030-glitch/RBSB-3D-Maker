@@ -82,6 +82,18 @@ struct RasterRenderResult{
     int samples=0;
     MeshQuality quality=MeshQuality::High;
 };
+class LightOverlay final : public QWidget {
+public:
+    LightOverlay(QWidget *parent,std::function<void(QPainter&)> draw):QWidget(parent),paint(std::move(draw)){
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);setAttribute(Qt::WA_TranslucentBackground);
+        setAutoFillBackground(false);hide();
+    }
+protected:
+    void paintEvent(QPaintEvent*)override{QPainter p(this);paint(p);}
+private:
+    std::function<void(QPainter&)> paint;
+};
 class Viewport final : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
     Q_OBJECT
 public:
@@ -93,8 +105,13 @@ public:
     LightingRig lighting=defaultLighting();
     bool showLightHandles=false;
     int selectedLight=0;
-    void setLighting(const LightingRig &r){lighting=r;emit lightingChanged();update();}
-    void setLightHandles(bool on){showLightHandles=on;if(!on)dragLight=-1;update();}
+    void refreshLights(){if(lightOverlay)lightOverlay->update();update();}
+    void setLighting(const LightingRig &r){lighting=r;emit lightingChanged();refreshLights();}
+    void setLightHandles(bool on){
+        showLightHandles=on;if(!on)dragLight=-1;
+        if(lightOverlay){lightOverlay->setVisible(on);if(on)lightOverlay->raise();}
+        refreshLights();
+    }
     QPointF lightHandlePosition(int i)const{
         const auto d=lighting.lights[size_t(i)].direction();
         return lightCenter()+QPointF(d.x(),-d.y())*lightRadius();
@@ -120,6 +137,7 @@ public:
     QString failure;
     explicit Viewport(QWidget *parent=nullptr):QOpenGLWidget(parent) {
         setMinimumSize(320,240); setFocusPolicy(Qt::StrongFocus);
+        lightOverlay=new LightOverlay(this,[this](QPainter &p){paintLightHandles(p);});lightOverlay->setGeometry(rect());
     }
     ~Viewport() override {
         if(ready && context() && context()->isValid()) {
@@ -329,7 +347,10 @@ FragColor=vec4(clamp(c,0.0,1.0),1);
         }
         const qreal dpr=devicePixelRatioF();
         drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting);
-        if(showLightHandles)paintLightHandles();
+    }
+    void resizeEvent(QResizeEvent *e) override{
+        QOpenGLWidget::resizeEvent(e);
+        if(lightOverlay){lightOverlay->setGeometry(rect());lightOverlay->raise();}
     }
     void mousePressEvent(QMouseEvent *e) override {
         last=e->position();
@@ -341,7 +362,7 @@ FragColor=vec4(clamp(c,0.0,1.0),1);
             }
             if(hit>=0){
                 selectedLight=dragLight=hit;dragRear=lighting.lights[size_t(hit)].direction().z()<0;
-                emit lightSelected(hit);update();e->accept();return;
+                emit lightSelected(hit);refreshLights();e->accept();return;
             }
         }
     }
@@ -355,7 +376,7 @@ FragColor=vec4(clamp(c,0.0,1.0),1);
                 const bool rear=dragRear!=bool(e->modifiers()&Qt::ShiftModifier);
                 const float sz=std::sqrt(std::max(0.f,1.f-sx*sx-sy*sy))*(rear?-1.f:1.f);
                 lighting.lights[size_t(dragLight)].setDirection({sx,sy,sz});
-                emit lightingChanged();update();last=e->position();e->accept();return;
+                emit lightingChanged();refreshLights();last=e->position();e->accept();return;
             }
             auto delta=e->position()-last;
             rx=std::remainder(rx+float(delta.y())*.5f,360.f);
@@ -370,13 +391,16 @@ FragColor=vec4(clamp(c,0.0,1.0),1);
         emit orientationChanged();update();e->accept();
     }
 private:
+    LightOverlay *lightOverlay=nullptr;
     int dragLight=-1;
     bool dragRear=false;
     QPointF lightCenter()const{return QPointF(width()*.5,height()*.5);}
     qreal lightRadius()const{return std::max(20.,std::min(width()*.43,height()*.43));}
-    void paintLightHandles(){
-        // Editor-only overlay. The offscreen export path never calls this.
-        QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);
+    void paintLightHandles(QPainter &painter){
+        // A transparent native child widget is composited over the GL view.
+        // It never paints into the artwork's framebuffer.
+        if(!showLightHandles)return;
+        painter.setRenderHint(QPainter::Antialiasing);
         const QPointF center=lightCenter();const qreal radius=lightRadius();
         painter.setPen(QPen(QColor(130,170,185,75),1,Qt::DashLine));
         painter.setBrush(Qt::NoBrush);painter.drawEllipse(center,radius,radius);
@@ -666,22 +690,27 @@ public:
         auto *resetLights=new QPushButton("Reset lighting");lightPanel->addWidget(resetLights);lightPanel->addStretch();
         connect(lightSelector,&QComboBox::currentIndexChanged,this,[this](int i){
             if(i<0)return;
-            view->selectedLight=i;refreshLighting();view->update();
+            view->selectedLight=i;refreshLighting();view->refreshLights();
         });
         connect(lightEnabled,&QCheckBox::toggled,this,[this](bool enabled){
-            if(lightSync)return;currentLight().enabled=enabled;view->update();
+            if(lightSync)return;
+            currentLight().enabled=enabled;view->refreshLights();
         });
         connect(lightPower,&QSlider::valueChanged,this,[this](int value){
-            if(lightSync)return;currentLight().intensity=value/100.f;view->update();
+            if(lightSync)return;
+            currentLight().intensity=value/100.f;view->refreshLights();
         });
         connect(lightAzimuth,&QSlider::valueChanged,this,[this](int value){
-            if(lightSync)return;currentLight().azimuth=value;view->update();
+            if(lightSync)return;
+            currentLight().azimuth=value;view->refreshLights();
         });
         connect(lightElevation,&QSlider::valueChanged,this,[this](int value){
-            if(lightSync)return;currentLight().elevation=value;view->update();
+            if(lightSync)return;
+            currentLight().elevation=value;view->refreshLights();
         });
         connect(ambientPower,&QSlider::valueChanged,this,[this](int value){
-            if(lightSync)return;view->lighting.ambient=value/100.f;view->update();
+            if(lightSync)return;
+            view->lighting.ambient=value/100.f;view->refreshLights();
         });
         connect(lightColour,&QPushButton::clicked,this,[this]{
             const QColor chosen=QColorDialog::getColor(currentLight().colour,this,"Light colour",QColorDialog::DontUseNativeDialog);
@@ -886,14 +915,15 @@ public:
         view->setLighting(rig);settle();
         RasterOptions opt;opt.size={480,270};opt.transparent=true;
         auto withHandles=view->renderExport(opt);
-        const auto marked=view->grabFramebuffer();settle();
+        settle();const auto marked=view->grab().toImage();
         if(!grab().save(QDir(folder).filePath("lighting-workspace.png")))return fail("workspace screenshot");
         handles->setChecked(false);settle();
         auto withoutHandles=view->renderExport(opt);
-        const auto clean=view->grabFramebuffer();
+        settle();const auto clean=view->grab().toImage();
         if(!withHandles.error.isEmpty()||!withoutHandles.error.isEmpty()||
-           withHandles.image.isNull()||withHandles.image!=withoutHandles.image||marked==clean||
-           marked.isNull()||clean.isNull())return fail("editor overlay contaminated export or not visible");
+           withHandles.image.isNull()||withHandles.image!=withoutHandles.image)
+            return fail("export changed with editor handles");
+        if(marked.isNull()||clean.isNull()||marked==clean)return fail("editor handles not painted");
         // Every finish must respond to all three real lights. Render in
         // isolation to catch a disconnected light or shader branch.
         auto lightSum=[](const QImage &im){
@@ -1214,7 +1244,7 @@ private:
     void setLightColour(const QColor &colour){
         if(!colour.isValid())return;
         currentLight().colour=colour.toRgb();currentLight().colour.setAlpha(255);
-        refreshLighting();view->update();
+        refreshLighting();view->refreshLights();
     }
     void refreshLighting(){
         if(!lightSelector||lightSync)return;
