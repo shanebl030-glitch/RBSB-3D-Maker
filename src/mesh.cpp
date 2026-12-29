@@ -74,21 +74,113 @@ CornerNormal corner(const Path &p,size_t i){
 }
 using XYKey=std::pair<cInt,cInt>;
 using RingNormals=std::map<XYKey,CornerNormal>;
-RingNormals contourNormals(const Paths &paths){
+
+// A small bounding-volume hierarchy indexes the *original* glyph contour.
+// Inset paths can introduce short, irregular miter edges; derive their
+// shading direction from the nearest original edge instead.
+class SourceNormalField {
+    struct Edge {
+        QPointF a,b;
+        QVector3D na,nb;
+    };
+    struct Node {
+        double minX=1e9,maxX=-1e9,minY=1e9,maxY=-1e9;
+        size_t begin=0,end=0;
+        int left=-1,right=-1;
+    };
+    std::vector<Edge> edges;
+    std::vector<Node> nodes;
+    int build(size_t begin,size_t end){
+        Node n;n.begin=begin;n.end=end;
+        for(size_t i=begin;i<end;++i){
+            const auto &e=edges[i];
+            n.minX=std::min(n.minX,std::min(e.a.x(),e.b.x()));n.maxX=std::max(n.maxX,std::max(e.a.x(),e.b.x()));
+            n.minY=std::min(n.minY,std::min(e.a.y(),e.b.y()));n.maxY=std::max(n.maxY,std::max(e.a.y(),e.b.y()));
+        }
+        const int index=int(nodes.size());nodes.push_back(n);
+        if(end-begin>8){
+            const bool x=n.maxX-n.minX>=n.maxY-n.minY;const size_t middle=begin+(end-begin)/2;
+            std::nth_element(edges.begin()+ptrdiff_t(begin),edges.begin()+ptrdiff_t(middle),edges.begin()+ptrdiff_t(end),
+                [x](const Edge &a,const Edge &b){return x?a.a.x()+a.b.x()<b.a.x()+b.b.x():a.a.y()+a.b.y()<b.a.y()+b.b.y();});
+            const int l=build(begin,middle),r=build(middle,end);nodes[size_t(index)].left=l;nodes[size_t(index)].right=r;
+        }
+        return index;
+    }
+    static double boundDistance(const Node &n,QPointF p){
+        const double dx=std::max({n.minX-p.x(),0.0,p.x()-n.maxX}),dy=std::max({n.minY-p.y(),0.0,p.y()-n.maxY});
+        return dx*dx+dy*dy;
+    }
+    struct Hit{double distance=std::numeric_limits<double>::infinity();QVector3D primary,secondary;bool hasSecondary=false;};
+    static constexpr double tie=1e-6; // normalized distance, same order as Clipper quantization
+    void nearest(int index,QPointF p,Hit &hit)const{
+        const auto &n=nodes[size_t(index)];
+        const double limit=std::sqrt(hit.distance)+tie;
+        if(boundDistance(n,p)>limit*limit)return;
+        if(n.left>=0){
+            const bool leftFirst=boundDistance(nodes[size_t(n.left)],p)<boundDistance(nodes[size_t(n.right)],p);
+            nearest(leftFirst?n.left:n.right,p,hit);nearest(leftFirst?n.right:n.left,p,hit);return;
+        }
+        for(size_t i=n.begin;i<n.end;++i){
+            const auto &e=edges[i];const auto d=e.b-e.a;
+            const auto t=std::clamp(QPointF::dotProduct(p-e.a,d)/QPointF::dotProduct(d,d),0.0,1.0);
+            const auto v=p-(e.a+t*d);const auto dist=QPointF::dotProduct(v,v);
+            const auto direction=unitNormal(e.na*float(1-t)+e.nb*float(t));
+            if(dist<hit.distance){
+                const bool tied=std::sqrt(hit.distance)-std::sqrt(dist)<=tie;
+                if(tied){hit.secondary=hit.primary;hit.hasSecondary=true;}else hit.hasSecondary=false;
+                hit.primary=direction;hit.distance=dist;
+            }else if(std::sqrt(dist)-std::sqrt(hit.distance)<=tie){
+                if(!hit.hasSecondary||QVector3D::dotProduct(hit.primary,direction)<QVector3D::dotProduct(hit.primary,hit.secondary)){
+                    hit.secondary=direction;hit.hasSecondary=true;
+                }
+            }
+        }
+    }
+public:
+    explicit SourceNormalField(const Paths &paths){
+        for(const auto &p:paths)for(size_t i=0;i<p.size();++i){
+            const size_t j=(i+1)%p.size();
+            if(p[i]==p[j])continue;
+            const auto n=edgeNormal(p[i],p[j]);
+            edges.push_back({QPointF(p[i].X/units,p[i].Y/units),QPointF(p[j].X/units,p[j].Y/units),
+                             corner(p,i).forFace(n),corner(p,j).forFace(n)});
+        }
+        if(!edges.empty())build(0,edges.size());
+    }
+    CornerNormal at(QPointF p)const{
+        if(nodes.empty())return {{1,0,0},{1,0,0}};
+        Hit h;nearest(0,p,h);
+        return {h.primary,h.hasSecondary?h.secondary:h.primary};
+    }
+};
+RingNormals contourNormals(const Paths &paths,const SourceNormalField *source=nullptr){
     RingNormals result;
-    for(const auto &p:paths)for(size_t i=0;i<p.size();++i)
-        result.emplace(XYKey(p[i].X,p[i].Y),corner(p,i));
+    for(const auto &p:paths)for(size_t i=0;i<p.size();++i){
+        const auto pt=p[i];
+        result.emplace(XYKey(pt.X,pt.Y),source?source->at(QPointF(pt.X/units,pt.Y/units)):corner(p,i));
+    }
     return result;
 }
-QVector3D profileNormal(QVector3D p,QVector3D face,const RingNormals &normals,double slope){
-    const XYKey key{std::llround(double(p.x())*units),std::llround(double(p.y())*units)};
-    const auto it=normals.find(key);
-    // Intersections introduced by the tessellator are rare; retain their
-    // geometric normal rather than inventing a contour direction.
-    if(it==normals.end())return face;
-    const auto n=it->second.forFace(face);
+QVector3D normalFromDirection(QVector3D n,double slope){
     if(!std::isfinite(slope)||slope>1e6)return n;
     return unitNormal({float(n.x()*slope),float(n.y()*slope),1});
+}
+QVector3D profileNormal(QVector3D p,QVector3D face,const RingNormals &outer,const RingNormals &inner,
+                        float zOuter,float zInner,double slopeOuter,double slopeInner,const SourceNormalField *source){
+    const XYKey key{std::llround(double(p.x())*units),std::llround(double(p.y())*units)};
+    const auto a=outer.find(key),b=inner.find(key);
+    const bool outerCloser=std::abs(p.z()-zOuter)<=std::abs(p.z()-zInner);
+    if(a!=outer.end()&&(b==inner.end()||outerCloser))return normalFromDirection(a->second.forFace(face),slopeOuter);
+    if(b!=inner.end())return normalFromDirection(b->second.forFace(face),slopeInner);
+    // GLU may create intersection vertices. Interpolate the profile direction
+    // from the original contour so a generated point does not become faceted.
+    if(source){
+        const double t=zInner==zOuter?.5:std::clamp(double(p.z()-zOuter)/double(zInner-zOuter),0.0,1.0);
+        const double aAngle=std::atan(slopeOuter),bAngle=std::atan(slopeInner);
+        const double slope=std::tan(aAngle+(bAngle-aAngle)*t);
+        return normalFromDirection(source->at(QPointF(p.x(),p.y())).forFace(face),slope);
+    }
+    return face;
 }
 // Triangulate a cap or the planar projection of a nested bevel annulus.
 // Vertex normals are calculated from contour directions and the profile's
@@ -96,7 +188,7 @@ QVector3D profileNormal(QVector3D p,QVector3D face,const RingNormals &normals,do
 bool tessellate(const Paths &outer,float zOuter,const Paths &inner,float zInner,
                 std::vector<Vertex> &out,float surface,
                 const RingNormals *outerNormals=nullptr,const RingNormals *innerNormals=nullptr,
-                double slopeOuter=0,double slopeInner=0){
+                double slopeOuter=0,double slopeInner=0,const SourceNormalField *source=nullptr){
     TessData d;auto *t=gluNewTess();if(!t)return false;
     gluTessCallback(t,GLU_TESS_BEGIN_DATA,reinterpret_cast<_GLUfuncptr>(begin));
     gluTessCallback(t,GLU_TESS_VERTEX_DATA,reinterpret_cast<_GLUfuncptr>(vertex));
@@ -131,11 +223,7 @@ bool tessellate(const Paths &outer,float zOuter,const Paths &inner,float zInner,
         for(size_t j=0;j<3;++j){
             const auto p=positions[j];
             if(outerNormals&&innerNormals){
-                // Prefer the actual ring's XY point; elevation disambiguates
-                // very close rings near a tangent endpoint.
-                const bool isOuter=std::abs(p.z()-zOuter)<=std::abs(p.z()-zInner);
-                normals[j]=isOuter?profileNormal(p,n,*outerNormals,slopeOuter):
-                                    profileNormal(p,n,*innerNormals,slopeInner);
+                normals[j]=profileNormal(p,n,*outerNormals,*innerNormals,zOuter,zInner,slopeOuter,slopeInner,source);
             }else normals[j]={0,0,1};
             out.push_back(v(p,normals[j],surface));
         }
@@ -371,14 +459,15 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
     const float bevelHeight=std::min(w,o.depth*.45f), shoulder=top-bevelHeight;
     walls(base,shoulder,result.vertices);
     bool valid=true;
+    const SourceNormalField source(base);
     auto normalsA=contourNormals(rings.front());
     for(size_t i=1;i<rings.size();++i){
         const double ta=stops[i-1],tb=stops[i],ha=profileHeight(o.profile,ta),hb=profileHeight(o.profile,tb);
         float za=shoulder+bevelHeight*float(ha),zb=shoulder+bevelHeight*float(hb);
-        auto normalsB=contourNormals(rings[i]);
+        auto normalsB=contourNormals(rings[i],&source);
         const double secant=(hb-ha)/(tb-ta),ratio=bevelHeight/w;
         const double sa=ratio*profileDerivative(o.profile,ta,secant),sb=ratio*profileDerivative(o.profile,tb,secant);
-        if(!tessellate(rings[i-1],za,rings[i],zb,result.vertices,.4f,&normalsA,&normalsB,sa,sb)){valid=false;break;}
+        if(!tessellate(rings[i-1],za,rings[i],zb,result.vertices,.4f,&normalsA,&normalsB,sa,sb,&source)){valid=false;break;}
         normalsA=std::move(normalsB);
     }
     if(valid)valid=tessellate(rings.back(),top,{},0,result.vertices,0);
