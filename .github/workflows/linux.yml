@@ -47,6 +47,13 @@ jobs:
         run: |
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --material-smoke artifacts/materials
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project tests/legacy-v1.rbsb3d --smoke artifacts/materials/legacy-v1.png
+      - name: Independent textures, mapping, bump and embedded project assets
+        run: |
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --texture-smoke artifacts/textures
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project tests/legacy-v2.rbsb3d --smoke artifacts/textures/legacy-v2.png
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project artifacts/textures/embedded-textures.rbsb3d --smoke artifacts/textures/fresh-process.png
+      - name: Artwork-wide undo and redo with keyboard and grouped gestures
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --undo-smoke artifacts/history
       - name: Native project save, reopen, edit and render round trip
         run: |
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --project-smoke artifacts/projects
@@ -73,6 +80,9 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --lighting-smoke artifacts/installed-lighting
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --part-smoke artifacts/installed-selection
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --material-smoke artifacts/installed-materials
+          QT_QPA_PLATFORM=offscreen rbsb-3d-maker --texture-test
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --texture-smoke artifacts/installed-textures
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --undo-smoke artifacts/installed-history
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --project-smoke artifacts/installed-projects
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" rbsb-3d-maker --open-project artifacts/installed-projects/updated-copy.rbsb3d --smoke artifacts/installed-projects/fresh-process.png
           grep -F 'MimeType=application/x-rbsb3d;' /usr/share/applications/rbsb-3d-maker.desktop

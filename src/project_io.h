@@ -3,7 +3,7 @@
 #include <QByteArray>
 #include <QPointF>
 
-// Versions 1 and 2 store editable artwork data only, never executable code or assets.
+// Version 3 embeds bounded raster PNG textures; earlier versions remain readable.
 struct NativeProject {
     QString text;
     QFont font=QFont("DejaVu Sans",12,QFont::Bold);
@@ -16,6 +16,7 @@ struct NativeProject {
     QPointF pan;
 };
 QByteArray encodeNativeProject(const NativeProject &project);
+QByteArray nativeProjectState(const NativeProject &project);
 bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &error);
 bool readNativeProject(const QString &path,NativeProject &project,QString &error);
 bool writeNativeProject(const QString &path,const NativeProject &project,QString &error);
