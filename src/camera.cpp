@@ -1,0 +1,80 @@
+#include "camera.h"
+#include <QDebug>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace {
+QMatrix4x4 rotation(QVector3D a){
+    QMatrix4x4 m;
+    m.rotate(a.x(),1,0,0);m.rotate(a.y(),0,1,0);m.rotate(a.z(),0,0,1);
+    return m;
+}
+struct Bounds{
+    QVector3D low,high;
+};
+Bounds projectedBounds(QVector3D low,QVector3D high,const QMatrix4x4 &rotation){
+    const float large=std::numeric_limits<float>::max();
+    Bounds b{{large,large,large},{-large,-large,-large}};
+    for(int i=0;i<8;++i){
+        const auto p=rotation.map(QVector3D(i&1?low.x():high.x(),i&2?low.y():high.y(),i&4?low.z():high.z()));
+        b.low.setX(std::min(b.low.x(),p.x()));b.high.setX(std::max(b.high.x(),p.x()));
+        b.low.setY(std::min(b.low.y(),p.y()));b.high.setY(std::max(b.high.y(),p.y()));
+        b.low.setZ(std::min(b.low.z(),p.z()));b.high.setZ(std::max(b.high.z(),p.z()));
+    }
+    return b;
+}
+}
+CameraFrame makeCameraFrame(QVector3D minCorner,QVector3D maxCorner,
+                            QVector3D angles,QVector3D fitAngles,QSize pixels,float zoom){
+    const float width=float(std::max(1,pixels.width())),height=float(std::max(1,pixels.height()));
+    const float aspect=width/height;
+    CameraFrame frame;
+    frame.model=rotation(angles);
+    const auto reference=projectedBounds(minCorner,maxCorner,rotation(fitAngles));
+    const auto current=projectedBounds(minCorner,maxCorner,frame.model);
+    // Reference extents are recalculated for document/viewport changes,
+    // never from the current orbit. No auto-zoom during rotation.
+    frame.halfHeight=std::max(.05f,std::max((reference.high.y()-reference.low.y())*.5f,
+        (reference.high.x()-reference.low.x())*.5f/aspect))*1.12f/std::max(zoom,.1f);
+    frame.pixelsPerUnit=height/(2*frame.halfHeight);
+    const auto center=(current.low+current.high)*.5f;
+    // Depth precision adapts to the current orientation. X/Y scale does not.
+    frame.projection.ortho(center.x()-frame.halfHeight*aspect,center.x()+frame.halfHeight*aspect,
+        center.y()-frame.halfHeight,center.y()+frame.halfHeight,-current.high.z()-.05f,-current.low.z()+.05f);
+    return frame;
+}
+int cameraMathTest(){
+    auto fail=[](const char *reason){qCritical()<<"Camera regression:"<<reason;return 1;};
+    const QVector3D lo(-1,-.34f,-.24f),hi(1,.49f,.24f),ref(0,0,0);
+    const auto centre=(lo+hi)*.5f;
+    for(const auto size:{QSize(1280,720),QSize(2560,1600),QSize(800,1200),QSize(3840,2160)}){
+        const auto base=makeCameraFrame(lo,hi,ref,ref,size,1);
+        for(const auto angles:{QVector3D(0,0,0),QVector3D(0,45,0),QVector3D(0,90,0),
+                QVector3D(0,180,0),QVector3D(33,-67,15),QVector3D(89,20,0),QVector3D(-45,35,90)}){
+            const auto c=makeCameraFrame(lo,hi,angles,ref,size,1);
+            if(std::abs(c.halfHeight-base.halfHeight)>1e-6f||std::abs(c.pixelsPerUnit-base.pixelsPerUnit)>1e-4f)
+                return fail("rotation changed camera scale");
+            const auto point=c.model.map(centre);
+            const auto ndc=c.projection.map(point);
+            if(std::abs(ndc.x())>1e-5f||std::abs(ndc.y())>1e-5f)return fail("centre moved during orbit");
+            const auto px=c.projection.map(point+QVector3D(.2f,0,0));
+            const auto py=c.projection.map(point+QVector3D(0,.2f,0));
+            const float sx=(px.x()-ndc.x())*size.width()*.5f,sy=(py.y()-ndc.y())*size.height()*.5f;
+            if(std::abs(sx-sy)>.001f||std::abs(sx-c.pixelsPerUnit*.2f)>.001f)return fail("non-uniform pixel scaling");
+            for(int i=0;i<8;++i){
+                const auto v=c.projection.map(c.model.map(QVector3D(i&1?lo.x():hi.x(),i&2?lo.y():hi.y(),i&4?lo.z():hi.z())));
+                if(v.z()<-1.00001f||v.z()>1.00001f)return fail("rotation caused depth clipping");
+            }
+            const auto zoomed=makeCameraFrame(lo,hi,angles,ref,size,1.25f);
+            if(std::abs(zoomed.pixelsPerUnit/base.pixelsPerUnit-1.25f)>1e-5f)return fail("explicit zoom scale");
+        }
+    }
+    const QSize wide(1280,720);
+    const QVector3D side(0,90,0);
+    const auto fixed=makeCameraFrame(lo,hi,side,ref,wide,1);
+    const auto refitted=makeCameraFrame(lo,hi,side,side,wide,1);
+    if(refitted.pixelsPerUnit<=fixed.pixelsPerUnit*1.05f)return fail("explicit fit did not reframe skinny side");
+    qInfo()<<"Camera math passed: orbit scale, aspect, pivot, depth, zoom and explicit fit";
+    return 0;
+}

@@ -2,7 +2,7 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 2A — v0.2.5-dev
+## Stage 2A — v0.2.6-dev
 
 Development prototype, not a production release.
 
@@ -14,13 +14,17 @@ Development prototype, not a production release.
 
 Not yet implemented: remaining bevel profiles, advanced materials, textures, editable lights, shadows, vector shape import, animation, native project files, app-wide undo, and vector/animation export.
 
+## Camera and framing
+
+Rotation (mouse drag or the Tilt, Turn and Roll sliders) keeps the orthographic camera scale and zoom fixed. Natural 3D foreshortening is preserved; spinning the artwork no longer automatically enlarges it. **Fit artwork** explicitly reframes at the current angle, and **Reset view** restores the default angle and framing. A later rotation from a tightly fitted side view may extend beyond the viewport; zoom out or use Fit artwork again. Resizing the viewport adapts the stored fit reference to the new aspect ratio.
+
 ## Image export
 
 Choose **File → Export image** (Ctrl+E), or the Export image toolbar button. Render a real offscreen image at the chosen pixel dimensions; editor controls are not included.
 
 - PNG, JPEG, WebP, TIFF and BMP. PNG, WebP and TIFF support transparent backgrounds; JPEG and BMP use the current canvas background.
 - Full HD, 4K, square and 8K presets, plus custom dimensions from 64 to 8192 pixels per side (33,554,432 pixels total). Actual maximum depends on available graphics hardware and memory.
-- Fit all artwork or use the current zoom, retaining the current rotation and material colours.
+- Fit all artwork independently or use the editor's fixed fit reference and current zoom, retaining the current rotation and material colours.
 - Match the editor mesh quality or select High/Ultra independently; JPEG/WebP quality and optional multisampling. Multisampling is reduced for very large renders or hardware limits. Image encoding is local and the file is saved atomically.
 - This exports a flat raster image, not an editable native project. Native project save and additional export types are separate stages.
 

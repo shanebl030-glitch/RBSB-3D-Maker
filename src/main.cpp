@@ -3,6 +3,7 @@
 #include "tests.h"
 #include "colour_inspector.h"
 #include "image_export.h"
+#include "camera.h"
 #include <QApplication>
 #include <QMainWindow>
 #include <QOpenGLWidget>
@@ -104,8 +105,10 @@ public:
         }
     }
     void rebuild(){dirty=true;update();}
-    void reset(){rx=15;ry=-25;rz=0;zoom=1;emit orientationChanged();update();}
-    void fit(){zoom=1;emit orientationChanged();update();}
+    QVector3D angles()const{return {rx,ry,rz};}
+    QVector3D fitAngles()const{return fitReference;}
+    void reset(){rx=15;ry=-25;rz=0;fitReference=angles();zoom=1;emit orientationChanged();update();}
+    void fit(){fitReference=angles();zoom=1;emit orientationChanged();update();}
     RasterRenderResult renderExport(const RasterOptions &o){
         RasterRenderResult result;
         if(!ready||!context()||!context()->isValid()){result.error="Graphics engine is not ready.";return result;}
@@ -146,7 +149,7 @@ public:
                     r.error="No artwork could be rendered, or graphics memory is insufficient.";return r;
                 }
                 r.quality=scene.quality;
-                drawScene(exportBuffer,scene,opts,o.size,o.fit?1.f:zoom,o.transparent);
+                drawScene(exportBuffer,scene,opts,o.size,o.fit?1.f:zoom,o.transparent,o.fit?angles():fitReference);
                 r.image=fb->toImage(true);
                 if(r.image.isNull()||r.image.size()!=o.size){r.image={};r.error="The graphics engine did not return the requested image.";}
                 else{
@@ -238,7 +241,7 @@ FragColor=vec4(c,1);
             emit geometryChanged(cached.effectiveWidth,cached.count,int(cached.quality),int(cached.outlineVertices));
         }
         const qreal dpr=devicePixelRatioF();
-        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false);
+        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference);
     }
     void mousePressEvent(QMouseEvent *e) override {last=e->position();}
     void mouseMoveEvent(QMouseEvent *e) override {
@@ -266,6 +269,7 @@ private:
     QOpenGLBuffer buffer{QOpenGLBuffer::VertexBuffer};
     QOpenGLVertexArrayObject vao;
     SceneGeometry cached;
+    QVector3D fitReference{15,-25,0};
     QPointF last;
     bool uploadMesh(QOpenGLBuffer &target,const MeshOptions &options,SceneGeometry &scene){
         const auto mesh=makeTextMesh(text,font,options);
@@ -285,31 +289,18 @@ private:
         const bool ok=target.size()==bytes;
         target.release();return ok;
     }
-    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent){
+    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles){
         glViewport(0,0,pixels.width(),pixels.height());
         glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
         if(transparent)glClearColor(0,0,0,0);
         else glClearColor(background.redF(),background.greenF(),background.blueF(),1);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         if(scene.count<=0)return;
-        const float aspect=float(pixels.width())/float(std::max(pixels.height(),1));
-        QMatrix4x4 projection,model;
-        model.rotate(rx,1,0,0);model.rotate(ry,0,1,0);model.rotate(rz,0,0,1);
-        float loX=1e6f,hiX=-1e6f,loY=1e6f,hiY=-1e6f,loZ=1e6f,hiZ=-1e6f;
-        for(int i=0;i<8;++i){
-            auto p=model.map(QVector3D(i&1?scene.minCorner.x():scene.maxCorner.x(),
-                                       i&2?scene.minCorner.y():scene.maxCorner.y(),
-                                       i&4?scene.minCorner.z():scene.maxCorner.z()));
-            loX=std::min(loX,p.x());hiX=std::max(hiX,p.x());loY=std::min(loY,p.y());hiY=std::max(hiY,p.y());
-            loZ=std::min(loZ,p.z());hiZ=std::max(hiZ,p.z());
-        }
-        const float centerX=(loX+hiX)*.5f,centerY=(loY+hiY)*.5f;
-        const float half=std::max(.05f,std::max((hiY-loY)*.5f,(hiX-loX)*.5f/std::max(aspect,.01f)))*1.12f/std::max(viewZoom,.1f);
-        projection.ortho(centerX-half*aspect,centerX+half*aspect,centerY-half,centerY+half,-hiZ-.05f,-loZ+.05f);
+        const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,angles(),referenceAngles,pixels,viewZoom);
         QOpenGLVertexArrayObject::Binder binding(&vao);if(!target.bind())return;
         program.bind();
-        program.setUniformValue("mvp",projection*model);
-        program.setUniformValue("normalMatrix",model.normalMatrix());
+        program.setUniformValue("mvp",frame.projection*frame.model);
+        program.setUniformValue("normalMatrix",frame.model.normalMatrix());
         const float height=std::min(scene.effectiveWidth,opts.depth*.45f);
         program.setUniformValue("roundedBevel",opts.profile==2&&height>0);
         program.setUniformValue("bevelShoulder",opts.depth*.5f-height);
@@ -340,7 +331,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.2.5");
+        setWindowTitle("RBSB 3D Maker • Development 0.2.6");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -367,7 +358,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.5 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.6 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -483,8 +474,9 @@ public:
         connect(y,&QSlider::valueChanged,this,[this](int v){view->ry=v;view->update();});
         connect(z,&QSlider::valueChanged,this,[this](int v){view->rz=v;view->update();});
         connect(zoom,&QSlider::valueChanged,this,[this](int v){view->zoom=v/100.f;view->update();});
+        x->setToolTip("Tilt without changing camera scale.");y->setToolTip("Turn without changing camera scale.");z->setToolTip("Roll without changing camera scale.");
         connect(view,&Viewport::orientationChanged,this,[this]{refreshAngles();});
-        auto *fitButton=new QPushButton("Fit artwork");viewPanel->addWidget(fitButton);connect(fitButton,&QPushButton::clicked,view,&Viewport::fit);
+        auto *fitButton=new QPushButton("Fit artwork");fitButton->setToolTip("Fit the artwork at this angle. Rotation keeps this scale until you refit or zoom.");viewPanel->addWidget(fitButton);connect(fitButton,&QPushButton::clicked,view,&Viewport::fit);
         auto *resetButton=new QPushButton("Reset view");viewPanel->addWidget(resetButton);connect(resetButton,&QPushButton::clicked,view,&Viewport::reset);
         viewPanel->addStretch();
         connect(toolbox,&QToolBox::currentChanged,this,[this](int i){if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);});
@@ -577,6 +569,78 @@ public:
             return cyan>100&&(file.isEmpty()||grab().save(file));
         };
         return shot(1,high)&&shot(2,ultra);
+    }
+    bool checkCameraWorkspace(const QString &frontPath,const QString &turnedPath){
+        auto fail=[](const QString &why){qCritical()<<"Camera workspace failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::sendPostedEvents();QApplication::processEvents();};
+        resize(1920,1080);resizeDocks({dock},{300},Qt::Horizontal);selectInspector(4);settle();
+        if(!view->ready)return fail("graphics unavailable");
+        // A two-line original test design with a small serif tagline, as in
+        // the reported wide composition. The fonts are the installed CI fonts.
+        const QString title="RBSB",tagline="Respect Between Solid Brothers";
+        edit->blockSignals(true);edit->clear();auto c=edit->textCursor();
+        c.insertText(title+"\n",charFormat(TextStyleRun{0,5,"DejaVu Sans",100,true,false}));
+        c.insertText(tagline,charFormat(TextStyleRun{5,int(tagline.size()),"DejaVu Serif",17,true,false}));
+        edit->setTextCursor(c);edit->blockSignals(false);syncText();
+        quality->setCurrentIndex(int(MeshQuality::High));depth->setValue(24);
+        profiles->setCurrentIndex(2);bevel->setValue(5);spacing->setValue(94);
+        view->color=QColor("#e7e7e7");view->flank=QColor("#b5a02c");view->edgeColour=QColor("#b5a02c");
+        view->backColour=view->color;view->background=QColor("#080a0d");syncColours();
+        view->rx=0;view->ry=0;view->rz=0;view->fit();settle();
+        // Compare actual visible image bounds, not merely the zoom readout.
+        auto bounds=[&](const QImage &im,bool alpha){
+            int l=im.width(),r=-1,t=im.height(),b=-1;
+            const auto bg=view->background;
+            for(int y=0;y<im.height();++y)for(int x=0;x<im.width();++x){
+                const auto p=im.pixelColor(x,y);
+                const bool visible=alpha?p.alpha()>128:std::abs(p.red()-bg.red())+std::abs(p.green()-bg.green())+std::abs(p.blue()-bg.blue())>24;
+                if(visible){l=std::min(l,x);r=std::max(r,x);t=std::min(t,y);b=std::max(b,y);}
+            }
+            return r>=l&&b>=t?QRect(QPoint(l,t),QPoint(r,b)):QRect();
+        };
+        auto sameHeight=[&](QRect a,QRect b){
+            return a.height()>50&&b.height()>50&&std::abs(a.height()-b.height())<=3;
+        };
+        const auto front=view->grabFramebuffer();const auto frontBox=bounds(front,false);
+        if(frontBox.width()<300||frontBox.height()<50||(!frontPath.isEmpty()&&!grab().save(frontPath)))return fail("front evidence");
+        RasterOptions exportOptions;exportOptions.size={1280,720};exportOptions.transparent=true;
+        exportOptions.fit=false;exportOptions.meshQuality=-1;
+        const auto exportFront=view->renderExport(exportOptions);
+        if(!exportFront.error.isEmpty())return fail(exportFront.error);
+        // Exercise actual mouse orbit, not a hidden scale calculation.
+        const QPointF p(view->width()/2.,view->height()/2.),q=p+QPointF(120,0);
+        QMouseEvent press(QEvent::MouseButtonPress,p,QPointF(view->mapToGlobal(p.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent move(QEvent::MouseMove,q,QPointF(view->mapToGlobal(q.toPoint())),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease,q,QPointF(view->mapToGlobal(q.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(view,&press);QApplication::sendEvent(view,&move);QApplication::sendEvent(view,&release);settle();
+        const auto turned=view->grabFramebuffer();const auto turnedBox=bounds(turned,false);
+        if(view->angles()!=QVector3D(0,60,0)||view->fitAngles()!=QVector3D(0,0,0)||view->zoom!=1.f)
+            return fail("orbit mutated framing or zoom");
+        if(!sameHeight(frontBox,turnedBox)||turnedBox.width()>=frontBox.width()*.9f){
+            qCritical()<<"Front and turned pixel bounds"<<frontBox<<turnedBox;return fail("orbit changed vertical scale or failed to foreshorten");
+        }
+        if(!turnedPath.isEmpty()&&!grab().save(turnedPath))return fail("turned evidence");
+        const auto exportTurned=view->renderExport(exportOptions);
+        const auto exportFrontBox=bounds(exportFront.image,true),exportTurnedBox=bounds(exportTurned.image,true);
+        if(!exportTurned.error.isEmpty()||!sameHeight(exportFrontBox,exportTurnedBox))return fail("current-zoom export scale");
+        exportOptions.fit=true;
+        const auto isolatedFit=view->renderExport(exportOptions);
+        const auto fittedBox=bounds(isolatedFit.image,true);
+        if(!isolatedFit.error.isEmpty()||fittedBox.height()<exportTurnedBox.height()*1.08f||
+           view->fitAngles()!=QVector3D(0,0,0)||view->zoom!=1.f)
+            return fail("fit-all export did not independently reframe");
+        zoom->setValue(125);settle();
+        const auto enlarged=bounds(view->grabFramebuffer(),false);
+        if(std::abs(float(enlarged.height())/turnedBox.height()-1.25f)>.025f)return fail("user zoom scale");
+        // Readout rounding must not quantize a precise mouse-wheel zoom.
+        view->zoom=1.237f;refreshAngles();y->setValue(35);x->setValue(15);z->setValue(20);settle();
+        if(std::abs(view->zoom-1.237f)>1e-6f||view->fitAngles()!=QVector3D(0,0,0))return fail("slider rotation changed exact zoom");
+        view->fit();if(view->fitAngles()!=view->angles()||view->zoom!=1.f)return fail("explicit Fit reference");
+        view->reset();if(view->fitAngles()!=QVector3D(15,-25,0)||view->zoom!=1.f)return fail("reset reference");
+        qInfo()<<"Camera viewport pixel heights at 0° and 60°:"<<frontBox.height()<<turnedBox.height()
+               <<"; widths:"<<frontBox.width()<<turnedBox.width()<<"; export heights:"<<exportFrontBox.height()<<exportTurnedBox.height()
+               <<"; deliberate 125% zoom height:"<<enlarged.height();
+        return true;
     }
     bool checkExportWorkspace(const QString &folder){
         auto fail=[](const QString &s){qCritical()<<"Export smoke failed:"<<s;return false;};
@@ -707,7 +771,7 @@ public:
         view->font=project.font;view->geometry=project.geometry;quality->setCurrentIndex(int(view->geometry.quality));
         depth->setValue(qRound(project.geometry.depth*100));profiles->setCurrentIndex(project.geometry.profile);bevel->setValue(qRound(project.geometry.bevelWidth*1000));
         spacing->setValue(qRound(project.geometry.lineSpacing));track->setValue(qRound(project.geometry.tracking));align->setCurrentIndex(int(project.geometry.align));
-        view->rx=project.rx;view->ry=project.ry;view->rz=project.rz;view->zoom=1;
+        view->rx=project.rx;view->ry=project.ry;view->rz=project.rz;view->fit();
         view->color=project.face;view->flank=project.side;view->edgeColour=project.side;view->backColour=project.face;view->background=project.background;
         refreshAngles();syncColours();refreshStyleControls();syncText();
         setWindowTitle("RBSB 3D Maker • Imported "+QFileInfo(path).fileName());
@@ -793,9 +857,9 @@ private:
     }
     void refreshAngles(){
         // Signal values are connected to readouts too; view is updated from the exact imported angles afterward.
-        const float rx=view->rx,ry=view->ry,rz=view->rz;
-        x->setValue(qRound(rx));y->setValue(qRound(ry));z->setValue(qRound(rz));zoom->setValue(qRound(view->zoom*100));
-        view->rx=rx;view->ry=ry;view->rz=rz;
+        const float rx=view->rx,ry=view->ry,rz=view->rz,exactZoom=view->zoom;
+        x->setValue(qRound(rx));y->setValue(qRound(ry));z->setValue(qRound(rz));zoom->setValue(qRound(exactZoom*100));
+        view->rx=rx;view->ry=ry;view->rz=rz;view->zoom=exactZoom;
     }
     void syncColours(){
         for(int i=0;i<int(ColourTarget::Count);++i){
@@ -836,6 +900,7 @@ int main(int argc,char **argv){
     QApplication app(argc,argv);
     app.setStyle(QStyleFactory::create("Fusion"));Window::applyTheme(false);
     if(app.arguments().contains("--geometry-test"))return geometryTest();
+    if(app.arguments().contains("--camera-test"))return cameraMathTest();
     if(app.arguments().contains("--bevel-test"))return bevelTest();
     if(app.arguments().contains("--typography-test"))return typographyTest();
     if(app.arguments().contains("--import-test"))return importTest();
@@ -844,6 +909,9 @@ int main(int argc,char **argv){
     const auto args=app.arguments();
     if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
     w.show();
+    if(args.contains("--camera-smoke")){
+        const int i=args.indexOf("--camera-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkCameraWorkspace(args.value(i+1),args.value(i+2))?0:11);});
+    }
     if(args.contains("--export-smoke")){
         const int i=args.indexOf("--export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkExportWorkspace(args.value(i+1))?0:10);});
     }
