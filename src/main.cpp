@@ -446,14 +446,16 @@ public:
         bevelPanel->addWidget(profiles);
         auto *bfm=new QFormLayout;bevelPanel->addLayout(bfm);bevel=slider(bfm,"Width",0,150,35);
         view->geometry.profile=2;view->geometry.bevelWidth=.035f;
-        effective=new QLabel;effective->setWordWrap(true);bevelPanel->addWidget(effective);bevelPanel->addStretch();
+        effective=new QLabel;effective->setWordWrap(true);effective->setAlignment(Qt::AlignTop|Qt::AlignLeft);
+        effective->setMinimumHeight(effective->fontMetrics().lineSpacing()*4+8);
+        bevelPanel->addWidget(effective);bevelPanel->addStretch();
         connect(profiles,&QComboBox::currentIndexChanged,this,[this](int v){view->geometry.profile=v;view->rebuild();});
         connect(bevel,&QSlider::valueChanged,this,[this](int v){view->geometry.bevelWidth=v/1000.f;view->rebuild();});
         connect(view,&Viewport::geometryChanged,this,[this](float width,int vertices,int usedQuality,int outlineVertices){
             if(!vertices){effective->setText("No outline to display");statusBar()->showMessage("No geometry");return;}
             const bool limited=view->geometry.profile&&view->geometry.bevelWidth>width+.0001f;
             if(!view->geometry.profile)effective->setText("No bevel applied.");
-            else if(limited)effective->setText(QString("Applied width: %1 of %2.\nReduced to keep narrow strokes and letter openings intact.")
+            else if(limited)effective->setText(QString("Applied width: %1 of %2.\nReduced to protect thin strokes and letter openings.")
                 .arg(width*1000,0,'f',1).arg(view->geometry.bevelWidth*1000,0,'f',0));
             else effective->setText(QString("Applied width: %1").arg(width*1000,0,'f',1));
             effective->setToolTip("The bevel is safely reduced when the requested width would collapse a glyph's outline or holes.");
@@ -564,6 +566,7 @@ public:
         auto shot=[&](int q,const QString &file){
             quality->setCurrentIndex(q);view->rebuild();QApplication::processEvents();
             const auto im=view->grabFramebuffer();
+            QApplication::sendPostedEvents();QApplication::processEvents();
             if(im.isNull()||view->geometry.quality!=MeshQuality(q))return false;
             int cyan=0;
             for(int y=0;y<im.height();y+=4)for(int x=0;x<im.width();x+=4){
@@ -618,6 +621,15 @@ public:
             const int v=png.pixelColor(x,y).alpha();if(v>0&&v<255)++alphaEdges;
         }
         if(alphaEdges<20)return fail("transparent antialiased edges missing");
+        // The 8K preset is also rendered at native dimensions; the memory
+        // budget automatically uses single-sample rendering for this size.
+        {
+            RasterOptions eight=large;eight.size={7680,4320};eight.meshQuality=int(MeshQuality::High);
+            const auto native8k=view->renderExport(eight);
+            if(!native8k.error.isEmpty()||native8k.image.size()!=eight.size||native8k.samples>1||
+                !checkPixels(native8k.image,true,true))return fail("native 8K render: "+native8k.error);
+            qInfo()<<"Native 8K render passed"<<native8k.image.size()<<"samples"<<native8k.samples;
+        }
         // Export the other file encoders using real offscreen renders, not a
         // viewport screenshot or rescaled 4K image.
         RasterOptions small;small.size={640,480};small.meshQuality=int(MeshQuality::High);
