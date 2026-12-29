@@ -265,6 +265,115 @@ bool tessellate(const Paths &outer,float zOuter,const Paths &inner,float zInner,
     }
     return true;
 }
+// Connect each pair of corresponding contour loops with a local strip.
+// The cap still uses GLU; it is not suitable for a narrow raised band where
+// arbitrary long diagonals magnify tiny lighting differences at terminals.
+// Every projected triangle must face the same way and the strip must cover
+// exactly the expected area. If a difficult contour cannot be paired, use
+// the established annulus tessellator rather than emit a broken mesh.
+struct BandPoint {QPointF p;QVector3D direction;};
+double area2(QPointF a,QPointF b,QPointF c){
+    return (b.x()-a.x())*(c.y()-a.y())-(b.y()-a.y())*(c.x()-a.x());
+}
+double dist2(QPointF a,QPointF b){
+    const auto d=a-b;return QPointF::dotProduct(d,d);
+}
+double pairedStep(const Paths &paths,MeshQuality quality,float width){
+    const double minimum=quality==MeshQuality::Ultra?.0025:quality==MeshQuality::High?.004:.009;
+    const double maximum=quality==MeshQuality::Ultra?.015:quality==MeshQuality::High?.025:.045;
+    const double factor=quality==MeshQuality::Ultra?.18:quality==MeshQuality::High?.28:.60;
+    double step=std::clamp(double(width)*factor,minimum,maximum);
+    double perimeter=0;size_t count=0;
+    for(const auto &p:paths){
+        count+=p.size();
+        for(size_t i=0;i<p.size();++i){
+            const auto a=p[i],b=p[(i+1)%p.size()];
+            perimeter+=std::hypot(double(b.X-a.X),double(b.Y-a.Y))/units;
+        }
+    }
+    return count>=24000?10:std::max(step,perimeter/double(24000-count));
+}
+std::vector<BandPoint> sampleLoop(const Path &path,double step,const SourceNormalField &source){
+    std::vector<BandPoint> points;points.reserve(path.size());
+    for(size_t i=0;i<path.size();++i){
+        const auto a=path[i],b=path[(i+1)%path.size()];
+        const QPointF start(a.X/units,a.Y/units),end(b.X/units,b.Y/units);
+        const auto d=end-start;
+        const int pieces=std::max(1,int(std::ceil(std::hypot(d.x(),d.y())/step)));
+        for(int j=0;j<pieces;++j){
+            // Interpolating in double coordinates avoids tiny integer-grid
+            // zigzags in an otherwise perfectly straight terminal edge.
+            const QPointF p=start+d*(j/double(pieces));
+            points.push_back({p,source.at(p).forBevel()});
+        }
+    }
+    return points;
+}
+bool zipLoop(const Path &outer,const Path &inner,float za,float zb,double sa,double sb,
+             double stepA,double stepB,const SourceNormalField &source,std::vector<Vertex> &out){
+    auto a=sampleLoop(outer,stepA,source),b=sampleLoop(inner,stepB,source);
+    if(a.size()<3||b.size()<3)return false;
+    // Anchor the seam on an extremal vertex, then find its nearest point
+    // on the neighboring loop. Traversal retains each loop's orientation.
+    const auto ia=size_t(std::min_element(a.begin(),a.end(),[](const auto &u,const auto &v){
+        return u.p.x()==v.p.x()?u.p.y()<v.p.y():u.p.x()<v.p.x();
+    })-a.begin());
+    const auto ib=size_t(std::min_element(b.begin(),b.end(),[&](const auto &u,const auto &v){
+        return dist2(u.p,a[ia].p)<dist2(v.p,a[ia].p);
+    })-b.begin());
+    auto A=[&](size_t i)->const BandPoint&{return a[(ia+i)%a.size()];};
+    auto B=[&](size_t j)->const BandPoint&{return b[(ib+j)%b.size()];};
+    auto encode=[](const BandPoint &p,float z,double slope){
+        return v(QVector3D(float(p.p.x()),float(p.p.y()),z),normalFromDirection(p.direction,slope),.4f);
+    };
+    auto emitPair=[&](Vertex u,Vertex v1,Vertex w){
+        out.insert(out.end(),{u,v1,w});
+        auto mirror=[](Vertex v2){v2.pz=-v2.pz;v2.nz=-v2.nz;return v2;};
+        out.insert(out.end(),{mirror(w),mirror(v1),mirror(u)});
+    };
+    size_t i=0,j=0;double sum=0;
+    while(i<a.size()||j<b.size()){
+        const auto &p=A(i),&q=B(j);
+        const double aa=i<a.size()?area2(p.p,A(i+1).p,q.p):-1;
+        const double ab=j<b.size()?area2(p.p,B(j+1).p,q.p):-1;
+        constexpr double eps=1e-13;
+        const bool canA=i<a.size()&&aa>=-eps,canB=j<b.size()&&ab>=-eps;
+        if(!canA&&!canB)return false;
+        const bool takeA=canA&&(!canB||dist2(A(i+1).p,q.p)<=dist2(p.p,B(j+1).p));
+        if(takeA){
+            if(aa>eps){emitPair(encode(p,za,sa),encode(A(i+1),za,sa),encode(q,zb,sb));sum+=aa*.5;}
+            ++i;
+        }else{
+            if(ab>eps){emitPair(encode(p,za,sa),encode(B(j+1),zb,sb),encode(q,zb,sb));sum+=ab*.5;}
+            ++j;
+        }
+    }
+    const double expected=(Area(outer)-Area(inner))/(units*units);
+    return expected>0&&std::abs(sum-expected)<=std::max(1e-10,expected*1e-5);
+}
+bool pairedBand(const Paths &outer,float za,const Paths &inner,float zb,
+                double sa,double sb,MeshQuality quality,float width,const SourceNormalField &source,
+                std::vector<Vertex> &out){
+    if(outer.size()!=inner.size())return false;
+    const double stepA=pairedStep(outer,quality,width),stepB=pairedStep(inner,quality,width);
+    std::vector<bool> used(inner.size(),false);
+    const size_t mark=out.size();
+    for(const auto &a:outer){
+        const bool positive=Orientation(a);size_t best=inner.size();double cost=1e99;
+        for(size_t i=0;i<inner.size();++i){
+            const auto &b=inner[i];
+            if(used[i]||Orientation(b)!=positive)continue;
+            if(positive?PointInPolygon(b.front(),a)==0:PointInPolygon(a.front(),b)==0)continue;
+            const double dif=Area(a)-Area(b);
+            if(dif>0&&dif<cost){cost=dif;best=i;}
+        }
+        if(best==inner.size()||!zipLoop(a,inner[best],za,zb,sa,sb,stepA,stepB,source,out)){
+            out.resize(mark);return false;
+        }
+        used[best]=true;
+    }
+    return out.size()>mark;
+}
 void walls(const Paths &paths,float z,std::vector<Vertex> &out){
     for(const auto &poly:paths){
         if(poly.size()<3)continue;
@@ -392,40 +501,6 @@ Paths flattenPath(const QPainterPath &path,const QRectF &bounds,MeshQuality qual
 size_t outlineCount(const Paths &paths){
     size_t n=0;for(const auto &p:paths)n+=p.size();return n;
 }
-// Straight terminal edges must also have sufficient samples. GLU otherwise
-// spans entire terminal edges with long, skinny triangles, so a tiny change
-// in one corner normal becomes a visible streak across the bevel. Keep
-// these samples after offsetting (Clipper may remove collinear vertices).
-Paths refineBevelRing(const Paths &paths,MeshQuality quality,float width){
-    const double minimum=quality==MeshQuality::Ultra?.0018:quality==MeshQuality::High?.003:.009;
-    const double maximum=quality==MeshQuality::Ultra?.014:quality==MeshQuality::High?.020:.045;
-    const double factor=quality==MeshQuality::Ultra?.15:quality==MeshQuality::High?.23:.60;
-    double step=std::clamp(double(width)*factor,minimum,maximum);
-    double perimeter=0;
-    for(const auto &p:paths)for(size_t i=0;i<p.size();++i){
-        const auto a=p[i],b=p[(i+1)%p.size()];
-        perimeter+=std::hypot(double(b.X-a.X),double(b.Y-a.Y))/units;
-    }
-    const auto count=outlineCount(paths);
-    if(count>=24000)return paths;
-    step=std::max(step,perimeter/double(24000-count));
-    Paths result;result.reserve(paths.size());
-    for(const auto &p:paths){
-        Path out;out.reserve(p.size());
-        for(size_t i=0;i<p.size();++i){
-            const auto a=p[i],b=p[(i+1)%p.size()];
-            const double dx=double(b.X-a.X),dy=double(b.Y-a.Y);
-            const int n=std::max(1,int(std::ceil(std::hypot(dx,dy)/(units*step))));
-            for(int j=0;j<n;++j){
-                const double t=j/double(n);
-                const IntPoint q(std::llround(a.X+dx*t),std::llround(a.Y+dy*t));
-                if(out.empty()||out.back()!=q)out.push_back(q);
-            }
-        }
-        result.push_back(std::move(out));
-    }
-    return result;
-}
 QPainterPath shapedText(const QString &text,QFont font,const MeshOptions &options){
     font.setPixelSize(180);
     font.setLetterSpacing(QFont::PercentageSpacing,options.tracking);
@@ -537,10 +612,7 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         walls(base,top,result.vertices);return result;
     }
     const float bevelHeight=std::min(w,o.depth*.45f), shoulder=top-bevelHeight;
-    // Refine the existing topology, not the original offset calculation.
-    // Refine the shoulder wall too so its shared boundary matches exactly.
-    for(auto &ring:rings)ring=refineBevelRing(ring,quality,w);
-    walls(rings.front(),shoulder,result.vertices);
+    walls(base,shoulder,result.vertices);
     bool valid=true;
     const SourceNormalField source(base);
     auto normalsA=contourNormals(rings.front(),&source);
@@ -550,11 +622,15 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         auto normalsB=contourNormals(rings[i],&source);
         const double secant=(hb-ha)/(tb-ta),ratio=bevelHeight/w;
         const double sa=ratio*profileDerivative(o.profile,ta,secant),sb=ratio*profileDerivative(o.profile,tb,secant);
-        if(!tessellate(rings[i-1],za,rings[i],zb,result.vertices,.4f,&normalsA,&normalsB,sa,sb,&source)){valid=false;break;}
+        ++result.bevelBands;
+        if(pairedBand(rings[i-1],za,rings[i],zb,sa,sb,quality,w,source,result.vertices)){
+            ++result.pairedBevelBands;
+        }else if(!tessellate(rings[i-1],za,rings[i],zb,result.vertices,.4f,&normalsA,&normalsB,sa,sb,&source)){valid=false;break;}
         normalsA=std::move(normalsB);
     }
     if(valid)valid=tessellate(rings.back(),top,{},0,result.vertices,0);
     if(!valid){
+        result.bevelBands=result.pairedBevelBands=0;
         result.vertices.clear();
         if(!tessellate(base,top,{},0,result.vertices,0))return {};
         walls(base,top,result.vertices);return result;

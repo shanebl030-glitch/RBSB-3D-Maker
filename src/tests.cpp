@@ -181,6 +181,7 @@ int smoothTest(){
             plain.bevelWidth=width;
             const auto bevel=makeTextMesh("RBSB",font,plain);
             if(!valid(bevel.vertices)||bevel.effectiveBevel<=0||baseline<=0)return fail("RBSB rounded terminal mesh");
+            qInfo()<<"Paired terminal bands"<<int(quality)<<width<<bevel.pairedBevelBands<<"/"<<bevel.bevelBands;
             const double areaError=std::abs(projectedArea(bevel.vertices)-baseline)/baseline;
             maxAreaError=std::max(maxAreaError,areaError);
             if(areaError>.002){qCritical()<<"Projected band area error"<<areaError;return fail("overlapping or missing bevel bands");}

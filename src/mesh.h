@@ -34,6 +34,7 @@ struct MeshResult {
     float effectiveBevel = 0;
     MeshQuality effectiveQuality = MeshQuality::High;
     size_t outlineVertices = 0;
+    size_t bevelBands = 0, pairedBevelBands = 0;
 };
 QStringList bevelProfiles();
 bool bevelFieldRegression();
