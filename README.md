@@ -2,7 +2,7 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 3A — v0.3.3-dev
+## Stage 3B — v0.4.0-dev
 
 Development prototype, not a production release.
 
@@ -12,7 +12,15 @@ Development prototype, not a production release.
 - Experimental Xara 3D Maker XML `.x3d` import: editable characters and font runs, approximate size, colours, global depth, bevel and view angles. Missing fonts use the system fallback. Import warns about unsupported or approximate settings. This is not standard X3D scene import, and does not overwrite the source.
 - No production release; exact Xara appearance, imported mixed depths/materials, shadows, imported lighting, texture and animation import are pending.
 
-Not yet implemented: full physically based materials and true refraction, textures, cast shadows, vector shape import, animation, app-wide undo, and vector/animation export.
+Not yet implemented: full HDR environment maps, multi-interface/ray-traced scene refraction, textures, cast shadows, vector shape import, animation, app-wide undo, and vector/animation export.
+
+## Advanced materials
+
+Open **Materials** from the left toolbar. Five original advanced finishes complement the existing seven: polished gold, polished silver, chrome, brushed metal and glass. The metals use a directional studio environment, Fresnel response and roughness-dependent GGX highlights; the brushed finish has directional broadening and antialiased grain. Adjust Roughness (inverse of Gloss), Metallic, Reflections, Glass Transmission and Refraction (IOR 1.00–2.50). The artwork-wide advanced controls are shared by all advanced finishes; the Selection panel can still assign a finish to individual characters. Legacy finishes render with their previous shaders.
+
+Glass computes Snell-law refraction into the procedural studio environment, has a Fresnel-dependent transparent alpha channel, and composites over the selected solid background when transparency is disabled. Transparent PNG output preserves fractional alpha. This is a real-time, depth-tested single-interface preview: objects behind glass, multiple optical interfaces, dispersive caustics, and image/HDR environments are not yet supported. A locally rendered procedural studio is used instead of downloaded or embedded photos. The same rendering pipeline is used for preview and image export.
+
+Native projects saved by v0.4.0 use schema 2, including all advanced settings; existing v0.3.3 schema-1 projects open with their legacy finish IDs and default advanced settings unchanged. Earlier builds refuse schema 2 rather than silently dropping settings. Keep a v0.3.3 copy if you need to roll back.
 
 ## Editable project files
 
@@ -24,7 +32,7 @@ Save writes atomically without direct-write fallback. Opening validates format, 
 
 Select text in the Text editing panel, then open **Selection** on the left rail. Set per-selection depth (1–100), bevel profile, width (0–36), finish and independent front, extrusion, bevel, back or gradient-end colour. Each property can inherit the artwork defaults; clearing the selection's overrides does not change its fonts or characters. Unselected text cannot be modified by these controls. **Extrude** now automatically targets the highlighted text, including single letters and mixed-depth selections, with a scope label and an inherited-depth reset. With nothing highlighted, the same slider changes the artwork default; existing explicit depth overrides are preserved. Bevel and Surface colours still provide whole-artwork defaults. Text shape is generated in one layout, preserving the relative positions of glyphs; a shared ligature is treated as a single visual glyph. Independent parts share the same centre plane. The Heritage Gold template now gives the headline and slogan separate depth and bevel proportions.
 
-The 33 original bevel profiles include smooth and faceted cross sections. The new matte finish suppresses specular reflection; true glass transmission, physically based roughness, texture mapping and shadows remain pending. The native project format preserves supported material and geometry settings along with editable text runs.
+The 33 original bevel profiles include smooth and faceted cross sections. The new matte finish suppresses specular reflection; full scene refraction, texture mapping and shadows remain pending. The native project format preserves supported material and geometry settings along with editable text runs.
 
 ## Templates and finishes
 

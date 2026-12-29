@@ -107,6 +107,7 @@ public:
     QColor color=QColor("#37b9d1"), flank=QColor("#278399"), edgeColour=QColor("#309eb5"), backColour=QColor("#37b9d1"), background=QColor("#0e131a");
     QColor gradientEnd=QColor("#ffd64a");
     SurfaceFinish finish=SurfaceFinish::Classic;
+    AdvancedMaterial advanced;
     LightingRig lighting=defaultLighting();
     bool showLightHandles=false;
     int selectedLight=0;
@@ -121,10 +122,10 @@ public:
         const auto d=lighting.lights[size_t(i)].direction();
         return lightCenter()+QPointF(d.x(),-d.y())*lightRadius();
     }
-    SurfaceLook look() const {return {color,flank,edgeColour,backColour,background,gradientEnd,finish};}
+    SurfaceLook look() const {return {color,flank,edgeColour,backColour,background,gradientEnd,finish,advanced};}
     void applyLook(const SurfaceLook &style){
         color=style.front;flank=style.sides;edgeColour=style.bevel;backColour=style.back;
-        background=style.background;gradientEnd=style.gradientEnd;finish=style.finish;update();
+        background=style.background;gradientEnd=style.gradientEnd;finish=style.finish;advanced=style.advanced;update();
     }
     QColor &surface(ColourTarget target){
         switch(target){
@@ -269,6 +270,13 @@ uniform vec3 gradientEnd;
 uniform vec3 localMin;
 uniform vec3 localSpan;
 uniform int finish;
+uniform float roughness;
+uniform float metalness;
+uniform float reflections;
+uniform float transmission;
+uniform float indexOfRefraction;
+uniform bool transparentOutput;
+uniform vec3 background;
 uniform vec3 lightDirection[3];
 uniform vec3 lightEnergy[3];
 uniform float ambient;
@@ -291,6 +299,18 @@ float studio(vec3 r,vec3 uv,vec3 dir,vec3 reference){
     float sidePanel=pow(max(dot(r,normalize(box)),0.0),22.0);
     return .12+.95*broad+.60*lower+.70*stripe+.65*rim+.65*sidePanel;
 }
+// A roughness-filtered studio environment. Direction comes from the
+// reflected/refracted ray, with original procedural softbox illumination.
+float filteredStudio(vec3 r,vec3 uv,vec3 l,vec3 ref,float rough){
+    float detailed=studio(r,uv,l,ref);
+    float broad=.18+.85*softBand(r.y+.2*r.x,.3,.85)+.22*max(dot(r,l),0.0);
+    return mix(detailed,broad,smoothstep(.08,1.0,rough));
+}
+float ggx(float ndh,float rough){
+    float a2=pow(max(rough,.075),4.0);
+    float d=ndh*ndh*(a2-1.0)+1.0;
+    return a2/max(3.14159*d*d,.00001);
+}
 void main(){
 vec3 n=normalize(N);
 // The rounded profile is a quarter-ellipse. Evaluate its normal from
@@ -312,6 +332,7 @@ for(int i=0;i<3;++i){
     energy+=e;
 }
 vec3 c=diffuse*(vec3(ambient)+direct)+spec;
+float alpha=1.0;
 if(finish!=0){
     vec3 uv=clamp((localPosition-localMin)/max(localSpan,vec3(.00001)),0.0,1.0);
     vec3 r=reflect(vec3(0,0,-1),n);
@@ -353,6 +374,62 @@ if(finish!=0){
             c=diffuse*(vec3(ambient*.42)+direct*.54+reflected*.70)
                 +mix(diffuse,vec3(1),.73)*reflected*.39+spec*.45;
         }
+    }else if(finish>=7){
+        // These new materials leave all seven legacy shader branches intact.
+        // The studio is analytic, not an external HDR image. Use the actual
+        // normal and reflection direction, including the curved extrusion.
+        vec3 v=vec3(0,0,1);
+        vec3 normalView=dot(n,v)<0.0?-n:n;
+        vec3 reflected=reflect(-v,normalView);
+        float ndv=clamp(dot(normalView,v),0.0,1.0);
+        float rough=clamp(roughness,.035,1.0);
+        vec3 tint=diffuse;
+        if(finish==7)tint=mix(vec3(1.0,.69,.23),diffuse,.10);
+        if(finish==8)tint=mix(vec3(.91,.94,.97),diffuse,.08);
+        if(finish==9)tint=mix(vec3(.74,.80,.88),diffuse,.04);
+        if(finish==10){
+            // Directional reflection broadening and antialiased fine grooves.
+            rough=max(rough,.25);
+            vec3 axis=normalize(normalMatrix*vec3(1,0,0));
+            reflected=normalize(reflected+axis*dot(reflected,axis)*(.40+.45*rough));
+            float grainCoordinate=localPosition.y*720.0;
+            float fade=1.0-smoothstep(.45,2.4,fwidth(grainCoordinate));
+            tint*=1.0+.045*sin(grainCoordinate)*fade;
+        }
+        vec3 f0=mix(vec3(.04),tint,metalness);
+        vec3 F=f0+(1.0-f0)*pow(1.0-ndv,5.0);
+        vec3 reflectedEnergy=vec3(0),highlights=vec3(0),through=vec3(0);
+        vec3 refracted=refract(-v,normalView,1.0/indexOfRefraction);
+        float dielectric=pow((indexOfRefraction-1.0)/(indexOfRefraction+1.0),2.0);
+        float glassF=dielectric+(1.0-dielectric)*pow(1.0-ndv,5.0);
+        for(int i=0;i<3;++i){
+            vec3 l=lightDirection[i],e=lightEnergy[i];
+            reflectedEnergy+=e*filteredStudio(reflected,uv,l,refs[i],rough);
+            vec3 h=l+v;
+            if(length(h)>.00001){
+                float ndh=max(dot(normalView,normalize(h)),0.0);
+                highlights+=e*min(ggx(ndh,rough),8.0)*max(dot(normalView,l),0.0)*.13;
+            }
+            if(finish==11){
+                // Snell-law direction through the single visible interface;
+                // sample the opposite hemisphere of the studio environment.
+                through+=e*filteredStudio(-refracted,uv,l,refs[i],rough);
+            }
+        }
+        if(finish==11){
+            // A depth-tested nearest interface avoids draw-order dependent
+            // blending for overlapping text triangles. Export RGB is written
+            // premultiplied with partial alpha, exactly once per pixel.
+            vec3 glassTint=mix(vec3(1),diffuse,.30);
+            alpha=clamp(1.0-transmission*(1.0-glassF),.04,1.0);
+            c=glassTint*(vec3(ambient*.22)+direct*.20*(1.0-transmission)+
+                through*.26*transmission)+reflections*(reflectedEnergy*(.20+.80*glassF)+highlights);
+        }else{
+            vec3 matte=tint*(vec3(ambient)+direct)*(.82*(1.0-metalness));
+            c=matte+(F*reflectedEnergy*.95+F*highlights)*reflections+tint*ambient*.18;
+        }
+        // Gentle compression retains bright highlight detail.
+        c=max(c,vec3(0));c=c/(vec3(.72)+c*.55);
     }else if(finish==6){
         // Matte surfaces intentionally suppress specular reflections.
         c=diffuse*(vec3(ambient)+direct*.94)+spec*.025;
@@ -362,7 +439,9 @@ if(finish!=0){
         c+=energy*fresnel*.14/.90;
     }
 }
-FragColor=vec4(clamp(c,0.0,1.0),1);
+c=clamp(c,0.0,1.0);
+if(transparentOutput)FragColor=vec4(c*alpha,alpha);
+else FragColor=vec4(mix(background,c,alpha),1.0);
 }
 )";
         if(!program.addShaderFromSourceCode(QOpenGLShader::Vertex,vs) ||
@@ -548,6 +627,13 @@ private:
         program.setUniformValueArray("lightDirection",directions.data(),int(directions.size()));
         program.setUniformValueArray("lightEnergy",energies.data(),int(energies.size()));
         program.setUniformValue("ambient",rig.ambient);
+        program.setUniformValue("roughness",style.advanced.roughness/100.f);
+        program.setUniformValue("metalness",style.advanced.metalness/100.f);
+        program.setUniformValue("reflections",style.advanced.reflections/100.f);
+        program.setUniformValue("transmission",style.advanced.transmission/100.f);
+        program.setUniformValue("indexOfRefraction",style.advanced.ior/100.f);
+        program.setUniformValue("transparentOutput",transparent);
+        program.setUniformValue("background",rgb(style.background));
         program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
         program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
         program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
@@ -598,7 +684,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.3.3");
+        setWindowTitle("RBSB 3D Maker • Development 0.4.0");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -643,7 +729,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.3.3 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.4.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -681,7 +767,7 @@ public:
         rail->setOrientation(Qt::Vertical);rail->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);rail->setIconSize(QSize(23,23));
         addToolBar(Qt::LeftToolBarArea,rail);viewMenu->addAction(rail->toggleViewAction());
         auto *group=new QActionGroup(this);group->setExclusive(true);
-        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection"};
+        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials"};
         for(int i=0;i<names.size();++i){
             auto *a=rail->addAction(toolIcon(i),names[i]);a->setCheckable(true);group->addAction(a);quick.push_back(a);
             a->setToolTip(names[i]+" properties");connect(a,&QAction::triggered,this,[this,i]{selectInspector(i);});
@@ -758,7 +844,9 @@ public:
         auto *finishForm=new QFormLayout;colourPanel->addLayout(finishForm);
         finishBox=new QComboBox;finishBox->addItems(surfaceFinishNames());finishForm->addRow("Finish",finishBox);
         finishBox->setToolTip("Gradient and Gloss use Front face and Gradient end. Studio metal and Iridescent use the surface colours with procedural reflections.");
-        connect(finishBox,&QComboBox::currentIndexChanged,this,[this](int i){view->finish=SurfaceFinish(i);view->update();});
+        connect(finishBox,&QComboBox::currentIndexChanged,this,[this](int i){view->finish=SurfaceFinish(i);
+            if(materialFinishBox){const QSignalBlocker block(materialFinishBox);materialFinishBox->setCurrentIndex(i);}
+            view->update();});
         colourInspector=new ColourInspector;colourPanel->addWidget(colourInspector,1);
         syncColours();
         connect(colourInspector,&ColourInspector::colourEdited,this,[this](int target,const QColor &c){
@@ -889,6 +977,37 @@ public:
             for(int k=0;k<5;++k)fmt.setProperty(PART_COLOUR+k,QColor());
             applyPartFormat(fmt);
         });
+        auto *materialsPanel=page(7,"Advanced materials");
+        auto *materialInfo=new QLabel("Select an advanced finish here. The controls below apply to all advanced surfaces, including selected-text finish overrides. Legacy finishes are unchanged.");
+        materialInfo->setWordWrap(true);materialsPanel->addWidget(materialInfo);
+        auto *matForm=new QFormLayout;materialsPanel->addLayout(matForm);
+        materialFinishBox=new QComboBox;materialFinishBox->addItems(surfaceFinishNames());matForm->addRow("Finish",materialFinishBox);
+        connect(materialFinishBox,&QComboBox::currentIndexChanged,finishBox,&QComboBox::setCurrentIndex);
+        auto number=[&](const QString &name,int min,int max,const QString &suffix){
+            auto *spin=new QSpinBox;spin->setRange(min,max);spin->setSuffix(suffix);matForm->addRow(name,spin);return spin;
+        };
+        materialRoughness=number("Roughness",0,100,"%");
+        materialGloss=number("Gloss",0,100,"%");
+        materialMetalness=number("Metallic",0,100,"%");
+        materialReflections=number("Reflections",0,100,"%");
+        materialTransmission=number("Transmission",0,100,"%");
+        materialIor=new QDoubleSpinBox;materialIor->setDecimals(2);materialIor->setRange(1.00,2.50);materialIor->setSingleStep(.01);
+        matForm->addRow("Refraction (IOR)",materialIor);
+        materialRoughness->setToolTip("Lower roughness gives sharper reflections. Gloss is its inverse.");
+        materialMetalness->setToolTip("Metal vs dielectric balance, for metal finishes only.");
+        materialTransmission->setToolTip("Glass light transmission, visible in transparent PNG exports.");
+        materialIor->setToolTip("Index of refraction, used for glass studio-environment ray bending.");
+        connect(materialRoughness,&QSpinBox::valueChanged,this,[this](int value){
+            view->advanced.roughness=value;const QSignalBlocker block(materialGloss);materialGloss->setValue(100-value);view->update();
+        });
+        connect(materialGloss,&QSpinBox::valueChanged,this,[this](int value){materialRoughness->setValue(100-value);});
+        connect(materialMetalness,&QSpinBox::valueChanged,this,[this](int value){view->advanced.metalness=value;view->update();});
+        connect(materialReflections,&QSpinBox::valueChanged,this,[this](int value){view->advanced.reflections=value;view->update();});
+        connect(materialTransmission,&QSpinBox::valueChanged,this,[this](int value){view->advanced.transmission=value;view->update();});
+        connect(materialIor,&QDoubleSpinBox::valueChanged,this,[this](double value){view->advanced.ior=qRound(value*100);view->update();});
+        auto *resetMaterial=new QPushButton("Reset advanced settings");materialsPanel->addWidget(resetMaterial);
+        connect(resetMaterial,&QPushButton::clicked,this,[this]{view->advanced=AdvancedMaterial{};syncAdvancedMaterial();view->update();});
+        materialsPanel->addStretch();syncAdvancedMaterial();
         refreshPartControls();
         connect(toolbox,&QToolBox::currentChanged,this,[this](int i){
             if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
@@ -1240,6 +1359,95 @@ public:
         qInfo()<<"Templates passed:"<<presets.size()<<"real previews and exports, category/search filters, gallery selection/cancel, style preservation, template font, gradient editing and transparency";
         return true;
     }
+    bool checkMaterialWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Advanced material QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(0,2);selectInspector(7);settle();
+        if(toolbox->currentIndex()!=7||!materialFinishBox||materialFinishBox->count()!=12)return fail("material controls");
+        RasterOptions opt;opt.size={800,480};opt.transparent=true;opt.antialias=false;
+        auto render=[&](const QString &name=QString()){
+            auto r=view->renderExport(opt);
+            if(!r.error.isEmpty()||r.image.isNull())return QImage{};
+            if(!name.isEmpty()&&!r.image.save(path(name)))return QImage{};
+            return r.image;
+        };
+        auto changed=[](const QImage &a,const QImage &b){
+            if(a.isNull()||b.isNull()||a.size()!=b.size())return false;
+            int count=0;
+            for(int y=0;y<a.height();y+=2)for(int x=0;x<a.width();x+=2){
+                const auto p=a.pixelColor(x,y),q=b.pixelColor(x,y);
+                if(std::abs(p.red()-q.red())+std::abs(p.green()-q.green())+
+                   std::abs(p.blue()-q.blue())+std::abs(p.alpha()-q.alpha())>12)++count;
+            }
+            return count>100;
+        };
+        auto alphaCounts=[](const QImage &image){
+            std::array<int,3> result{};
+            for(int y=0;y<image.height();++y)for(int x=0;x<image.width();++x){
+                const int a=image.pixelColor(x,y).alpha();
+                ++result[a==0?0:a==255?2:1];
+            }
+            return result;
+        };
+        // Distinct real exports of each new finish. Metals remain opaque in
+        // the artwork interior; glass must retain a partial-alpha interior.
+        QList<QImage> finishes;
+        const QStringList labels{"gold.png","silver.png","chrome.png","brushed.png","glass.png"};
+        for(int i=0;i<labels.size();++i){
+            materialFinishBox->setCurrentIndex(int(SurfaceFinish::PolishedGold)+i);settle();
+            if(finishBox->currentIndex()!=materialFinishBox->currentIndex())return fail("finish selector sync");
+            auto result=render(labels[i]);if(result.isNull())return fail(labels[i]);
+            const auto alphas=alphaCounts(result);
+            if(alphas[0]<100||(i<4?alphas[2]<1000:alphas[1]<1000))return fail("incorrect alpha: "+labels[i]);
+            for(const auto &before:finishes)if(!changed(before,result))return fail("finishes are not visually distinct: "+labels[i]);
+            finishes.append(result);
+        }
+        materialFinishBox->setCurrentIndex(int(SurfaceFinish::Chrome));
+        materialRoughness->setValue(8);auto sharp=render("chrome-sharp.png");
+        materialGloss->setValue(18);auto rough=render("chrome-rough.png");
+        if(materialRoughness->value()!=82||view->advanced.roughness!=82||!changed(sharp,rough))return fail("roughness/gloss");
+        materialReflections->setValue(0);auto flat=render();
+        if(!changed(rough,flat))return fail("reflections control");
+        materialReflections->setValue(100);materialMetalness->setValue(0);auto nonmetal=render();
+        if(!changed(rough,nonmetal))return fail("metallic control");
+        materialMetalness->setValue(100);materialRoughness->setValue(22);
+        materialFinishBox->setCurrentIndex(int(SurfaceFinish::Glass));
+        materialTransmission->setValue(0);auto solid=render();
+        materialTransmission->setValue(92);materialIor->setValue(1.0);auto refractLow=render();
+        materialIor->setValue(2.15);auto refractHigh=render("glass-refraction.png");
+        if(!changed(solid,refractLow)||!changed(refractLow,refractHigh)||
+           alphaCounts(solid)[2]<1000||alphaCounts(refractHigh)[1]<1000)return fail("glass transmission/refraction");
+        const auto png=QImage(path("glass-refraction.png"));
+        if(png.isNull()||alphaCounts(png)!=alphaCounts(refractHigh))return fail("glass PNG alpha round trip");
+        // The editor's selected background is opaque. Export mode must not
+        // accidentally retain the transparent alpha channel in the artwork.
+        opt.transparent=false;auto composed=render("glass-background.png");
+        if(composed.isNull()||alphaCounts(composed)[2]!=composed.width()*composed.height())
+            return fail("opaque-background composite");
+        opt.transparent=true;
+        // The existing selection finish controls can mix legacy/new/transparent
+        // surfaces. Global physical parameters must survive saving and loading.
+        materialFinishBox->setCurrentIndex(int(SurfaceFinish::PolishedGold));
+        auto cursor=edit->textCursor();cursor.setPosition(0);cursor.setPosition(1,QTextCursor::KeepAnchor);edit->setTextCursor(cursor);
+        partFinish->setCurrentIndex(int(SurfaceFinish::Glass)+1);settle();
+        auto mixed=render("mixed-gold-glass.png");
+        if(mixed.isNull()||alphaCounts(mixed)[1]<300||alphaCounts(mixed)[2]<300)return fail("selected glass finish");
+        cursor.clearSelection();edit->setTextCursor(cursor);settle();
+        const auto state=encodeNativeProject(captureProject());
+        if(!hasUnsavedChanges()||!saveNativeTo(path("advanced-materials.rbsb3d"),false))return fail("save");
+        startNewProject();settle();
+        if(!openNative(path("advanced-materials.rbsb3d"),false))return fail("reopen");
+        settle();const auto reopened=render("reopened.png");
+        if(reopened.isNull()||changed(mixed,reopened)||encodeNativeProject(captureProject())!=state||
+           materialTransmission->value()!=92||materialIor->value()!=2.15||
+           materialRoughness->value()!=22||hasUnsavedChanges())return fail("material persistence");
+        selectInspector(7);settle();
+        if(!grab().save(path("materials-workspace.png")))return fail("workspace screenshot");
+        qInfo()<<"Advanced materials passed: five finishes, gloss/roughness, metallic and reflections, real partial-alpha PNG, refraction, mixed text and native file round trip.";
+        return true;
+    }
     bool checkLightingWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Lighting QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -1329,7 +1537,7 @@ public:
         // isolation to catch a disconnected light or shader branch.
         auto lightSum=[](const QImage &im){
             qint64 sum=0;for(int y=0;y<im.height();y+=2)for(int x=0;x<im.width();x+=2){
-                const auto c=im.pixelColor(x,y);if(c.alpha()>200)sum+=c.red()+c.green()+c.blue();
+                const auto c=im.pixelColor(x,y);sum+=qint64(c.red()+c.green()+c.blue())*c.alpha()/255;
             }return sum;
         };
         const auto finish=view->finish;
@@ -1354,7 +1562,7 @@ public:
         if(!render.error.isEmpty()||!render.image.save(QDir(folder).filePath("lighting-render.png")))return fail("render screenshot");
         view->setLighting(defaultLighting());
         if(!sameLighting(view->lighting,defaultLighting()))return fail("reset default rig");
-        qInfo()<<"Lighting passed: independent enable, intensity, colour, azimuth, elevation, ambient; actual handle drag; all 3 lights across 7 finishes; export overlay excluded.";
+        qInfo()<<"Lighting passed: independent enable, intensity, colour, azimuth, elevation, ambient; actual handle drag; all 3 lights across 12 finishes; export overlay excluded.";
         return true;
     }
     bool checkBevelControls(const QString &screenshot){
@@ -1734,7 +1942,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;
         savedProjectState=encodeNativeProject(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.3.3 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.4.0 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -2022,6 +2230,7 @@ private:
         case 1:{QPolygonF cube({QPointF(24,5),{40,14},{40,33},{24,43},{8,33},{8,14},{24,5}});p.drawPolyline(cube);p.drawLine(8,14,24,24);p.drawLine(40,14,24,24);p.drawLine(24,24,24,43);break;}
         case 2:{QPolygonF a({QPointF(5,15),{15,5},{33,5},{43,15},{43,33},{33,43},{15,43},{5,33},{5,15}});p.drawPolyline(a);p.drawRect(15,15,18,18);break;}
         case 3:{p.setBrush(QColor("#38bfd8"));p.drawEllipse(QPointF(17,18),9,9);p.setBrush(QColor("#f3b76c"));p.drawEllipse(QPointF(31,18),9,9);p.setBrush(QColor("#c9a3ed"));p.drawEllipse(QPointF(24,31),9,9);break;}
+        case 7:{p.drawEllipse(QRectF(7,7,34,34));p.drawArc(QRectF(10,10,28,28),25*16,145*16);p.drawLine(23,9,23,39);break;}
         case 6:{p.drawRect(8,9,32,30);p.drawLine(16,6,16,42);p.drawLine(32,6,32,42);p.drawLine(4,18,43,18);p.drawLine(4,30,43,30);break;}
         case 5:{p.drawEllipse(QRectF(16,7,16,19));p.drawLine(20,27,20,34);p.drawLine(28,27,28,34);p.drawLine(20,34,28,34);p.drawLine(22,39,26,39);
             p.drawLine(24,1,24,4);p.drawLine(7,12,12,14);p.drawLine(36,14,41,12);p.drawLine(9,29,14,25);p.drawLine(34,25,39,29);break;}
@@ -2030,6 +2239,20 @@ private:
         return QIcon(pix);
     }
     QComboBox *align,*profiles,*quality,*finishBox;QLabel *effective,*bevelReadout;
+    QComboBox *materialFinishBox=nullptr;
+    QSpinBox *materialRoughness=nullptr,*materialGloss=nullptr,*materialMetalness=nullptr,
+             *materialReflections=nullptr,*materialTransmission=nullptr;
+    QDoubleSpinBox *materialIor=nullptr;
+    void syncAdvancedMaterial(){
+        if(!materialFinishBox)return;
+        const QSignalBlocker a(materialFinishBox),b(materialRoughness),c(materialGloss),
+            d(materialMetalness),e(materialReflections),f(materialTransmission),g(materialIor);
+        const auto &m=view->advanced;
+        materialFinishBox->setCurrentIndex(int(view->finish));materialRoughness->setValue(m.roughness);
+        materialGloss->setValue(100-m.roughness);materialMetalness->setValue(m.metalness);
+        materialReflections->setValue(m.reflections);materialTransmission->setValue(m.transmission);
+        materialIor->setValue(m.ior/100.0);
+    }
     ColourInspector *colourInspector;
     bool styleSync=false;
     void applyFormat(const QTextCharFormat &fmt){
@@ -2072,6 +2295,7 @@ private:
     }
     void syncColours(){
         finishBox->setCurrentIndex(int(view->finish));
+        syncAdvancedMaterial();
         for(int i=0;i<int(ColourTarget::Count);++i){
             auto target=ColourTarget(i);colourInspector->setColour(target,view->surface(target));
         }
@@ -2129,6 +2353,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--export-smoke")){
         const int i=args.indexOf("--export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkExportWorkspace(args.value(i+1))?0:10);});
+    }
+    if(args.contains("--material-smoke")){
+        const int i=args.indexOf("--material-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkMaterialWorkspace(args.value(i+1))?0:17);});
     }
     if(args.contains("--lighting-smoke")){
         const int i=args.indexOf("--lighting-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkLightingWorkspace(args.value(i+1))?0:14);});

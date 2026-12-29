@@ -20,6 +20,10 @@ An experimental Xara 3D Maker XML .x3d reader was added in Stage 2A. Editable te
 
 Stage 3A: independently selectable text geometry and materials, 33 original bevel profiles, matte shading, revised Heritage Gold template. Next: native project persistence (brought forward), advanced physically based surface controls and true transmission/refraction, and texture mapping. Stages remain development candidates until the owner verifies Linux Mint and approves production.
 
+## Approved v0.4.0 development increment (Stage 3B)
+
+Build on the approved v0.3.3 native project and precision editing candidate. Add original polished gold/silver, chrome, brushed metal and glass, real-time roughness/gloss, metallic balance, reflections, transmission and IOR, and schema-2 persistence with schema-1 import. Validate the advanced shader on the existing three-light rig, partial-alpha PNG and export/background paths, selection overrides, legacy project migration, new save/reopen rendering and installed Debian regressions. The first glass increment bends rays into the procedural studio; multi-interface scene refraction, textured/HDR environments, cast shadows and texture mapping remain following increments.
+
 ## QA policy
 
 Develop in feature branches and draft pull requests; CI is evidence, not a substitute for physical GPU acceptance. No merging release candidates or publishing production packages without owner approval. Track defects and distinguish implemented, tested, and pending features. Do not redistribute proprietary Xara assets.
