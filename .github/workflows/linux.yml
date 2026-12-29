@@ -14,7 +14,7 @@ jobs:
       - name: Install build and graphics dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core
+          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build
@@ -35,15 +35,19 @@ jobs:
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --smooth-smoke artifacts/smooth-fit.png artifacts/smooth-closeup.png
       - name: Rounded terminal cyan close-up smoke test
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --tip-smoke artifacts/tip-high.png artifacts/tip-ultra.png
+      - name: Real raster image export and format round-trip QA
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --export-smoke artifacts/export
       - name: Package development build
         run: |
           (cd build && cpack -G DEB)
           cp build/*.deb artifacts/
           (cd artifacts && sha256sum *.deb > SHA256SUMS)
+          dpkg-deb -f artifacts/*.deb Depends | grep -F qt6-image-formats-plugins
       - name: Package installation and execution
         run: |
           sudo apt-get install -y ./artifacts/*.deb
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" rbsb-3d-maker --smoke artifacts/installed-preview.png
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --export-smoke artifacts/installed-export
           sudo apt-get remove -y rbsb-3d-maker
           ! command -v rbsb-3d-maker
       - name: Upload development evidence

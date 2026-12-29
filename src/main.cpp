@@ -2,6 +2,7 @@
 #include "xara_import.h"
 #include "tests.h"
 #include "colour_inspector.h"
+#include "image_export.h"
 #include <QApplication>
 #include <QMainWindow>
 #include <QOpenGLWidget>
@@ -9,6 +10,8 @@
 #include <QOpenGLShaderProgram>
 #include <QOpenGLBuffer>
 #include <QOpenGLVertexArrayObject>
+#include <QOpenGLFramebufferObject>
+#include <QOpenGLContext>
 #include <QSurfaceFormat>
 #include <QMatrix4x4>
 #include <QMouseEvent>
@@ -54,6 +57,8 @@
 #include <QPushButton>
 #include <QTimer>
 #include <QImage>
+#include <QImageReader>
+#include <QColorSpace>
 #include <QStatusBar>
 #include <QFileInfo>
 #include <QDir>
@@ -61,7 +66,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <memory>
+#include <limits>
+#include <new>
 
+struct RasterRenderResult{
+    QImage image;
+    QString error;
+    int samples=0;
+    MeshQuality quality=MeshQuality::High;
+};
 class Viewport final : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
     Q_OBJECT
 public:
@@ -92,6 +106,62 @@ public:
     void rebuild(){dirty=true;update();}
     void reset(){rx=15;ry=-25;rz=0;zoom=1;emit orientationChanged();update();}
     void fit(){zoom=1;emit orientationChanged();update();}
+    RasterRenderResult renderExport(const RasterOptions &o){
+        RasterRenderResult result;
+        if(!ready||!context()||!context()->isValid()){result.error="Graphics engine is not ready.";return result;}
+        if(!validRasterSize(o.size)){result.error="The selected image size exceeds the export limit.";return result;}
+        makeCurrent();
+        if(QOpenGLContext::currentContext()!=context()){result.error="Unable to activate the OpenGL context.";return result;}
+        GLint viewport[4]={0,0,1,1};glGetIntegerv(GL_VIEWPORT,viewport);
+        try{
+            result=[&](){
+                RasterRenderResult r;
+                GLint maxTexture=0,maxRenderbuffer=0,maxSamples=0;
+                glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maxTexture);
+                glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE,&maxRenderbuffer);
+                glGetIntegerv(GL_MAX_SAMPLES,&maxSamples);
+                const int limit=std::min(maxTexture,maxRenderbuffer);
+                if(o.size.width()>limit||o.size.height()>limit){
+                    r.error=QString("Your graphics hardware supports export dimensions up to %1 pixels.").arg(limit);return r;
+                }
+                // Keep the multisample buffers within a predictable budget.
+                const qint64 pixels=qint64(o.size.width())*o.size.height();
+                int requested=o.antialias?std::min(maxSamples,pixels<=8500000?4:pixels<=16777216?2:0):0;
+                std::unique_ptr<QOpenGLFramebufferObject> fb;
+                for(int n=requested;;n=n>2?2:0){
+                    QOpenGLFramebufferObjectFormat format;
+                    format.setInternalTextureFormat(GL_RGBA8);
+                    format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+                    format.setSamples(n);
+                    fb=std::make_unique<QOpenGLFramebufferObject>(o.size,format);
+                    if(fb->isValid()&&fb->bind())break;
+                    fb.reset();if(n==0){r.error="Unable to allocate the offscreen image. Try a smaller resolution.";return r;}
+                }
+                r.samples=fb->format().samples();
+                MeshOptions opts=geometry;
+                if(o.meshQuality>=0)opts.quality=MeshQuality(std::clamp(o.meshQuality,0,2));
+                QOpenGLBuffer exportBuffer(QOpenGLBuffer::VertexBuffer);
+                SceneGeometry scene;
+                if(!exportBuffer.create()||!uploadMesh(exportBuffer,opts,scene)||scene.count==0){
+                    r.error="No artwork could be rendered, or graphics memory is insufficient.";return r;
+                }
+                r.quality=scene.quality;
+                drawScene(exportBuffer,scene,opts,o.size,o.fit?1.f:zoom,o.transparent);
+                r.image=fb->toImage(true);
+                if(r.image.isNull()||r.image.size()!=o.size){r.image={};r.error="The graphics engine did not return the requested image.";}
+                else{
+                    r.image.setColorSpace(QColorSpace(QColorSpace::SRgb));
+                    if(o.transparent&&!r.image.hasAlphaChannel()){r.image={};r.error="The graphics engine did not provide an alpha channel.";}
+                }
+                return r;
+            }();
+        }catch(const std::bad_alloc &){result.image={};result.error="Not enough memory for this export. Try reducing the dimensions.";}
+        // QOpenGLWidget uses its own nonzero framebuffer. Restore it and the
+        // viewport explicitly so offscreen exports cannot disturb the editor.
+        glBindFramebuffer(GL_FRAMEBUFFER,defaultFramebufferObject());
+        glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
+        doneCurrent();update();return result;
+    }
 signals:
     void orientationChanged();
     void geometryChanged(float effective,int vertices,int effectiveQuality,int outlineVertices);
@@ -162,57 +232,13 @@ FragColor=vec4(c,1);
     }
     void paintGL() override {
         if(!ready)return;
-        glClearColor(background.redF(),background.greenF(),background.blueF(),1);
-        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-        const float aspect=float(width())/float(std::max(height(),1));
-        QMatrix4x4 projection,model;
-        model.rotate(rx,1,0,0);model.rotate(ry,0,1,0);model.rotate(rz,0,0,1);
-        QOpenGLVertexArrayObject::Binder binding(&vao); buffer.bind();
-        if(dirty) {
-            auto mesh=makeTextMesh(text,font,geometry);
-            count=int(mesh.vertices.size());
-            effectiveWidth=mesh.effectiveBevel;
-            if(count){
-                auto v=mesh.vertices.front();minCorner=maxCorner=QVector3D(v.px,v.py,v.pz);
-                for(const auto &p:mesh.vertices){
-                    minCorner.setX(std::min(minCorner.x(),p.px));minCorner.setY(std::min(minCorner.y(),p.py));minCorner.setZ(std::min(minCorner.z(),p.pz));
-                    maxCorner.setX(std::max(maxCorner.x(),p.px));maxCorner.setY(std::max(maxCorner.y(),p.py));maxCorner.setZ(std::max(maxCorner.z(),p.pz));
-                }
-            }else{minCorner={-1,-1,-.5f};maxCorner={1,1,.5f};}
-            buffer.allocate(mesh.vertices.data(),int(mesh.vertices.size()*sizeof(Vertex)));
+        if(dirty){
+            if(!uploadMesh(buffer,geometry,cached))cached=SceneGeometry{};
             dirty=false;
-            emit geometryChanged(mesh.effectiveBevel,count,int(mesh.effectiveQuality),int(mesh.outlineVertices));
+            emit geometryChanged(cached.effectiveWidth,cached.count,int(cached.quality),int(cached.outlineVertices));
         }
-        // Fit the projected bounds, including extrusion, to the available canvas.
-        // Using eight cached AABB corners keeps mouse rotation inexpensive.
-        float loX=1e6f,hiX=-1e6f,loY=1e6f,hiY=-1e6f,loZ=1e6f,hiZ=-1e6f;
-        for(int i=0;i<8;++i){
-            auto p=model.map(QVector3D(i&1?minCorner.x():maxCorner.x(),
-                                       i&2?minCorner.y():maxCorner.y(),
-                                       i&4?minCorner.z():maxCorner.z()));
-            loX=std::min(loX,p.x());hiX=std::max(hiX,p.x());loY=std::min(loY,p.y());hiY=std::max(hiY,p.y());
-            loZ=std::min(loZ,p.z());hiZ=std::max(hiZ,p.z());
-        }
-        const float centerX=(loX+hiX)*.5f,centerY=(loY+hiY)*.5f;
-        const float half=std::max(.05f,std::max((hiY-loY)*.5f,(hiX-loX)*.5f/std::max(aspect,.01f)))*1.12f/std::max(zoom,.1f);
-        projection.ortho(centerX-half*aspect,centerX+half*aspect,centerY-half,centerY+half,-hiZ-.05f,-loZ+.05f);
-        program.bind();
-        program.setUniformValue("mvp",projection*model);
-        program.setUniformValue("normalMatrix",model.normalMatrix());
-        const float height=std::min(effectiveWidth,geometry.depth*.45f);
-        program.setUniformValue("roundedBevel",geometry.profile==2&&height>0);
-        program.setUniformValue("bevelShoulder",geometry.depth*.5f-height);
-        program.setUniformValue("bevelHeight",std::max(height,1e-7f));
-        program.setUniformValue("bevelRatio",height/std::max(effectiveWidth,1e-7f));
-        program.setUniformValue("base",QVector3D(color.redF(),color.greenF(),color.blueF()));
-        program.setUniformValue("flank",QVector3D(flank.redF(),flank.greenF(),flank.blueF()));
-        program.setUniformValue("edgeColour",QVector3D(edgeColour.redF(),edgeColour.greenF(),edgeColour.blueF()));
-        program.setUniformValue("backColour",QVector3D(backColour.redF(),backColour.greenF(),backColour.blueF()));
-        program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
-        program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
-        program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
-        if(count>0)glDrawArrays(GL_TRIANGLES,0,count);
-        program.release();buffer.release();
+        const qreal dpr=devicePixelRatioF();
+        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false);
     }
     void mousePressEvent(QMouseEvent *e) override {last=e->position();}
     void mouseMoveEvent(QMouseEvent *e) override {
@@ -229,13 +255,76 @@ FragColor=vec4(c,1);
         emit orientationChanged();update();e->accept();
     }
 private:
+    struct SceneGeometry{
+        int count=0;
+        float effectiveWidth=0;
+        MeshQuality quality=MeshQuality::High;
+        size_t outlineVertices=0;
+        QVector3D minCorner{-1,-1,-.5f},maxCorner{1,1,.5f};
+    };
     QOpenGLShaderProgram program;
     QOpenGLBuffer buffer{QOpenGLBuffer::VertexBuffer};
     QOpenGLVertexArrayObject vao;
-    int count=0;
-    float effectiveWidth=0;
+    SceneGeometry cached;
     QPointF last;
-    QVector3D minCorner{-1,-1,-.5f},maxCorner{1,1,.5f};
+    bool uploadMesh(QOpenGLBuffer &target,const MeshOptions &options,SceneGeometry &scene){
+        const auto mesh=makeTextMesh(text,font,options);
+        scene=SceneGeometry{};
+        if(mesh.vertices.size()>size_t(std::numeric_limits<int>::max()/sizeof(Vertex)))return false;
+        scene.count=int(mesh.vertices.size());scene.effectiveWidth=mesh.effectiveBevel;
+        scene.quality=mesh.effectiveQuality;scene.outlineVertices=mesh.outlineVertices;
+        if(!scene.count)return true;
+        const auto first=mesh.vertices.front();scene.minCorner=scene.maxCorner=QVector3D(first.px,first.py,first.pz);
+        for(const auto &p:mesh.vertices){
+            scene.minCorner.setX(std::min(scene.minCorner.x(),p.px));scene.minCorner.setY(std::min(scene.minCorner.y(),p.py));scene.minCorner.setZ(std::min(scene.minCorner.z(),p.pz));
+            scene.maxCorner.setX(std::max(scene.maxCorner.x(),p.px));scene.maxCorner.setY(std::max(scene.maxCorner.y(),p.py));scene.maxCorner.setZ(std::max(scene.maxCorner.z(),p.pz));
+        }
+        if(!target.bind())return false;
+        const int bytes=int(mesh.vertices.size()*sizeof(Vertex));
+        target.allocate(mesh.vertices.data(),bytes);
+        const bool ok=target.size()==bytes;
+        target.release();return ok;
+    }
+    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent){
+        glViewport(0,0,pixels.width(),pixels.height());
+        glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
+        if(transparent)glClearColor(0,0,0,0);
+        else glClearColor(background.redF(),background.greenF(),background.blueF(),1);
+        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        if(scene.count<=0)return;
+        const float aspect=float(pixels.width())/float(std::max(pixels.height(),1));
+        QMatrix4x4 projection,model;
+        model.rotate(rx,1,0,0);model.rotate(ry,0,1,0);model.rotate(rz,0,0,1);
+        float loX=1e6f,hiX=-1e6f,loY=1e6f,hiY=-1e6f,loZ=1e6f,hiZ=-1e6f;
+        for(int i=0;i<8;++i){
+            auto p=model.map(QVector3D(i&1?scene.minCorner.x():scene.maxCorner.x(),
+                                       i&2?scene.minCorner.y():scene.maxCorner.y(),
+                                       i&4?scene.minCorner.z():scene.maxCorner.z()));
+            loX=std::min(loX,p.x());hiX=std::max(hiX,p.x());loY=std::min(loY,p.y());hiY=std::max(hiY,p.y());
+            loZ=std::min(loZ,p.z());hiZ=std::max(hiZ,p.z());
+        }
+        const float centerX=(loX+hiX)*.5f,centerY=(loY+hiY)*.5f;
+        const float half=std::max(.05f,std::max((hiY-loY)*.5f,(hiX-loX)*.5f/std::max(aspect,.01f)))*1.12f/std::max(viewZoom,.1f);
+        projection.ortho(centerX-half*aspect,centerX+half*aspect,centerY-half,centerY+half,-hiZ-.05f,-loZ+.05f);
+        QOpenGLVertexArrayObject::Binder binding(&vao);if(!target.bind())return;
+        program.bind();
+        program.setUniformValue("mvp",projection*model);
+        program.setUniformValue("normalMatrix",model.normalMatrix());
+        const float height=std::min(scene.effectiveWidth,opts.depth*.45f);
+        program.setUniformValue("roundedBevel",opts.profile==2&&height>0);
+        program.setUniformValue("bevelShoulder",opts.depth*.5f-height);
+        program.setUniformValue("bevelHeight",std::max(height,1e-7f));
+        program.setUniformValue("bevelRatio",height/std::max(scene.effectiveWidth,1e-7f));
+        program.setUniformValue("base",QVector3D(color.redF(),color.greenF(),color.blueF()));
+        program.setUniformValue("flank",QVector3D(flank.redF(),flank.greenF(),flank.blueF()));
+        program.setUniformValue("edgeColour",QVector3D(edgeColour.redF(),edgeColour.greenF(),edgeColour.blueF()));
+        program.setUniformValue("backColour",QVector3D(backColour.redF(),backColour.greenF(),backColour.blueF()));
+        program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
+        program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
+        program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
+        glDrawArrays(GL_TRIANGLES,0,scene.count);
+        program.release();target.release();
+    }
 };
 namespace {
 constexpr int FAMILY=QTextFormat::UserProperty+1,SIZE=FAMILY+1;
@@ -251,7 +340,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.2.4");
+        setWindowTitle("RBSB 3D Maker • Development 0.2.5");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -267,6 +356,9 @@ public:
             const auto path=QFileDialog::getOpenFileName(this,"Open Xara project",{},"Xara 3D Maker (*.x3d)");
             if(!path.isEmpty())loadProject(path,true);
         });
+        auto *exportAction=file->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),"Export image…");
+        exportAction->setShortcut(QKeySequence("Ctrl+E"));
+        connect(exportAction,&QAction::triggered,this,[this]{exportArtwork();});
         file->addSeparator();auto *quit=file->addAction("Quit");quit->setShortcut(QKeySequence::Quit);connect(quit,&QAction::triggered,this,&QWidget::close);
         auto *viewMenu=menuBar()->addMenu("&View");
         auto *fit=viewMenu->addAction("Fit artwork");fit->setShortcut(QKeySequence("Ctrl+0"));connect(fit,&QAction::triggered,view,&Viewport::fit);
@@ -275,11 +367,11 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.4 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.5 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
-        addToolBar(Qt::TopToolBarArea,commands);commands->addAction(open);
+        addToolBar(Qt::TopToolBarArea,commands);commands->addAction(open);commands->addAction(exportAction);
         commands->addSeparator();auto *editAction=commands->addAction(toolIcon(0),"Edit text");editAction->setShortcut(QKeySequence("Ctrl+T"));
         connect(editAction,&QAction::triggered,this,[this]{selectInspector(0);edit->setFocus();});
         commands->addAction(fit);commands->addAction(reset);
@@ -360,7 +452,11 @@ public:
         connect(view,&Viewport::geometryChanged,this,[this](float width,int vertices,int usedQuality,int outlineVertices){
             if(!vertices){effective->setText("No outline to display");statusBar()->showMessage("No geometry");return;}
             const bool limited=view->geometry.profile&&view->geometry.bevelWidth>width+.0001f;
-            effective->setText(QString("Actual bevel: %1%2").arg(width,0,'f',4).arg(limited?" (limited to protect contours)":""));
+            if(!view->geometry.profile)effective->setText("No bevel applied.");
+            else if(limited)effective->setText(QString("Applied width: %1 of %2.\nReduced to keep narrow strokes and letter openings intact.")
+                .arg(width*1000,0,'f',1).arg(view->geometry.bevelWidth*1000,0,'f',0));
+            else effective->setText(QString("Applied width: %1").arg(width*1000,0,'f',1));
+            effective->setToolTip("The bevel is safely reduced when the requested width would collapse a glyph's outline or holes.");
             const QStringList qualityNames{"Preview","High","Ultra"};
             const QString used=qualityNames.value(usedQuality,"Unknown");
             const QString reduced=usedQuality<int(view->geometry.quality)?" (reduced for long text)":"";
@@ -479,6 +575,82 @@ public:
         };
         return shot(1,high)&&shot(2,ultra);
     }
+    bool checkExportWorkspace(const QString &folder){
+        auto fail=[](const QString &s){qCritical()<<"Export smoke failed:"<<s;return false;};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output directory");
+        RasterExportDialog dialog(this,view->size(),view->geometry.quality);dialog.show();QApplication::processEvents();
+        if(!dialog.checkControls())return fail("format choices or resolution guard");
+        QApplication::sendPostedEvents();QApplication::processEvents();
+        if(!dialog.grab().save(QDir(folder).filePath("export-options.png")))return fail("dialog screenshot");
+        dialog.hide();QApplication::processEvents();
+        const auto originalQuality=view->geometry.quality;
+        const auto originalZoom=view->zoom;const auto originalText=view->text;
+        const auto originalAngle=QVector3D(view->rx,view->ry,view->rz);
+        const auto before=view->grabFramebuffer();
+        auto checkPixels=[&](const QImage &im,bool alpha,bool fit){
+            if(im.isNull()||im.pixelColor(0,0).alpha()!=(alpha?0:255))return false;
+            int visible=0,partial=0,l=im.width(),r=-1,t=im.height(),b=-1;
+            for(int y=0;y<im.height();y+=2)for(int x=0;x<im.width();x+=2){
+                const auto p=im.pixelColor(x,y);
+                if(p.alpha()>0&&p.alpha()<255)++partial;
+                if(p.alpha()>150&&p.green()>p.red()+12&&p.blue()>p.red()+15){++visible;l=std::min(l,x);r=std::max(r,x);t=std::min(t,y);b=std::max(b,y);}
+            }
+            if(visible<100|| (fit&&(l<3||t<3||r>=im.width()-3||b>=im.height()-3)))return false;
+            qInfo()<<"Raster samples"<<im.size()<<visible<<"partial alpha"<<partial;
+            return true;
+        };
+        const auto available=rasterFormats();
+        auto lookup=[&](QString ext)->RasterFormat{
+            for(const auto &f:available)if(f.extension==ext)return f;return {};
+        };
+        for(const auto &ext:{"png","jpg","webp","tiff","bmp"})if(lookup(ext).key.isEmpty())return fail(QString("missing encoder: ")+ext);
+        RasterOptions large;large.size={3840,2160};large.transparent=true;large.meshQuality=int(MeshQuality::Ultra);
+        large.format=lookup("png").key;
+        auto fourK=view->renderExport(large);
+        if(!fourK.error.isEmpty()||fourK.image.size()!=large.size||!checkPixels(fourK.image,true,true))return fail("4K transparent render: "+fourK.error);
+        if(fourK.samples<2)return fail("4K antialiasing unavailable");
+        QString error;const auto pngPath=QDir(folder).filePath("rbsb-4k-transparent.png");
+        if(!writeRasterImage(fourK.image,pngPath,large,error))return fail(error);
+        QImageReader pngReader(pngPath);const auto png=pngReader.read();
+        if(png.size()!=large.size||!checkPixels(png,true,true)||QImageReader::imageFormat(pngPath)!="png")return fail("4K PNG round trip");
+        int alphaEdges=0;
+        for(int y=0;y<png.height();y+=2)for(int x=0;x<png.width();x+=2){
+            const int v=png.pixelColor(x,y).alpha();if(v>0&&v<255)++alphaEdges;
+        }
+        if(alphaEdges<20)return fail("transparent antialiased edges missing");
+        // Export the other file encoders using real offscreen renders, not a
+        // viewport screenshot or rescaled 4K image.
+        RasterOptions small;small.size={640,480};small.meshQuality=int(MeshQuality::High);
+        small.transparent=true;const auto alpha=view->renderExport(small);
+        small.transparent=false;const auto opaque=view->renderExport(small);
+        if(!alpha.error.isEmpty()||!opaque.error.isEmpty()||!checkPixels(alpha.image,true,true)||!checkPixels(opaque.image,false,true))return fail("small renders");
+        for(const auto &ext:{"jpg","webp","tiff","bmp"}){
+            const auto f=lookup(ext);small.format=f.key;small.transparent=f.alpha;
+            const auto path=QDir(folder).filePath(QString("rbsb-example.")+ext);
+            if(!writeRasterImage(small.transparent?alpha.image:opaque.image,path,small,error))return fail(error);
+            QImageReader reader(path);const auto decoded=reader.read();
+            if(decoded.size()!=small.size||!checkPixels(decoded,small.transparent,true))return fail(QString("decode or alpha: ")+ext);
+            const QByteArray detected=QImageReader::imageFormat(path);
+            if(detected!=f.key&&!(f.extension=="jpg"&&(detected=="jpg"||detected=="jpeg"))&&!(f.extension=="tiff"&&(detected=="tif"||detected=="tiff")))
+                return fail("format signature mismatch: "+f.extension);
+        }
+        // Export framing and rejection behavior must not mutate the editor.
+        view->zoom=2.8f;small.format=lookup("png").key;small.transparent=true;small.fit=false;
+        auto cropped=view->renderExport(small);view->zoom=originalZoom;
+        if(!cropped.error.isEmpty()||cropped.image==alpha.image)return fail("current zoom did not change framing");
+        RasterOptions invalid=small;invalid.size={8192,8192};
+        if(view->renderExport(invalid).error.isEmpty())return fail("oversized render accepted");
+        const auto wrong=QDir(folder).filePath("incorrect.bmp");
+        if(writeRasterImage(alpha.image,wrong,small,error)||QFileInfo::exists(wrong))return fail("wrong extension accepted");
+        view->text=" ";auto blank=view->renderExport(small);view->text=originalText;
+        if(blank.error.isEmpty())return fail("empty artwork accepted");
+        if(view->geometry.quality!=originalQuality||view->zoom!=originalZoom||QVector3D(view->rx,view->ry,view->rz)!=originalAngle||view->text!=originalText)
+            return fail("editor state changed");
+        QApplication::processEvents();const auto after=view->grabFramebuffer();
+        if(before.isNull()||after!=before)return fail("editor framebuffer changed after export");
+        qInfo()<<"Image export passed: 4K PNG with alpha and antialiasing, JPEG, WebP, TIFF, BMP, framing, guardrails and editor restoration.";
+        return true;
+    }
     bool checkColourWorkspace(const QString &preview){
         selectInspector(3);QApplication::processEvents();
         if(!view->ready||!colourInspector->isVisible())return false;
@@ -536,6 +708,31 @@ private:
     QSpinBox *size,*track,*spacing;QSlider *depth,*bevel,*x,*y,*z,*zoom;
     QDockWidget *dock;QToolBox *toolbox;QToolBar *commands,*typebar,*rail;
     std::vector<QAction*> quick;
+    void exportArtwork(){
+        if(!view->ready){QMessageBox::warning(this,"Export image","The graphics engine is not ready.");return;}
+        const qreal dpr=view->devicePixelRatioF();
+        RasterExportDialog optionsDialog(this,QSize(qRound(view->width()*dpr),qRound(view->height()*dpr)),view->geometry.quality);
+        if(optionsDialog.exec()!=QDialog::Accepted)return;
+        const auto options=optionsDialog.options();
+        const auto formats=rasterFormats();
+        const auto f=std::find_if(formats.cbegin(),formats.cend(),[&](const auto &v){return v.key==options.format;});
+        if(f==formats.cend())return;
+        QFileDialog save(this,"Save rendered image",QDir::homePath(),f->filter());
+        save.setAcceptMode(QFileDialog::AcceptSave);save.setFileMode(QFileDialog::AnyFile);
+        save.setDefaultSuffix(f->extension);save.selectFile("RBSB-artwork."+f->extension);
+        if(save.exec()!=QDialog::Accepted||save.selectedFiles().isEmpty())return;
+        const QString path=save.selectedFiles().first();
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        auto rendered=view->renderExport(options);
+        QString error=rendered.error;
+        const bool written=error.isEmpty()&&writeRasterImage(rendered.image,path,options,error);
+        QApplication::restoreOverrideCursor();
+        if(!written){QMessageBox::warning(this,"Export failed",error.isEmpty()?"Unable to save the image.":error);return;}
+        const QStringList names{"Preview","High","Ultra"};
+        const QString aa=rendered.samples>1?QString("%1× AA").arg(rendered.samples):"no MSAA";
+        statusBar()->showMessage(QString("Exported %1 · %2 × %3 px · %4 · %5")
+            .arg(QFileInfo(path).fileName()).arg(options.size.width()).arg(options.size.height()).arg(names.value(int(rendered.quality)),aa),12000);
+    }
     void selectInspector(int i){dock->show();toolbox->setCurrentIndex(i);if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);}
     static QIcon toolIcon(int i){
         // Original simple line icons rather than assets from another product.
@@ -635,6 +832,9 @@ int main(int argc,char **argv){
     const auto args=app.arguments();
     if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
     w.show();
+    if(args.contains("--export-smoke")){
+        const int i=args.indexOf("--export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkExportWorkspace(args.value(i+1))?0:10);});
+    }
     if(args.contains("--tip-smoke")){
         const int i=args.indexOf("--tip-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTipWorkspace(args.value(i+1),args.value(i+2))?0:9);});
     }
