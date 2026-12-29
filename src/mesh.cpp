@@ -584,7 +584,12 @@ std::vector<double> profileStops(int p,MeshQuality quality,float width){
     case 9:case 10:return {0,.25,.75,1};
     default:break;
     }
-    const int n=quality==MeshQuality::Ultra?40:quality==MeshQuality::High?24:8;
+    // Rounded cross-sections now have an analytic fragment normal. Twenty-
+    // four angular stops already give sub-pixel geometric error at the
+    // supported close-up scale, without the ultra-thin offset bands that
+    // can produce needle triangles near sharp terminal tips. Ultra still
+    // uses its finer original Bézier outline and tighter contour sampling.
+    const int n=quality==MeshQuality::Ultra?(p==2?24:40):quality==MeshQuality::High?24:8;
     std::vector<double> s{0};
     for(int i=1;i<n;++i){
         const double u=i/double(n),theta=u*pi/2;
