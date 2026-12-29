@@ -2,7 +2,7 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 2A — v0.2.8-dev
+## Stage 2A — v0.2.9-dev
 
 Development prototype, not a production release.
 
@@ -12,13 +12,19 @@ Development prototype, not a production release.
 - Experimental Xara 3D Maker XML `.x3d` import: editable characters and font runs, approximate size, colours, global depth, bevel and view angles. Missing fonts use the system fallback. Import warns about unsupported or approximate settings. This is not standard X3D scene import, and does not overwrite the source.
 - No production release; exact Xara appearance, mixed depths/materials, shadows, lighting, texture and animation import are pending.
 
-Not yet implemented: remaining bevel profiles, full physically based materials and true refraction, textures, editable lights, shadows, vector shape import, animation, native project files, app-wide undo, and vector/animation export.
+Not yet implemented: remaining bevel profiles, full physically based materials and true refraction, textures, cast shadows, vector shape import, animation, native project files, app-wide undo, and vector/animation export.
 
 ## Templates and finishes
 
-Open **File → Templates** (Ctrl+Shift+T) or the Templates toolbar button for six original, editable preset styles: Mirror steel, Royal gold, Solar rush, Prism, Rose copper and Electric ink. Thumbnails are rendered locally by the same OpenGL engine used for image export; no downloaded images or reference artwork are embedded.
+Open **File → Templates** (Ctrl+Shift+T) or the Templates toolbar button for 24 original, editable preset styles across Metals, Gradients, Iridescent, Enamel and Classic. Search by name or category, or scroll the gallery. Thumbnails are rendered locally by the same OpenGL engine used for image export; no downloaded images or reference artwork are embedded.
 
-Choose whether to keep text and font styling, keep the text with the template's font, or start with the template sample (restoring its standard layout and High mesh quality). Applying changes material, colours, extrusion, bevel and camera; Cancel leaves the document unchanged. All controls remain editable. **Surface colours → Finish** selects Classic, Studio metal, Gradient, Iridescent or Gloss enamel. For Gradient and Gloss, Front face and Gradient end are the two colour stops. Other surfaces keep their independent colours. The new finishes use procedural studio reflections and colour effects, not a physical environment map; Prism is an opaque iridescent look, not true transmissive glass. Floor reflections, cast shadows and advanced lighting remain future features.
+Choose whether to keep text and font styling, keep the text with the template's font, or start with the template sample (restoring its standard layout and High mesh quality). Applying changes material, colours, extrusion, bevel, lighting and camera; Cancel leaves the document unchanged. All controls remain editable. **Surface colours → Finish** selects Classic, Studio metal, Gradient, Iridescent or Gloss enamel. For Gradient and Gloss, Front face and Gradient end are the two colour stops. Other surfaces keep their independent colours. The new finishes use procedural studio reflections and colour effects, not a physical environment map; Prism is an opaque iridescent look, not true transmissive glass. Floor reflections, cast shadows and full environmental lighting remain future features.
+
+## Lighting
+
+Open the **Lighting** tool in the left tool rail. Select key, fill or rim light, set Enabled, RGB colour, intensity (0–200%), azimuth and elevation, and adjust the independent ambient level. Lights are directional in view space; spinning the artwork changes its orientation relative to the lights. Drag a numbered handle to aim a light without rotating or zooming the artwork. Hold Shift while dragging to switch between front and rear hemispheres. The dotted circle represents the direction sphere, and a dashed handle indicates a rear light. Hide the controls with Show light direction handles, or leave the Lighting panel. Reset lighting returns the original neutral key/fill (rim is available but initially disabled).
+
+Lighting changes the real OpenGL output across all surface finishes. Templates apply a lighting rig; applying a classic Xara import resets it to the neutral default. An offscreen export renders the lighting but never the edit handles. This is directional lighting plus procedural studio reflections, not physically based global illumination or cast shadows.
 
 ## Bevel width
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "mesh.h"
+#include "lighting.h"
 #include <QColor>
 #include <QDialog>
 #include <QImage>
@@ -8,6 +9,10 @@
 class QButtonGroup;
 class QComboBox;
 class QPushButton;
+class QLineEdit;
+class QGridLayout;
+class QScrollArea;
+class QLabel;
 
 enum class SurfaceFinish { Classic, StudioMetal, Gradient, Iridescent, Gloss };
 struct SurfaceLook {
@@ -20,9 +25,11 @@ struct StylePreset {
     int depth=22, profile=2, width=24;
     QVector3D angles;
     SurfaceLook look;
+    LightingRig lighting=defaultLighting();
 };
 const QList<StylePreset> &stylePresets();
 QStringList surfaceFinishNames();
+QString presetCategory(const StylePreset &p);
 QFont presetFont(const StylePreset &p);
 MeshOptions presetMesh(const StylePreset &p);
 
@@ -34,6 +41,12 @@ public:
     bool checkControls();
 private:
     QButtonGroup *cards=nullptr;
-    QComboBox *mode=nullptr;
+    QComboBox *mode=nullptr,*category=nullptr;
+    QLineEdit *search=nullptr;
+    QGridLayout *grid=nullptr;
+    QScrollArea *scroll=nullptr;
+    QLabel *count=nullptr,*empty=nullptr;
+    int visibleCount=0;
+    void filter();
     QPushButton *apply=nullptr;
 };

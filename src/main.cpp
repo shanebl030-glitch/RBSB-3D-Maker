@@ -31,6 +31,8 @@
 #include <QCheckBox>
 #include <QFileDialog>
 #include <QLineEdit>
+#include <QColorDialog>
+#include <QProgressDialog>
 #include <QMessageBox>
 #include <QFile>
 #include <QSignalBlocker>
@@ -46,6 +48,7 @@
 #include <QTabWidget>
 #include <QPixmap>
 #include <QPolygonF>
+#include <QLineF>
 #include <QSpinBox>
 #include <QStyleFactory>
 #include <QStyle>
@@ -87,6 +90,15 @@ public:
     QColor color=QColor("#37b9d1"), flank=QColor("#278399"), edgeColour=QColor("#309eb5"), backColour=QColor("#37b9d1"), background=QColor("#0e131a");
     QColor gradientEnd=QColor("#ffd64a");
     SurfaceFinish finish=SurfaceFinish::Classic;
+    LightingRig lighting=defaultLighting();
+    bool showLightHandles=false;
+    int selectedLight=0;
+    void setLighting(const LightingRig &r){lighting=r;emit lightingChanged();update();}
+    void setLightHandles(bool on){showLightHandles=on;if(!on)dragLight=-1;update();}
+    QPointF lightHandlePosition(int i)const{
+        const auto d=lighting.lights[size_t(i)].direction();
+        return lightCenter()+QPointF(d.x(),-d.y())*lightRadius();
+    }
     SurfaceLook look() const {return {color,flank,edgeColour,backColour,background,gradientEnd,finish};}
     void applyLook(const SurfaceLook &style){
         color=style.front;flank=style.sides;edgeColour=style.bevel;backColour=style.back;
@@ -160,7 +172,7 @@ public:
                 }
                 r.quality=scene.quality;
                 const auto pose=preset?preset->angles:angles();
-                drawScene(exportBuffer,scene,opts,o.size,preset||o.fit?1.f:zoom,o.transparent,preset||o.fit?pose:fitReference,pose,preset?preset->look:look());
+                drawScene(exportBuffer,scene,opts,o.size,preset||o.fit?1.f:zoom,o.transparent,preset||o.fit?pose:fitReference,pose,preset?preset->look:look(),preset?preset->lighting:lighting);
                 r.image=fb->toImage(true);
                 if(r.image.isNull()||r.image.size()!=o.size){r.image={};r.error="The graphics engine did not return the requested image.";}
                 else{
@@ -178,6 +190,8 @@ public:
     }
 signals:
     void orientationChanged();
+    void lightingChanged();
+    void lightSelected(int index);
     void geometryChanged(float effective,int vertices,int effectiveQuality,int outlineVertices);
 protected:
     void initializeGL() override {
@@ -222,6 +236,9 @@ uniform vec3 gradientEnd;
 uniform vec3 localMin;
 uniform vec3 localSpan;
 uniform int finish;
+uniform vec3 lightDirection[3];
+uniform vec3 lightEnergy[3];
+uniform float ambient;
 out vec4 FragColor;
 float softBand(float x,float center,float width){
     float d=(x-center)/width;return exp(-d*d);
@@ -229,13 +246,16 @@ float softBand(float x,float center,float width){
 // Procedural studio softboxes, independent of object zoom and output size.
 // View-space reflection directions give rounded edges real moving highlights;
 // a broad height falloff across the artwork simulates large studio panels.
-float studio(vec3 r,vec3 uv){
-    float t=clamp(uv.y*.73+.13+r.y*.24+r.x*.12,0.0,1.0);
+float studio(vec3 r,vec3 uv,vec3 dir,vec3 reference){
+    // Moving the light shifts the reflection bands and softbox direction.
+    vec3 delta=dir-reference;
+    float t=clamp(uv.y*.73+.13+r.y*.24+r.x*.12+dot(delta,vec3(.20,.24,.10)),0.0,1.0);
     float broad=softBand(t,.76,.16);
     float lower=softBand(t,.23,.10);
     float stripe=softBand(t,.46,.025);
     float rim=softBand(t,.94,.038);
-    float sidePanel=pow(max(dot(r,normalize(vec3(-.65,.35,.7))),0.0),22.0);
+    vec3 box=vec3(-.65,.35,.7)+delta*.55;
+    float sidePanel=pow(max(dot(r,normalize(box)),0.0),22.0);
     return .12+.95*broad+.60*lower+.70*stripe+.65*rim+.65*sidePanel;
 }
 void main(){
@@ -249,37 +269,45 @@ if(roundedBevel&&S>0.2&&S<0.8&&length(contourDir)>0.000001){
     vec3 localN=normalize(vec3(d*bevelRatio*sqrt(max(0.0,1.0-h*h)),sign(localZ)*h));
     n=normalize(normalMatrix*localN);
 }
-vec3 l=normalize(vec3(-0.5,0.9,1.8));
-float key=max(dot(n,l),0.0);
-float fill=max(dot(n,normalize(vec3(1,-0.4,0.8))),0.0);
-float spec=pow(max(dot(n,normalize(l+vec3(0,0,1))),0.0),28.0);
 vec3 diffuse=S>0.8?flank:(S>0.2?edgeColour:(backSurface>0.5?backColour:base));
-vec3 c=diffuse*(0.22+0.65*key+0.25*fill)+vec3(spec*0.25);
+vec3 direct=vec3(0),spec=vec3(0),energy=vec3(0);
+for(int i=0;i<3;++i){
+    vec3 l=lightDirection[i],e=lightEnergy[i];
+    direct+=e*max(dot(n,l),0.0);
+    vec3 h=l+vec3(0,0,1);
+    if(length(h)>0.00001)spec+=e*pow(max(dot(n,normalize(h)),0.0),28.0)*(i==0?.384615:.15);
+    energy+=e;
+}
+vec3 c=diffuse*(vec3(ambient)+direct)+spec;
 if(finish!=0){
     vec3 uv=clamp((localPosition-localMin)/max(localSpan,vec3(.00001)),0.0,1.0);
     vec3 r=reflect(vec3(0,0,-1),n);
-    float env=studio(r,uv);
+    vec3 env=vec3(0),glint=vec3(0);
+    vec3 refs[3]=vec3[3](normalize(vec3(-.5,.9,1.8)),normalize(vec3(1,-.4,.8)),normalize(vec3(.46,.60,-.65)));
+    for(int i=0;i<3;++i){
+        vec3 l=lightDirection[i],e=lightEnergy[i];
+        env+=e*studio(r,uv,l,refs[i])/0.90;
+        glint+=e*pow(max(dot(r,l),0.0),65.0)*.80;
+    }
     float fresnel=pow(1.0-abs(n.z),2.1);
     bool frontFace=S<0.2&&backSurface<0.5;
     if(finish==1){
-        float shine=pow(max(dot(r,normalize(vec3(-.38,.54,.75))),0.0),65.0);
         vec3 tint=diffuse;
-        c=tint*(.055+env*.92)+vec3(shine*.53+spec*.12);
-        c+=mix(tint,vec3(1),.48)*fresnel*.17;
+        c=tint*(vec3(ambient*.25)+env*.92)+glint+spec*.48;
+        c+=mix(tint,vec3(1),.48)*fresnel*.17*energy/.90;
     }else if(finish==2){
         if(frontFace)diffuse=mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y));
-        c=diffuse*(.36+.61*key+.20*fill)+vec3(spec*.16);
+        c=diffuse*(vec3(ambient*1.636)+direct*.91)+spec*.64;
     }else if(finish==3){
         float phase=6.2831853*(r.x*.72+r.y*.54+uv.y*.42+uv.x*.18);
         vec3 spectral=.5+.5*cos(phase+vec3(0.0,2.0944,4.1888));
         float edge=S>.2?(.48+.52*fresnel):(.09+.55*fresnel);
-        float reflection=clamp(env*.68,0.0,1.4);
-        c=diffuse*(.20+.37*key)+spectral*reflection*edge+diffuse*reflection*.55;
-        c+=vec3(pow(max(dot(r,normalize(vec3(-.55,.5,.65))),0.0),62.0)*.60);
+        vec3 reflection=clamp(env*.68,0.0,1.4);
+        c=diffuse*(vec3(ambient*.91)+direct*.56)+spectral*reflection*edge+diffuse*reflection*.55+glint;
     }else{
         if(frontFace)diffuse=mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y));
-        c=diffuse*(.28+.58*key+.22*fill)+vec3(spec*.23+env*.13);
-        c+=vec3(fresnel*.14);
+        c=diffuse*(vec3(ambient*1.27)+direct*.89)+spec*.92+env*.13;
+        c+=energy*fresnel*.14/.90;
     }
 }
 FragColor=vec4(clamp(c,0.0,1.0),1);
@@ -300,11 +328,35 @@ FragColor=vec4(clamp(c,0.0,1.0),1);
             emit geometryChanged(cached.effectiveWidth,cached.count,int(cached.quality),int(cached.outlineVertices));
         }
         const qreal dpr=devicePixelRatioF();
-        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look());
+        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting);
+        if(showLightHandles)paintLightHandles();
     }
-    void mousePressEvent(QMouseEvent *e) override {last=e->position();}
+    void mousePressEvent(QMouseEvent *e) override {
+        last=e->position();
+        if(e->button()==Qt::LeftButton&&showLightHandles){
+            int hit=-1;double dist=25;
+            for(int i=0;i<3;++i){
+                const auto v=e->position()-lightHandlePosition(i);const double d=std::hypot(v.x(),v.y());
+                if(d<dist){dist=d;hit=i;}
+            }
+            if(hit>=0){
+                selectedLight=dragLight=hit;dragRear=lighting.lights[size_t(hit)].direction().z()<0;
+                emit lightSelected(hit);update();e->accept();return;
+            }
+        }
+    }
     void mouseMoveEvent(QMouseEvent *e) override {
         if(e->buttons()&Qt::LeftButton) {
+            if(dragLight>=0&&showLightHandles){
+                const auto v=(e->position()-lightCenter())/lightRadius();
+                float sx=float(v.x()),sy=float(-v.y());
+                const float d=std::hypot(sx,sy);
+                if(d>.999f){sx*=.999f/d;sy*=.999f/d;}
+                const bool rear=dragRear!=bool(e->modifiers()&Qt::ShiftModifier);
+                const float sz=std::sqrt(std::max(0.f,1.f-sx*sx-sy*sy))*(rear?-1.f:1.f);
+                lighting.lights[size_t(dragLight)].setDirection({sx,sy,sz});
+                emit lightingChanged();update();last=e->position();e->accept();return;
+            }
             auto delta=e->position()-last;
             rx=std::remainder(rx+float(delta.y())*.5f,360.f);
             ry=std::remainder(ry+float(delta.x())*.5f,360.f);
@@ -312,11 +364,46 @@ FragColor=vec4(clamp(c,0.0,1.0),1);
         }
         last=e->position();
     }
+    void mouseReleaseEvent(QMouseEvent *e) override {dragLight=-1;QOpenGLWidget::mouseReleaseEvent(e);}
     void wheelEvent(QWheelEvent *e) override {
         zoom=std::clamp(zoom*std::pow(1.0015f,float(e->angleDelta().y())),.3f,4.f);
         emit orientationChanged();update();e->accept();
     }
 private:
+    int dragLight=-1;
+    bool dragRear=false;
+    QPointF lightCenter()const{return QPointF(width()*.5,height()*.5);}
+    qreal lightRadius()const{return std::max(20.,std::min(width()*.43,height()*.43));}
+    void paintLightHandles(){
+        // Editor-only overlay. The offscreen export path never calls this.
+        QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);
+        const QPointF center=lightCenter();const qreal radius=lightRadius();
+        painter.setPen(QPen(QColor(130,170,185,75),1,Qt::DashLine));
+        painter.setBrush(Qt::NoBrush);painter.drawEllipse(center,radius,radius);
+        // Draw the selected handle last, so it remains available when lights overlap.
+        for(int n=0;n<3;++n){
+            const int i=(selectedLight+1+n)%3;
+            const auto &light=lighting.lights[size_t(i)];
+            const auto pos=lightHandlePosition(i);
+            const bool rear=light.direction().z()<0,active=i==selectedLight;
+            const QColor tint=light.enabled?light.colour:QColor("#83929c");
+            QColor outline=active?QColor("#44e2ed"):tint;
+            QPointF toward=center-pos;const qreal len=std::hypot(toward.x(),toward.y());
+            if(len>1)toward/=len;else toward=QPointF(0,1);
+            const QPointF tip=pos+toward*43,base=tip-toward*12,perp(-toward.y(),toward.x());
+            // Contrast border prevents a white/yellow light vanishing on bright text.
+            painter.setPen(QPen(QColor("#10161d"),6,Qt::SolidLine,Qt::RoundCap));
+            painter.drawLine(pos+toward*13,tip);
+            painter.setPen(QPen(tint,2.5,rear?Qt::DashLine:Qt::SolidLine,Qt::RoundCap));
+            painter.drawLine(pos+toward*13,base);
+            painter.setBrush(tint);painter.setPen(QPen(QColor("#10161d"),1));
+            painter.drawPolygon(QPolygonF({tip,base+perp*6,base-perp*6}));
+            painter.setBrush(QColor("#19232d"));painter.setPen(QPen(outline,active?3:2,rear?Qt::DashLine:Qt::SolidLine));
+            painter.drawEllipse(pos,14,14);
+            painter.setPen(tint);
+            painter.drawText(QRectF(pos.x()-14,pos.y()-14,28,28),Qt::AlignCenter,QString::number(i+1));
+        }
+    }
     struct SceneGeometry{
         int count=0;
         float effectiveWidth=0;
@@ -348,7 +435,7 @@ private:
         const bool ok=target.size()==bytes;
         target.release();return ok;
     }
-    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style){
+    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig){
         glViewport(0,0,pixels.width(),pixels.height());
         glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
         if(transparent)glClearColor(0,0,0,0);
@@ -374,6 +461,11 @@ private:
         program.setUniformValue("finish",int(style.finish));
         program.setUniformValue("localMin",scene.minCorner);
         program.setUniformValue("localSpan",scene.maxCorner-scene.minCorner);
+        std::array<QVector3D,3> directions,energies;
+        for(size_t i=0;i<rig.lights.size();++i){directions[i]=rig.lights[i].direction();energies[i]=rig.lights[i].energy();}
+        program.setUniformValueArray("lightDirection",directions.data(),int(directions.size()));
+        program.setUniformValueArray("lightEnergy",energies.data(),int(energies.size()));
+        program.setUniformValue("ambient",rig.ambient);
         program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
         program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
         program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
@@ -396,7 +488,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.2.8");
+        setWindowTitle("RBSB 3D Maker • Development 0.2.9");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -426,7 +518,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.8 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.9 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -464,7 +556,7 @@ public:
         rail->setOrientation(Qt::Vertical);rail->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);rail->setIconSize(QSize(23,23));
         addToolBar(Qt::LeftToolBarArea,rail);viewMenu->addAction(rail->toggleViewAction());
         auto *group=new QActionGroup(this);group->setExclusive(true);
-        const QStringList names{"Text","Extrude","Bevel","Colour","View"};
+        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting"};
         for(int i=0;i<names.size();++i){
             auto *a=rail->addAction(toolIcon(i),names[i]);a->setCheckable(true);group->addAction(a);quick.push_back(a);
             a->setToolTip(names[i]+" properties");connect(a,&QAction::triggered,this,[this,i]{selectInspector(i);});
@@ -553,7 +645,58 @@ public:
         auto *fitButton=new QPushButton("Fit artwork");fitButton->setToolTip("Fit the artwork at this angle. Rotation keeps this scale until you refit or zoom.");viewPanel->addWidget(fitButton);connect(fitButton,&QPushButton::clicked,view,&Viewport::fit);
         auto *resetButton=new QPushButton("Reset view");viewPanel->addWidget(resetButton);connect(resetButton,&QPushButton::clicked,view,&Viewport::reset);
         viewPanel->addStretch();
-        connect(toolbox,&QToolBox::currentChanged,this,[this](int i){if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);});
+
+        auto *lightPanel=page(5,"Lighting");
+        auto *lightForm=new QFormLayout;lightPanel->addLayout(lightForm);
+        lightSelector=new QComboBox;lightSelector->addItems({"1 · Key light","2 · Fill light","3 · Rim light"});
+        lightForm->addRow("Light",lightSelector);
+        lightEnabled=new QCheckBox("Enabled");lightForm->addRow(lightEnabled);
+        lightColour=new QPushButton;lightForm->addRow("Colour",lightColour);
+        lightPower=slider(lightForm,"Intensity %",0,200,65);
+        lightAzimuth=slider(lightForm,"Azimuth °",-180,180,-16);
+        lightElevation=slider(lightForm,"Elevation °",-90,90,26);
+        lightAzimuth->setToolTip("Horizontal direction around the artwork; ±180° is behind.");
+        lightElevation->setToolTip("Positive values light from above.");
+        ambientPower=slider(lightForm,"Ambient %",0,100,22);
+        ambientPower->setToolTip("Even base light throughout the scene, independent of the three directional lights.");
+        handles=new QCheckBox("Show light direction handles");handles->setChecked(true);
+        lightPanel->addWidget(handles);
+        auto *hint=new QLabel("Drag a numbered handle to aim its light. Hold Shift while dragging to switch between front and rear. Drag empty space to rotate.");
+        hint->setWordWrap(true);lightPanel->addWidget(hint);
+        auto *resetLights=new QPushButton("Reset lighting");lightPanel->addWidget(resetLights);lightPanel->addStretch();
+        connect(lightSelector,&QComboBox::currentIndexChanged,this,[this](int i){
+            if(i<0)return;
+            view->selectedLight=i;refreshLighting();view->update();
+        });
+        connect(lightEnabled,&QCheckBox::toggled,this,[this](bool enabled){
+            if(lightSync)return;currentLight().enabled=enabled;view->update();
+        });
+        connect(lightPower,&QSlider::valueChanged,this,[this](int value){
+            if(lightSync)return;currentLight().intensity=value/100.f;view->update();
+        });
+        connect(lightAzimuth,&QSlider::valueChanged,this,[this](int value){
+            if(lightSync)return;currentLight().azimuth=value;view->update();
+        });
+        connect(lightElevation,&QSlider::valueChanged,this,[this](int value){
+            if(lightSync)return;currentLight().elevation=value;view->update();
+        });
+        connect(ambientPower,&QSlider::valueChanged,this,[this](int value){
+            if(lightSync)return;view->lighting.ambient=value/100.f;view->update();
+        });
+        connect(lightColour,&QPushButton::clicked,this,[this]{
+            const QColor chosen=QColorDialog::getColor(currentLight().colour,this,"Light colour",QColorDialog::DontUseNativeDialog);
+            if(chosen.isValid())setLightColour(chosen);
+        });
+        connect(handles,&QCheckBox::toggled,this,[this](bool on){view->setLightHandles(on&&toolbox->currentIndex()==5&&dock->isVisible());});
+        connect(resetLights,&QPushButton::clicked,this,[this]{view->setLighting(defaultLighting());});
+        connect(view,&Viewport::lightSelected,this,[this](int i){lightSelector->setCurrentIndex(i);refreshLighting();});
+        connect(view,&Viewport::lightingChanged,this,[this]{refreshLighting();});
+        refreshLighting();
+        connect(toolbox,&QToolBox::currentChanged,this,[this](int i){
+            if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
+            view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());
+        });
+        connect(dock,&QDockWidget::visibilityChanged,this,[this](bool on){view->setLightHandles(on&&toolbox->currentIndex()==5&&handles->isChecked());});
         selectInspector(2);
         statusBar()->showMessage("Development preview • OpenGL 3.3");
         statusBar()->addPermanentWidget(new QLabel("Drag to orbit  ·  Wheel to zoom"));
@@ -625,13 +768,13 @@ public:
         if(!view->ready||!QDir().mkpath(folder))return fail("graphics or evidence folder");
         resize(1280,800);selectInspector(3);QApplication::processEvents();
         const auto origText=edit->toPlainText();const auto origHtml=edit->document()->toHtml();
-        const auto origAngles=view->angles();const auto origZoom=view->zoom;
+        const auto origAngles=view->angles();const auto origZoom=view->zoom;const auto origLighting=view->lighting;
         const auto original=view->grabFramebuffer();
         const auto &previews=templatePreviews();
         const auto &presets=stylePresets();
         QApplication::processEvents();
         if(previews.size()!=presets.size()||original.isNull()||view->grabFramebuffer()!=original||
-           origText!=view->text||origHtml!=edit->document()->toHtml()||origAngles!=view->angles()||origZoom!=view->zoom)
+           origText!=view->text||origHtml!=edit->document()->toHtml()||origAngles!=view->angles()||origZoom!=view->zoom||!sameLighting(origLighting,view->lighting))
             return fail("preview changed editor");
         auto coverage=[](const QImage &im,QColor bg){
             int visible=0;
@@ -654,7 +797,7 @@ public:
             if(previews[i].isNull()||coverage(previews[i],p.look.background)<1500)return fail(p.name+" blank preview");
             applyPreset(i,2);QApplication::processEvents();
             if(view->text!=p.sample||view->finish!=p.look.finish||view->angles()!=p.angles||
-                view->fitAngles()!=p.angles||view->zoom!=1.f||bevel->value()!=p.width||depth->value()!=p.depth||
+                view->fitAngles()!=p.angles||view->zoom!=1.f||!sameLighting(view->lighting,p.lighting)||bevel->value()!=p.width||depth->value()!=p.depth||
                 profiles->currentIndex()!=p.profile||view->color!=p.look.front||view->gradientEnd!=p.look.gradientEnd||
                 colourInspector->colour(ColourTarget::GradientEnd)!=p.look.gradientEnd)
                 return fail(p.name+" settings");
@@ -704,7 +847,83 @@ public:
         applyPreset(0,2);QApplication::processEvents();
         opt.transparent=true;const auto alpha=view->renderExport(opt);
         if(!alpha.error.isEmpty()||alpha.image.isNull()||alpha.image.pixelColor(0,0).alpha()!=0)return fail("transparent metal export");
-        qInfo()<<"Templates passed: six real previews and exports, gallery selection/cancel, style preservation, template font, gradient editing and transparency";
+        qInfo()<<"Templates passed: 24 real previews and exports, category/search filters, gallery selection/cancel, style preservation, template font, gradient editing and transparency";
+        return true;
+    }
+    bool checkLightingWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Lighting QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output folder");
+        resize(1600,900);applyPreset(1,0);selectInspector(5);settle();
+        if(!view->showLightHandles||!handles->isChecked()||lightSelector->count()!=3)
+            return fail("lighting workspace access");
+        const auto originalAngles=view->angles();const auto originalZoom=view->zoom;
+        // Exercise all of the actual inspector controls, including enable and colour.
+        const QColor colours[]={QColor("#fff1d5"),QColor("#90cfff"),QColor("#ffb968")};
+        const int az[]={-37,48,138},el[]={42,-24,34},power[]={86,54,65};
+        for(int i=0;i<3;++i){
+            lightSelector->setCurrentIndex(i);lightEnabled->setChecked(true);
+            setLightColour(colours[i]);lightPower->setValue(power[i]);lightAzimuth->setValue(az[i]);lightElevation->setValue(el[i]);
+            const auto &l=view->lighting.lights[size_t(i)];
+            if(!l.enabled||l.colour!=colours[i]||std::abs(l.intensity-power[i]/100.f)>1e-6f||l.azimuth!=az[i]||l.elevation!=el[i])
+                return fail("independent light controls");
+        }
+        ambientPower->setValue(18);
+        if(std::abs(view->lighting.ambient-.18f)>1e-6f)return fail("ambient control");
+        const LightingRig rig=view->lighting;
+        lightSelector->setCurrentIndex(0);settle();
+        const auto p=view->lightHandlePosition(0),q=p+QPointF(40,28);
+        QMouseEvent press(QEvent::MouseButtonPress,p,QPointF(view->mapToGlobal(p.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent move(QEvent::MouseMove,q,QPointF(view->mapToGlobal(q.toPoint())),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease,q,QPointF(view->mapToGlobal(q.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(view,&press);QApplication::sendEvent(view,&move);QApplication::sendEvent(view,&release);settle();
+        const auto moved=view->lighting.lights[0];
+        if(moved.azimuth==rig.lights[0].azimuth||moved.elevation==rig.lights[0].elevation||
+           view->angles()!=originalAngles||view->zoom!=originalZoom||lightAzimuth->value()!=qRound(moved.azimuth)||
+           lightElevation->value()!=qRound(moved.elevation)||QLineF(view->lightHandlePosition(0),q).length()>2)
+            return fail("drag handle, angle sync, or orbit isolation");
+        // Restore the lighting composition and verify that overlay is editor only.
+        view->setLighting(rig);settle();
+        RasterOptions opt;opt.size={480,270};opt.transparent=true;
+        auto withHandles=view->renderExport(opt);
+        const auto marked=view->grabFramebuffer();settle();
+        if(!grab().save(QDir(folder).filePath("lighting-workspace.png")))return fail("workspace screenshot");
+        handles->setChecked(false);settle();
+        auto withoutHandles=view->renderExport(opt);
+        const auto clean=view->grabFramebuffer();
+        if(!withHandles.error.isEmpty()||!withoutHandles.error.isEmpty()||
+           withHandles.image.isNull()||withHandles.image!=withoutHandles.image||marked==clean||
+           marked.isNull()||clean.isNull())return fail("editor overlay contaminated export or not visible");
+        // Every finish must respond to all three real lights. Render in
+        // isolation to catch a disconnected light or shader branch.
+        auto lightSum=[](const QImage &im){
+            qint64 sum=0;for(int y=0;y<im.height();y+=2)for(int x=0;x<im.width();x+=2){
+                const auto c=im.pixelColor(x,y);if(c.alpha()>200)sum+=c.red()+c.green()+c.blue();
+            }return sum;
+        };
+        const auto finish=view->finish;
+        auto darkRig=rig;darkRig.ambient=0;for(auto &l:darkRig.lights)l.enabled=false;
+        for(int f=0;f<surfaceFinishNames().size();++f){
+            finishBox->setCurrentIndex(f);view->setLighting(darkRig);
+            const auto dark=view->renderExport(opt);
+            if(!dark.error.isEmpty()||dark.image.isNull()||lightSum(dark.image)!=0)return fail("disabled lights or ambient "+surfaceFinishNames()[f]);
+            for(int i=0;i<3;++i){
+                auto single=darkRig;single.lights[size_t(i)]={-35.f+35.f*i,25.f,.8f,colours[i],true};view->setLighting(single);
+                const auto lit=view->renderExport(opt);
+                if(!lit.error.isEmpty()||lit.image.isNull()||lightSum(lit.image)<15000||lit.image==dark.image)
+                    return fail("light "+QString::number(i+1)+" on "+surfaceFinishNames()[f]);
+                single.lights[size_t(i)].colour=QColor("#ff30b0");single.lights[size_t(i)].azimuth+=35;
+                view->setLighting(single);const auto changed=view->renderExport(opt);
+                if(changed.image.isNull()||changed.image==lit.image)return fail("colour or direction not rendered");
+            }
+        }
+        finishBox->setCurrentIndex(int(finish));view->setLighting(rig);settle();
+        RasterOptions large;large.size={1280,720};
+        auto render=view->renderExport(large);
+        if(!render.error.isEmpty()||!render.image.save(QDir(folder).filePath("lighting-render.png")))return fail("render screenshot");
+        view->setLighting(defaultLighting());
+        if(!sameLighting(view->lighting,defaultLighting()))return fail("reset default rig");
+        qInfo()<<"Lighting passed: independent enable, intensity, colour, azimuth, elevation, ambient; actual handle drag; all 3 lights across 5 finishes; export overlay excluded.";
         return true;
     }
     bool checkBevelControls(const QString &screenshot){
@@ -974,6 +1193,7 @@ public:
         spacing->setValue(qRound(project.geometry.lineSpacing));track->setValue(qRound(project.geometry.tracking));align->setCurrentIndex(int(project.geometry.align));
         view->rx=project.rx;view->ry=project.ry;view->rz=project.rz;view->fit();
         view->applyLook({project.face,project.side,project.side,project.face,project.background,QColor("#ffd64a"),SurfaceFinish::Classic});
+        view->setLighting(defaultLighting());
         refreshAngles();syncColours();refreshStyleControls();syncText();
         setWindowTitle("RBSB 3D Maker • Imported "+QFileInfo(path).fileName());
         if(interactive&&!project.warnings.isEmpty())QMessageBox::information(this,"Xara import — development preview",
@@ -985,8 +1205,34 @@ private:
     QSpinBox *size,*track,*spacing;QSlider *depth,*bevel,*x,*y,*z,*zoom;
     QDockWidget *dock;QToolBox *toolbox;QToolBar *commands,*typebar,*rail;
     std::vector<QAction*> quick;
+    QComboBox *lightSelector=nullptr;
+    QCheckBox *lightEnabled=nullptr,*handles=nullptr;
+    QPushButton *lightColour=nullptr;
+    QSlider *lightPower=nullptr,*lightAzimuth=nullptr,*lightElevation=nullptr,*ambientPower=nullptr;
+    bool lightSync=false;
+    DirectionalLight &currentLight(){return view->lighting.lights[size_t(std::clamp(view->selectedLight,0,2))];}
+    void setLightColour(const QColor &colour){
+        if(!colour.isValid())return;
+        currentLight().colour=colour.toRgb();currentLight().colour.setAlpha(255);
+        refreshLighting();view->update();
+    }
+    void refreshLighting(){
+        if(!lightSelector||lightSync)return;
+        lightSync=true;
+        const auto &l=currentLight();
+        lightSelector->setCurrentIndex(view->selectedLight);
+        lightEnabled->setChecked(l.enabled);lightPower->setValue(qRound(l.intensity*100));
+        lightAzimuth->setValue(qRound(l.azimuth));lightElevation->setValue(qRound(l.elevation));
+        ambientPower->setValue(qRound(view->lighting.ambient*100));
+        const QColor colour=l.colour;
+        lightColour->setText(colour.name().toUpper());
+        const bool dark=colour.red()*.299+colour.green()*.587+colour.blue()*.114<130;
+        lightColour->setStyleSheet(QString("background:%1;color:%2;border:1px solid palette(mid);padding:5px;border-radius:3px;")
+            .arg(colour.name(),dark?"white":"black"));
+        lightSync=false;
+    }
     QList<QImage> previewCache;
-    const QList<QImage> &templatePreviews(){
+    const QList<QImage> &templatePreviews(const std::function<void(int)> &progress={}){
         if(previewCache.size()==stylePresets().size()&&
            std::none_of(previewCache.cbegin(),previewCache.cend(),[](const QImage &i){return i.isNull();}))return previewCache;
         previewCache.clear();
@@ -994,14 +1240,17 @@ private:
         for(const auto &p:stylePresets()){
             const auto preview=view->renderExport(opt,&p);
             if(!preview.error.isEmpty())qWarning()<<"Template preview:"<<p.name<<preview.error;
-            previewCache.append(preview.image);
+            previewCache.append(preview.image);if(progress)progress(previewCache.size());
         }
         return previewCache;
     }
     void chooseTemplate(){
         if(!view->ready){QMessageBox::warning(this,"Templates","The graphics engine is not ready.");return;}
         QApplication::setOverrideCursor(Qt::WaitCursor);
-        const auto &previews=templatePreviews();
+        QProgressDialog progress("Rendering template previews…",QString(),0,int(stylePresets().size()),this);
+        progress.setCancelButton(nullptr);progress.setWindowModality(Qt::WindowModal);progress.setMinimumDuration(300);
+        const auto &previews=templatePreviews([&](int n){progress.setValue(n);});
+        progress.reset();progress.hide();
         QApplication::restoreOverrideCursor();
         TemplateGallery gallery(this,previews);
         if(gallery.exec()!=QDialog::Accepted)return;
@@ -1039,7 +1288,7 @@ private:
             view->geometry.tracking=100;view->geometry.lineSpacing=100;view->geometry.align=TextAlign::Center;
             view->geometry.quality=MeshQuality::High;
         }
-        view->applyLook(p.look);syncColours();
+        view->applyLook(p.look);view->setLighting(p.lighting);syncColours();
         view->rx=p.angles.x();view->ry=p.angles.y();view->rz=p.angles.z();view->fit();
         refreshStyleControls();syncText();
         statusBar()->showMessage("Template applied: "+p.name,3000);
@@ -1069,7 +1318,8 @@ private:
         statusBar()->showMessage(QString("Exported %1 · %2 × %3 px · %4 · %5")
             .arg(QFileInfo(path).fileName()).arg(options.size.width()).arg(options.size.height()).arg(names.value(int(rendered.quality)),aa),12000);
     }
-    void selectInspector(int i){dock->show();toolbox->setCurrentIndex(i);if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);}
+    void selectInspector(int i){dock->show();toolbox->setCurrentIndex(i);if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
+        if(handles)view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());}
     static QIcon toolIcon(int i){
         // Original simple line icons rather than assets from another product.
         QPixmap pix(48,48);pix.fill(Qt::transparent);QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);
@@ -1079,6 +1329,8 @@ private:
         case 1:{QPolygonF cube({QPointF(24,5),{40,14},{40,33},{24,43},{8,33},{8,14},{24,5}});p.drawPolyline(cube);p.drawLine(8,14,24,24);p.drawLine(40,14,24,24);p.drawLine(24,24,24,43);break;}
         case 2:{QPolygonF a({QPointF(5,15),{15,5},{33,5},{43,15},{43,33},{33,43},{15,43},{5,33},{5,15}});p.drawPolyline(a);p.drawRect(15,15,18,18);break;}
         case 3:{p.setBrush(QColor("#38bfd8"));p.drawEllipse(QPointF(17,18),9,9);p.setBrush(QColor("#f3b76c"));p.drawEllipse(QPointF(31,18),9,9);p.setBrush(QColor("#c9a3ed"));p.drawEllipse(QPointF(24,31),9,9);break;}
+        case 5:{p.drawEllipse(QRectF(16,7,16,19));p.drawLine(20,27,20,34);p.drawLine(28,27,28,34);p.drawLine(20,34,28,34);p.drawLine(22,39,26,39);
+            p.drawLine(24,1,24,4);p.drawLine(7,12,12,14);p.drawLine(36,14,41,12);p.drawLine(9,29,14,25);p.drawLine(34,25,39,29);break;}
         default:{p.drawEllipse(QRectF(7,7,34,34));p.drawEllipse(QRectF(18,18,12,12));p.drawLine(24,3,24,12);p.drawLine(24,36,24,45);p.drawLine(3,24,12,24);p.drawLine(36,24,45,24);break;}
         }
         return QIcon(pix);
@@ -1175,6 +1427,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--export-smoke")){
         const int i=args.indexOf("--export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkExportWorkspace(args.value(i+1))?0:10);});
+    }
+    if(args.contains("--lighting-smoke")){
+        const int i=args.indexOf("--lighting-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkLightingWorkspace(args.value(i+1))?0:14);});
     }
     if(args.contains("--template-smoke")){
         const int i=args.indexOf("--template-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTemplateWorkspace(args.value(i+1))?0:13);});
