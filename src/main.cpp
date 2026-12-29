@@ -50,6 +50,7 @@
 #include <QPolygonF>
 #include <QLineF>
 #include <QSpinBox>
+#include <QDoubleSpinBox>
 #include <QStyleFactory>
 #include <QStyle>
 #include <QPalette>
@@ -147,8 +148,14 @@ public:
     void rebuild(){dirty=true;update();}
     QVector3D angles()const{return {rx,ry,rz};}
     QVector3D fitAngles()const{return fitReference;}
-    void reset(){rx=15;ry=-25;rz=0;fitReference=angles();zoom=1;emit orientationChanged();update();}
-    void fit(){fitReference=angles();zoom=1;emit orientationChanged();update();}
+    QPointF positionOffset()const{return panOffset;}
+    void setPanOffset(QPointF offset){
+        if(!std::isfinite(offset.x())||!std::isfinite(offset.y()))return;
+        panOffset=QPointF(std::clamp(offset.x(),-1.0,1.0),std::clamp(offset.y(),-1.0,1.0));
+        emit orientationChanged();update();
+    }
+    void reset(){rx=15;ry=-25;rz=0;fitReference=angles();zoom=1;panOffset={};emit orientationChanged();update();}
+    void fit(){fitReference=angles();zoom=1;panOffset={};emit orientationChanged();update();}
     RasterRenderResult renderExport(const RasterOptions &o,const StylePreset *preset=nullptr){
         RasterRenderResult result;
         if(!ready||!context()||!context()->isValid()){result.error="Graphics engine is not ready.";return result;}
@@ -190,7 +197,7 @@ public:
                 }
                 r.quality=scene.quality;
                 const auto pose=preset?preset->angles:angles();
-                drawScene(exportBuffer,scene,opts,o.size,preset||o.fit?1.f:zoom,o.transparent,preset||o.fit?pose:fitReference,pose,preset?preset->look:look(),preset?preset->lighting:lighting);
+                drawScene(exportBuffer,scene,opts,o.size,preset||o.fit?1.f:zoom,o.transparent,preset||o.fit?pose:fitReference,pose,preset?preset->look:look(),preset?preset->lighting:lighting,preset||o.fit?QPointF{}:panOffset);
                 r.image=fb->toImage(true);
                 if(r.image.isNull()||r.image.size()!=o.size){r.image={};r.error="The graphics engine did not return the requested image.";}
                 else{
@@ -365,14 +372,20 @@ FragColor=vec4(clamp(c,0.0,1.0),1);
             emit geometryChanged(cached.effectiveWidth,cached.count,int(cached.quality),int(cached.outlineVertices));
         }
         const qreal dpr=devicePixelRatioF();
-        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting);
+        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting,panOffset);
     }
     void resizeEvent(QResizeEvent *e) override{
         QOpenGLWidget::resizeEvent(e);
         if(lightOverlay){lightOverlay->setGeometry(rect());lightOverlay->raise();}
     }
     void mousePressEvent(QMouseEvent *e) override {
+        if(dragButton!=Qt::NoButton){e->accept();return;}
         last=e->position();
+        const bool pan=e->button()==Qt::MiddleButton||e->button()==Qt::RightButton||
+            (e->button()==Qt::LeftButton&&e->modifiers().testFlag(Qt::ControlModifier));
+        if(pan){
+            dragButton=e->button();dragMode=DragMode::Pan;setCursor(Qt::ClosedHandCursor);e->accept();return;
+        }
         if(e->button()==Qt::LeftButton&&showLightHandles){
             int hit=-1;double dist=25;
             for(int i=0;i<3;++i){
@@ -381,12 +394,22 @@ FragColor=vec4(clamp(c,0.0,1.0),1);
             }
             if(hit>=0){
                 selectedLight=dragLight=hit;dragRear=lighting.lights[size_t(hit)].direction().z()<0;
+                dragMode=DragMode::Light;dragButton=Qt::LeftButton;
                 emit lightSelected(hit);refreshLights();e->accept();return;
             }
         }
+        if(e->button()==Qt::LeftButton){dragMode=DragMode::Orbit;dragButton=Qt::LeftButton;e->accept();return;}
+        QOpenGLWidget::mousePressEvent(e);
     }
     void mouseMoveEvent(QMouseEvent *e) override {
-        if(e->buttons()&Qt::LeftButton) {
+        if(dragButton==Qt::NoButton||!e->buttons().testFlag(dragButton)){
+            if(dragButton!=Qt::NoButton)endDrag();
+            QOpenGLWidget::mouseMoveEvent(e);return;
+        }
+        const auto delta=e->position()-last;
+        last=e->position();
+        const bool fine=e->modifiers().testFlag(Qt::ShiftModifier);
+        if(dragMode==DragMode::Light){
             if(dragLight>=0&&showLightHandles){
                 const auto v=(e->position()-lightCenter())/lightRadius();
                 float sx=float(v.x()),sy=float(-v.y());
@@ -395,16 +418,23 @@ FragColor=vec4(clamp(c,0.0,1.0),1);
                 const bool rear=dragRear!=bool(e->modifiers()&Qt::ShiftModifier);
                 const float sz=std::sqrt(std::max(0.f,1.f-sx*sx-sy*sy))*(rear?-1.f:1.f);
                 lighting.lights[size_t(dragLight)].setDirection({sx,sy,sz});
-                emit lightingChanged();refreshLights();last=e->position();e->accept();return;
+                emit lightingChanged();refreshLights();
             }
-            auto delta=e->position()-last;
-            rx=std::remainder(rx+float(delta.y())*.5f,360.f);
-            ry=std::remainder(ry+float(delta.x())*.5f,360.f);
+        }else if(dragMode==DragMode::Orbit){
+            const float speed=fine?.025f:.25f;
+            rx=std::remainder(rx+float(delta.y())*speed,360.f);
+            ry=std::remainder(ry+float(delta.x())*speed,360.f);
             emit orientationChanged();update();
+        }else if(dragMode==DragMode::Pan){
+            const double speed=fine?.1:1.;
+            setPanOffset(panOffset+QPointF(delta.x()*speed/std::max(1,width()),delta.y()*speed/std::max(1,height())));
         }
-        last=e->position();
+        e->accept();
     }
-    void mouseReleaseEvent(QMouseEvent *e) override {dragLight=-1;QOpenGLWidget::mouseReleaseEvent(e);}
+    void mouseReleaseEvent(QMouseEvent *e) override {
+        if(e->button()==dragButton){endDrag();e->accept();return;}
+        QOpenGLWidget::mouseReleaseEvent(e);
+    }
     void wheelEvent(QWheelEvent *e) override {
         zoom=std::clamp(zoom*std::pow(1.0015f,float(e->angleDelta().y())),.3f,4.f);
         emit orientationChanged();update();e->accept();
@@ -413,6 +443,11 @@ private:
     LightOverlay *lightOverlay=nullptr;
     int dragLight=-1;
     bool dragRear=false;
+    enum class DragMode { None, Orbit, Pan, Light };
+    DragMode dragMode=DragMode::None;
+    Qt::MouseButton dragButton=Qt::NoButton;
+    QPointF panOffset; // fraction of canvas width/height, positive right/down
+    void endDrag(){dragMode=DragMode::None;dragButton=Qt::NoButton;dragLight=-1;unsetCursor();}
     QPointF lightCenter()const{return QPointF(width()*.5,height()*.5);}
     qreal lightRadius()const{return std::max(20.,std::min(width()*.43,height()*.43));}
     void paintLightHandles(QPainter &painter){
@@ -479,7 +514,7 @@ private:
         const bool ok=target.size()==bytes;
         target.release();return ok;
     }
-    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig){
+    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan){
         glViewport(0,0,pixels.width(),pixels.height());
         // Qt's widget compositor and screenshot capture may leave state behind.
         // Establish the same drawing state for the viewport and all offscreen exports.
@@ -491,7 +526,7 @@ private:
         else glClearColor(style.background.redF(),style.background.greenF(),style.background.blueF(),1);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         if(scene.count<=0)return;
-        const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,pixels,viewZoom);
+        const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,pixels,viewZoom,pan);
         QOpenGLVertexArrayObject::Binder binding(&vao);if(!target.bind())return;
         program.bind();
         program.setUniformValue("mvp",frame.projection*frame.model);
@@ -555,7 +590,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.3.1");
+        setWindowTitle("RBSB 3D Maker • Development 0.3.2");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -580,12 +615,12 @@ public:
         file->addSeparator();auto *quit=file->addAction("Quit");quit->setShortcut(QKeySequence::Quit);connect(quit,&QAction::triggered,this,&QWidget::close);
         auto *viewMenu=menuBar()->addMenu("&View");
         auto *fit=viewMenu->addAction("Fit artwork");fit->setShortcut(QKeySequence("Ctrl+0"));connect(fit,&QAction::triggered,view,&Viewport::fit);
-        auto *reset=viewMenu->addAction("Reset rotation and zoom");connect(reset,&QAction::triggered,view,&Viewport::reset);
+        auto *reset=viewMenu->addAction("Reset view");connect(reset,&QAction::triggered,view,&Viewport::reset);
         viewMenu->addSeparator();
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.3.1 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.3.2 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -714,14 +749,35 @@ public:
         quality->setToolTip("Higher quality subdivides curved outlines and bevels more finely. All modes use smooth normals.");
         transforms->addRow("Mesh quality",quality);
         connect(quality,&QComboBox::currentIndexChanged,this,[this](int i){view->geometry.quality=MeshQuality(i);view->rebuild();});
-        x=slider(transforms,"Tilt X", -180,180,15);y=slider(transforms,"Turn Y",-180,180,-25);z=slider(transforms,"Roll Z",-180,180,0);zoom=slider(transforms,"Zoom %",30,400,100);
-        connect(x,&QSlider::valueChanged,this,[this](int v){view->rx=v;view->update();});
-        connect(y,&QSlider::valueChanged,this,[this](int v){view->ry=v;view->update();});
-        connect(z,&QSlider::valueChanged,this,[this](int v){view->rz=v;view->update();});
-        connect(zoom,&QSlider::valueChanged,this,[this](int v){view->zoom=v/100.f;view->update();});
-        x->setToolTip("Tilt without changing camera scale.");y->setToolTip("Turn without changing camera scale.");z->setToolTip("Roll without changing camera scale.");
+        auto angleControl=[&](const QString &name,float *value,QSlider *&bar,QDoubleSpinBox *&number){
+            bar=new QSlider(Qt::Horizontal);bar->setRange(-180,180);bar->setValue(qRound(*value));
+            number=new QDoubleSpinBox;number->setRange(-180,180);number->setDecimals(2);number->setSingleStep(.1);
+            number->setSuffix("°");number->setKeyboardTracking(false);number->setValue(*value);
+            auto *row=new QHBoxLayout;row->addWidget(bar,1);row->addWidget(number);transforms->addRow(name,row);
+            connect(bar,&QSlider::valueChanged,this,[this,value](int v){if(!viewSync){*value=v;refreshAngles();view->update();}});
+            connect(number,&QDoubleSpinBox::valueChanged,this,[this,value](double v){if(!viewSync){*value=float(v);refreshAngles();view->update();}});
+            bar->setToolTip("Rotate without changing camera scale.");
+            number->setToolTip("Enter the exact angle in degrees.");
+        };
+        angleControl("Tilt X",&view->rx,x,angleX);angleControl("Turn Y",&view->ry,y,angleY);angleControl("Roll Z",&view->rz,z,angleZ);
+        zoom=slider(transforms,"Zoom %",30,400,100);
+        connect(zoom,&QSlider::valueChanged,this,[this](int v){if(!viewSync){view->zoom=v/100.f;view->update();}});
+        auto *positionForm=new QFormLayout;viewPanel->addLayout(positionForm);
+        auto offsetBox=[&](const QString &label){
+            auto *box=new QDoubleSpinBox;box->setRange(-100,100);box->setDecimals(2);box->setSingleStep(.1);
+            box->setSuffix("%");box->setKeyboardTracking(false);positionForm->addRow(label,box);
+            box->setToolTip("Offset from centre as a percentage of the canvas size.");
+            return box;
+        };
+        positionX=offsetBox("Horizontal");positionY=offsetBox("Vertical");
+        connect(positionX,&QDoubleSpinBox::valueChanged,this,[this](double v){if(!viewSync)view->setPanOffset({v/100.,view->positionOffset().y()});});
+        connect(positionY,&QDoubleSpinBox::valueChanged,this,[this](double v){if(!viewSync)view->setPanOffset({view->positionOffset().x(),v/100.});});
+        auto *centreButton=new QPushButton("Centre artwork");viewPanel->addWidget(centreButton);
+        connect(centreButton,&QPushButton::clicked,this,[this]{view->setPanOffset({});});
+        auto *viewHint=new QLabel("Left drag: rotate. Middle/right drag or Ctrl+left drag: move. Hold Shift for finer adjustments.");
+        viewHint->setWordWrap(true);viewPanel->addWidget(viewHint);
         connect(view,&Viewport::orientationChanged,this,[this]{refreshAngles();});
-        auto *fitButton=new QPushButton("Fit artwork");fitButton->setToolTip("Fit the artwork at this angle. Rotation keeps this scale until you refit or zoom.");viewPanel->addWidget(fitButton);connect(fitButton,&QPushButton::clicked,view,&Viewport::fit);
+        auto *fitButton=new QPushButton("Fit artwork");fitButton->setToolTip("Centre and fit the artwork at this angle. Rotation keeps this scale until you refit or zoom.");viewPanel->addWidget(fitButton);connect(fitButton,&QPushButton::clicked,view,&Viewport::fit);
         auto *resetButton=new QPushButton("Reset view");viewPanel->addWidget(resetButton);connect(resetButton,&QPushButton::clicked,view,&Viewport::reset);
         viewPanel->addStretch();
 
@@ -740,7 +796,7 @@ public:
         ambientPower->setToolTip("Even base light throughout the scene, independent of the three directional lights.");
         handles=new QCheckBox("Show light direction handles");handles->setChecked(true);
         lightPanel->addWidget(handles);
-        auto *hint=new QLabel("Drag a numbered handle to aim its light. Hold Shift while dragging to switch between front and rear. Drag empty space to rotate.");
+        auto *hint=new QLabel("Drag a numbered handle to aim its light. Hold Shift on a handle to switch front/rear; on empty space Shift makes rotation finer. Ctrl+left or middle/right drag moves artwork.");
         hint->setWordWrap(true);lightPanel->addWidget(hint);
         auto *resetLights=new QPushButton("Reset lighting");lightPanel->addWidget(resetLights);lightPanel->addStretch();
         connect(lightSelector,&QComboBox::currentIndexChanged,this,[this](int i){
@@ -819,7 +875,7 @@ public:
         connect(dock,&QDockWidget::visibilityChanged,this,[this](bool on){view->setLightHandles(on&&toolbox->currentIndex()==5&&handles->isChecked());});
         selectInspector(2);
         statusBar()->showMessage("Development preview • OpenGL 3.3");
-        statusBar()->addPermanentWidget(new QLabel("Drag to orbit  ·  Wheel to zoom"));
+        statusBar()->addPermanentWidget(new QLabel("Drag to rotate · Shift: fine · Ctrl+drag: move · Wheel: zoom"));
         QTimer::singleShot(600,this,[this]{if(!view->ready)statusBar()->showMessage("Graphics initialization failed: "+view->failure);});
     }
     static void applyTheme(bool light){
@@ -1097,6 +1153,16 @@ public:
            view->angles()!=originalAngles||view->zoom!=originalZoom||lightAzimuth->value()!=qRound(moved.azimuth)||
            lightElevation->value()!=qRound(moved.elevation)||QLineF(view->lightHandlePosition(0),q).length()>2)
             return fail("drag handle, angle sync, or orbit isolation");
+        // Shift retains the established front/rear toggle when a light handle
+        // is hit; it is a precision modifier only for artwork gestures.
+        const auto handle=view->lightHandlePosition(0);const auto movedRear=moved.direction().z()<0;
+        const auto shifted=handle+QPointF(-12,12);
+        QMouseEvent shiftPress(QEvent::MouseButtonPress,handle,QPointF(view->mapToGlobal(handle.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::ShiftModifier);
+        QMouseEvent shiftMove(QEvent::MouseMove,shifted,QPointF(view->mapToGlobal(shifted.toPoint())),Qt::NoButton,Qt::LeftButton,Qt::ShiftModifier);
+        QMouseEvent shiftRelease(QEvent::MouseButtonRelease,shifted,QPointF(view->mapToGlobal(shifted.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::ShiftModifier);
+        QApplication::sendEvent(view,&shiftPress);QApplication::sendEvent(view,&shiftMove);QApplication::sendEvent(view,&shiftRelease);settle();
+        if((view->lighting.lights[0].direction().z()<0)==movedRear||view->angles()!=originalAngles||
+           view->zoom!=originalZoom||!view->positionOffset().isNull())return fail("Shift light handle hemisphere");
         // Restore the lighting composition and verify that overlay is editor only.
         view->setLighting(rig);settle();
         RasterOptions opt;opt.size={480,270};opt.transparent=true;
@@ -1231,7 +1297,7 @@ public:
         };
         return shot(1,high)&&shot(2,ultra);
     }
-    bool checkCameraWorkspace(const QString &frontPath,const QString &turnedPath){
+    bool checkCameraWorkspace(const QString &frontPath,const QString &turnedPath,const QString &positionPath){
         auto fail=[](const QString &why){qCritical()<<"Camera workspace failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::sendPostedEvents();QApplication::processEvents();};
         resize(1920,1080);resizeDocks({dock},{300},Qt::Horizontal);selectInspector(4);settle();
@@ -1269,7 +1335,7 @@ public:
         const auto exportFront=view->renderExport(exportOptions);
         if(!exportFront.error.isEmpty())return fail(exportFront.error);
         // Exercise actual mouse orbit, not a hidden scale calculation.
-        const QPointF p(view->width()/2.,view->height()/2.),q=p+QPointF(120,0);
+        const QPointF p(view->width()/2.,view->height()/2.),q=p+QPointF(240,0);
         QMouseEvent press(QEvent::MouseButtonPress,p,QPointF(view->mapToGlobal(p.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
         QMouseEvent move(QEvent::MouseMove,q,QPointF(view->mapToGlobal(q.toPoint())),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
         QMouseEvent release(QEvent::MouseButtonRelease,q,QPointF(view->mapToGlobal(q.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
@@ -1298,6 +1364,70 @@ public:
         if(std::abs(view->zoom-1.237f)>1e-6f||view->fitAngles()!=QVector3D(0,0,0))return fail("slider rotation changed exact zoom");
         view->fit();if(view->fitAngles()!=view->angles()||view->zoom!=1.f)return fail("explicit Fit reference");
         view->reset();if(view->fitAngles()!=QVector3D(15,-25,0)||view->zoom!=1.f)return fail("reset reference");
+        auto drag=[&](QPointF delta,Qt::MouseButton button,Qt::KeyboardModifiers mods){
+            const QPointF start(view->width()/2.,view->height()/2.),end=start+delta;
+            QMouseEvent down(QEvent::MouseButtonPress,start,QPointF(view->mapToGlobal(start.toPoint())),button,button,mods);
+            QMouseEvent motion(QEvent::MouseMove,end,QPointF(view->mapToGlobal(end.toPoint())),Qt::NoButton,button,mods);
+            QMouseEvent up(QEvent::MouseButtonRelease,end,QPointF(view->mapToGlobal(end.toPoint())),button,Qt::NoButton,mods);
+            QApplication::sendEvent(view,&down);QApplication::sendEvent(view,&motion);QApplication::sendEvent(view,&up);settle();
+        };
+        auto near=[](double a,double b,double limit=.0001){return std::abs(a-b)<=limit;};
+        angleX->setValue(12.34);angleY->setValue(-23.45);angleZ->setValue(5.67);settle();
+        if(!near(view->rx,12.34)||!near(view->ry,-23.45)||!near(view->rz,5.67))return fail("exact angle input");
+        drag({40,40},Qt::LeftButton,Qt::ShiftModifier);
+        if(!near(view->rx,13.34)||!near(view->ry,-22.45)||!near(view->rz,5.67)||
+           !near(angleX->value(),13.34)||!near(angleY->value(),-22.45)||view->zoom!=1.f||
+           !view->positionOffset().isNull())return fail("fine orbit speed or rounded angles");
+        // Pan a smaller front-facing design, then measure the actual bounds
+        // of the translated pixels in both viewport and current-view export.
+        angleX->setValue(0);angleY->setValue(0);angleZ->setValue(0);
+        view->fit();zoom->setValue(70);settle();
+        exportOptions.fit=false;
+        const auto panBase=view->grabFramebuffer();
+        const auto panBaseBox=bounds(panBase,false);
+        const auto panBaseExport=view->renderExport(exportOptions);
+        RasterOptions fitOptions=exportOptions;fitOptions.fit=true;
+        const auto centeredExport=view->renderExport(fitOptions);
+        drag({60,30},Qt::MiddleButton,Qt::NoModifier);
+        const QPointF expected(60./view->width(),30./view->height());
+        if(!near(view->positionOffset().x(),expected.x())||!near(view->positionOffset().y(),expected.y())||
+           view->angles()!=QVector3D()||!near(view->zoom,.7))return fail("pan modified rotation or scale");
+        const auto panBox=bounds(view->grabFramebuffer(),false);
+        const double dpr=view->devicePixelRatioF();
+        if(!sameHeight(panBaseBox,panBox)||std::abs(panBox.width()-panBaseBox.width())>3||
+           std::abs(panBox.left()-panBaseBox.left()-60*dpr)>3||
+           std::abs(panBox.top()-panBaseBox.top()-30*dpr)>3)return fail("pan did not translate actual pixels");
+        const auto pannedExport=view->renderExport(exportOptions),fittedExport=view->renderExport(fitOptions);
+        const auto originalBox=bounds(panBaseExport.image,true),pannedBox=bounds(pannedExport.image,true);
+        if(!panBaseExport.error.isEmpty()||!pannedExport.error.isEmpty()||!centeredExport.error.isEmpty()||!fittedExport.error.isEmpty()||
+           !sameHeight(originalBox,pannedBox)||std::abs(originalBox.width()-pannedBox.width())>3||
+           std::abs(pannedBox.left()-originalBox.left()-expected.x()*exportOptions.size.width())>3||
+           std::abs(pannedBox.top()-originalBox.top()-expected.y()*exportOptions.size.height())>3||
+           bounds(centeredExport.image,true)!=bounds(fittedExport.image,true)||
+           view->positionOffset()!=expected)return fail("current-view versus fit export pan");
+        drag({40,20},Qt::LeftButton,Qt::ControlModifier|Qt::ShiftModifier);
+        const QPointF fineExpected=expected+QPointF(4./view->width(),2./view->height());
+        if(!near(view->positionOffset().x(),fineExpected.x())||!near(view->positionOffset().y(),fineExpected.y()))
+            return fail("fine Ctrl+drag pan");
+        drag({-20,10},Qt::RightButton,Qt::NoModifier);
+        const QPointF rightExpected=fineExpected+QPointF(-20./view->width(),10./view->height());
+        if(!near(view->positionOffset().x(),rightExpected.x())||!near(view->positionOffset().y(),rightExpected.y())||
+           view->angles()!=QVector3D()||!near(view->zoom,.7))return fail("right-button pan");
+        // Decimal fields preserve the exact underlying state through rotation.
+        positionX->setValue(8.25);positionY->setValue(-5.75);
+        const auto position=view->positionOffset();
+        drag({40,0},Qt::LeftButton,Qt::NoModifier);
+        if(!near(position.x(),.0825)||!near(position.y(),-.0575)||view->positionOffset()!=position||
+           !near(view->ry,10.)||!near(view->zoom,.7))return fail("precise position fields or orbit anchor");
+        angleX->setValue(12.34);angleY->setValue(-24.56);angleZ->setValue(3.21);settle();
+        if(!positionPath.isEmpty()&&!grab().save(positionPath))return fail("position evidence");
+        view->setPanOffset({});if(!view->positionOffset().isNull()||!near(view->zoom,.7)||!near(view->ry,-24.56))
+            return fail("centre changed camera");
+        view->setPanOffset({.1,.1});view->fit();if(!view->positionOffset().isNull()||!near(view->zoom,1))
+            return fail("fit retained offset");
+        view->setPanOffset({-.1,.1});view->reset();if(!view->positionOffset().isNull()||view->angles()!=QVector3D(15,-25,0))
+            return fail("reset retained position");
+        qInfo()<<"Precision camera passed: 0.025 degree fine orbit, decimal angles, middle/right/Ctrl pan, fine pan, numeric offsets, rendered translation, fit and current-view export.";
         qInfo()<<"Camera viewport pixel heights at 0° and 60°:"<<frontBox.height()<<turnedBox.height()
                <<"; widths:"<<frontBox.width()<<turnedBox.width()<<"; export heights:"<<exportFrontBox.height()<<exportTurnedBox.height()
                <<"; deliberate 125% zoom height:"<<enlarged.height();
@@ -1451,6 +1581,8 @@ public:
 private:
     QTextEdit *edit;QFontComboBox *fonts;QToolButton *bold,*italic;
     QSpinBox *size,*track,*spacing;QSlider *depth=nullptr,*bevel,*x,*y,*z,*zoom;
+    QDoubleSpinBox *angleX=nullptr,*angleY=nullptr,*angleZ=nullptr,*positionX=nullptr,*positionY=nullptr;
+    bool viewSync=false;
     QLabel *depthScope=nullptr,*depthReadout=nullptr;
     QPushButton *inheritDepth=nullptr;
     bool depthMixed=false;
@@ -1704,10 +1836,13 @@ private:
         view->rebuild();refreshPartControls();
     }
     void refreshAngles(){
-        // Signal values are connected to readouts too; view is updated from the exact imported angles afterward.
-        const float rx=view->rx,ry=view->ry,rz=view->rz,exactZoom=view->zoom;
-        x->setValue(qRound(rx));y->setValue(qRound(ry));z->setValue(qRound(rz));zoom->setValue(qRound(exactZoom*100));
-        view->rx=rx;view->ry=ry;view->rz=rz;view->zoom=exactZoom;
+        // Readout rounding must never feed back into the stored camera state.
+        if(viewSync)return;
+        viewSync=true;
+        x->setValue(qRound(view->rx));y->setValue(qRound(view->ry));z->setValue(qRound(view->rz));zoom->setValue(qRound(view->zoom*100));
+        angleX->setValue(view->rx);angleY->setValue(view->ry);angleZ->setValue(view->rz);
+        positionX->setValue(view->positionOffset().x()*100);positionY->setValue(view->positionOffset().y()*100);
+        viewSync=false;
     }
     void syncColours(){
         finishBox->setCurrentIndex(int(view->finish));
@@ -1760,7 +1895,7 @@ int main(int argc,char **argv){
     if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
     w.show();
     if(args.contains("--camera-smoke")){
-        const int i=args.indexOf("--camera-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkCameraWorkspace(args.value(i+1),args.value(i+2))?0:11);});
+        const int i=args.indexOf("--camera-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkCameraWorkspace(args.value(i+1),args.value(i+2),args.value(i+3))?0:11);});
     }
     if(args.contains("--export-smoke")){
         const int i=args.indexOf("--export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkExportWorkspace(args.value(i+1))?0:10);});

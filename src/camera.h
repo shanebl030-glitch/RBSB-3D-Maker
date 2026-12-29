@@ -2,6 +2,7 @@
 #include <QMatrix4x4>
 #include <QVector3D>
 #include <QSize>
+#include <QPointF>
 
 // Current orientation sets the model transform and clipping only.
 // Fit orientation is the last explicit fit (or document/reset angle).
@@ -12,5 +13,5 @@ struct CameraFrame {
     float pixelsPerUnit=1;
 };
 CameraFrame makeCameraFrame(QVector3D minCorner,QVector3D maxCorner,
-                            QVector3D angles,QVector3D fitAngles,QSize pixels,float zoom);
+                            QVector3D angles,QVector3D fitAngles,QSize pixels,float zoom,QPointF pan={});
 int cameraMathTest();

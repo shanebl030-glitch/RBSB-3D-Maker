@@ -2,7 +2,7 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 3A — v0.3.1-dev
+## Stage 3A — v0.3.2-dev
 
 Development prototype, not a production release.
 
@@ -40,7 +40,7 @@ The Bevel profile Width slider is limited to 0.0–36.0. The mesh engine continu
 
 ## Camera and framing
 
-Rotation (mouse drag or the Tilt, Turn and Roll sliders) keeps the orthographic camera scale and zoom fixed. Natural 3D foreshortening is preserved; spinning the artwork no longer automatically enlarges it. **Fit artwork** explicitly reframes at the current angle, and **Reset view** restores the default angle and framing. A later rotation from a tightly fitted side view may extend beyond the viewport; zoom out or use Fit artwork again. Resizing the viewport adapts the stored fit reference to the new aspect ratio.
+Rotation (left drag or the Tilt, Turn and Roll controls) keeps the orthographic camera scale and zoom fixed. Natural 3D foreshortening is preserved; spinning the artwork no longer automatically enlarges it. **Fit artwork** explicitly reframes at the current angle, and **Reset view** restores the default angle and framing. A later rotation from a tightly fitted side view may extend beyond the viewport; zoom out or use Fit artwork again. Resizing the viewport adapts the stored fit reference to the new aspect ratio. Normal mouse rotation is 0.25° per logical pixel; hold Shift while dragging for 0.025° precision. Enter any X/Y/Z angle to two decimal places in View settings. Pan the artwork with middle/right drag or Ctrl+left drag, with Shift for tenfold finer movement. Horizontal and Vertical offsets are percentages of canvas width and height (positive right/down), editable to two decimal places. Centre artwork clears only the pan, while Fit and Reset clear pan and zoom. Light handles still use Shift to switch hemisphere. Panning is a composition/view offset, not a per-glyph geometry transformation.
 
 ## Image export
 
@@ -48,7 +48,7 @@ Choose **File → Export image** (Ctrl+E), or the Export image toolbar button. R
 
 - PNG, JPEG, WebP, TIFF and BMP. PNG, WebP and TIFF support transparent backgrounds; JPEG and BMP use the current canvas background.
 - Full HD, 4K, square and 8K presets, plus custom dimensions from 64 to 8192 pixels per side (33,554,432 pixels total). Actual maximum depends on available graphics hardware and memory.
-- Fit all artwork independently or use the editor's fixed fit reference and current zoom, retaining the current rotation and material colours.
+- Fit all artwork independently or use the editor's fixed fit reference and current zoom, retaining the current rotation and material colours. Current-view export retains the relative pan; Fit-all export centres the artwork.
 - Match the editor mesh quality or select High/Ultra independently; JPEG/WebP quality and optional multisampling. Multisampling is reduced for very large renders or hardware limits. Image encoding is local and the file is saved atomically.
 - This exports a flat raster image, not an editable native project. Native project save and additional export types are separate stages.
 

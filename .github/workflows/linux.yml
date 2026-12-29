@@ -37,8 +37,8 @@ jobs:
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --bevel-control-smoke artifacts/bevel-width.png
       - name: Rounded terminal cyan close-up smoke test
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --tip-smoke artifacts/tip-high.png artifacts/tip-ultra.png
-      - name: Fixed-scale camera orbit and export framing regression
-        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --camera-smoke artifacts/camera-front.png artifacts/camera-turned.png
+      - name: Fixed-scale precision orbit, pan and export framing regression
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --camera-smoke artifacts/camera-front.png artifacts/camera-turned.png artifacts/camera-position.png
       - name: Interactive three-light controls and clean export regression
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --lighting-smoke artifacts/lighting
       - name: Independent selection geometry, materials and main Extrude scope
@@ -59,7 +59,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" rbsb-3d-maker --smoke artifacts/installed-preview.png
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --export-smoke artifacts/installed-export
           QT_QPA_PLATFORM=offscreen rbsb-3d-maker --camera-test
-          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --camera-smoke artifacts/installed-camera-front.png artifacts/installed-camera-turned.png
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --camera-smoke artifacts/installed-camera-front.png artifacts/installed-camera-turned.png artifacts/installed-camera-position.png
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" rbsb-3d-maker --bevel-control-smoke artifacts/installed-bevel-width.png
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" rbsb-3d-maker --template-smoke artifacts/installed-templates
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --lighting-smoke artifacts/installed-lighting
