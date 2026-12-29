@@ -461,7 +461,12 @@ private:
     }
     void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig){
         glViewport(0,0,pixels.width(),pixels.height());
-        glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
+        // Qt's widget compositor and screenshot capture may leave state behind.
+        // Establish the same drawing state for the viewport and all offscreen exports.
+        glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_FRAMEBUFFER_SRGB);
+        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glClearDepth(1.0);glDepthMask(GL_TRUE);
+        glEnable(GL_MULTISAMPLE);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
         if(transparent)glClearColor(0,0,0,0);
         else glClearColor(style.background.redF(),style.background.greenF(),style.background.blueF(),1);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
@@ -889,7 +894,7 @@ public:
         const auto originalAngles=view->angles();const auto originalZoom=view->zoom;
         // Exercise all of the actual inspector controls, including enable and colour.
         const QColor colours[]={QColor("#fff1d5"),QColor("#90cfff"),QColor("#ffb968")};
-        const int az[]={-37,48,138},el[]={42,-24,34},power[]={86,54,65};
+        const int az[]={-37,48,138},el[]={42,-24,34},power[]={67,33,28};
         for(int i=0;i<3;++i){
             lightSelector->setCurrentIndex(i);lightEnabled->setChecked(true);
             setLightColour(colours[i]);lightPower->setValue(power[i]);lightAzimuth->setValue(az[i]);lightElevation->setValue(el[i]);
@@ -921,8 +926,14 @@ public:
         auto withoutHandles=view->renderExport(opt);
         settle();const auto clean=view->grab().toImage();
         if(!withHandles.error.isEmpty()||!withoutHandles.error.isEmpty()||
-           withHandles.image.isNull()||withHandles.image!=withoutHandles.image)
+           withHandles.image.isNull()||withoutHandles.image.isNull()||
+           withHandles.image.convertToFormat(QImage::Format_RGBA8888)!=withoutHandles.image.convertToFormat(QImage::Format_RGBA8888)){
+            qWarning()<<"Export diagnostics:"<<withHandles.error<<withoutHandles.error
+                       <<withHandles.image.size()<<withoutHandles.image.size()<<withHandles.samples<<withoutHandles.samples;
+            withHandles.image.save(QDir(folder).filePath("handles-on-debug.png"));
+            withoutHandles.image.save(QDir(folder).filePath("handles-off-debug.png"));
             return fail("export changed with editor handles");
+        }
         if(marked.isNull()||clean.isNull()||marked==clean)return fail("editor handles not painted");
         // Every finish must respond to all three real lights. Render in
         // isolation to catch a disconnected light or shader branch.
