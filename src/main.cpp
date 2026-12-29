@@ -221,7 +221,7 @@ public:
         });
         file->addSeparator();auto *quit=file->addAction("Quit");quit->setShortcut(QKeySequence::Quit);connect(quit,&QAction::triggered,this,&QWidget::close);
         auto *viewMenu=menuBar()->addMenu("&View");
-        auto *fit=viewMenu->addAction("Fit artwork");fit->setShortcut(QKeySequence(Qt::Key_F));connect(fit,&QAction::triggered,view,&Viewport::fit);
+        auto *fit=viewMenu->addAction("Fit artwork");fit->setShortcut(QKeySequence("Ctrl+0"));connect(fit,&QAction::triggered,view,&Viewport::fit);
         auto *reset=viewMenu->addAction("Reset rotation and zoom");connect(reset,&QAction::triggered,view,&Viewport::reset);
         viewMenu->addSeparator();
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
@@ -232,7 +232,7 @@ public:
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
         addToolBar(Qt::TopToolBarArea,commands);commands->addAction(open);
-        commands->addSeparator();auto *editAction=commands->addAction(toolIcon(0),"Edit text");editAction->setShortcut(QKeySequence(Qt::CTRL|Qt::Key_T));
+        commands->addSeparator();auto *editAction=commands->addAction(toolIcon(0),"Edit text");editAction->setShortcut(QKeySequence("Ctrl+T"));
         connect(editAction,&QAction::triggered,this,[this]{selectInspector(0);edit->setFocus();});
         commands->addAction(fit);commands->addAction(reset);
         addToolBarBreak(Qt::TopToolBarArea);
@@ -256,7 +256,8 @@ public:
         dock=new QDockWidget("Properties",this);dock->setObjectName("propertiesDock");
         dock->setAllowedAreas(Qt::LeftDockWidgetArea|Qt::RightDockWidgetArea);dock->setFeatures(QDockWidget::DockWidgetClosable|QDockWidget::DockWidgetMovable);
         dock->setMinimumWidth(245);
-        toolbox=new QToolBox;toolbox->setObjectName("propertiesPages");dock->setWidget(toolbox);addDockWidget(Qt::RightDockWidgetArea,dock);
+        toolbox=new QToolBox;toolbox->setObjectName("propertiesPages");
+        toolbox->setStyleSheet("QToolBox::tab { background: palette(button); color: palette(button-text); border: none; border-radius: 3px; padding: 7px 10px; } QToolBox::tab:selected { border-left: 3px solid palette(highlight); font-weight: bold; }");dock->setWidget(toolbox);addDockWidget(Qt::RightDockWidgetArea,dock);
         resizeDocks({dock},{300},Qt::Horizontal);
         auto *toggle=dock->toggleViewAction();toggle->setText("Properties");commands->addSeparator();commands->addAction(toggle);viewMenu->addAction(toggle);
         viewMenu->addAction(typebar->toggleViewAction());
@@ -350,19 +351,32 @@ public:
         qApp->setPalette(p);
     }
     bool checkLayout(const QString &compact,const QString &large){
-        auto settle=[](){QApplication::processEvents();QApplication::processEvents();};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::sendPostedEvents();QApplication::processEvents();};
+        auto fail=[this](const char *reason){
+            qCritical()<<"Workspace layout failed:"<<reason<<"window"<<sizeHint()<<width()<<height()<<"canvas"<<view->size()
+                       <<"dock"<<dock->size()<<dock->isVisible()<<"page"<<toolbox->currentIndex();
+            return false;
+        };
         resize(1280,800);dock->show();selectInspector(2);settle();
         if(dockWidgetArea(dock)!=Qt::RightDockWidgetArea||toolBarArea(rail)!=Qt::LeftToolBarArea||
-            commands->y()>=view->y()||view->width()<width()*.62||view->height()<height()*.72)return false;
-        if(!compact.isEmpty()&&!grab().save(compact))return false;
-        for(int i=0;i<int(quick.size());++i){quick[size_t(i)]->trigger();settle();if(toolbox->currentIndex()!=i||!dock->isVisible()||!quick[size_t(i)]->isChecked())return false;}
-        selectInspector(0);const auto oldText=view->text;edit->insertPlainText("!");settle();
-        if(view->text==oldText)return false;
-        edit->undo();settle();if(view->text!=oldText)return false;
-        const int before=view->width();dock->hide();settle();if(view->width()<=before)return false;
-        selectInspector(2);settle();if(!dock->isVisible()||toolbox->currentIndex()!=2)return false;
-        resize(1920,1080);settle();if(view->width()<width()*.73||view->height()<height()*.80)return false;
-        if(!large.isEmpty()&&!grab().save(large))return false;
+            commands->y()>=view->y()||view->width()<width()*.62||view->height()<height()*.72)return fail("compact canvas or docking");
+        if(!compact.isEmpty()&&!grab().save(compact))return fail("save compact screenshot");
+        for(int i=0;i<int(quick.size());++i){
+            quick[size_t(i)]->trigger();settle();
+            if(toolbox->currentIndex()!=i||!dock->isVisible()||!quick[size_t(i)]->isChecked())return fail("quick tool selection");
+        }
+        selectInspector(0);settle();
+        const auto oldText=view->text;
+        // Isolate this test edit from the initial document population.
+        edit->document()->clearUndoRedoStacks();
+        auto cur=edit->textCursor();cur.movePosition(QTextCursor::End);edit->setTextCursor(cur);
+        edit->insertPlainText("!");settle();if(view->text!=oldText+"!")return fail("edit not reflected");
+        edit->undo();settle();if(view->text!=oldText)return fail("undo not reflected");
+        const int before=view->width();dock->hide();settle();if(view->width()<=before)return fail("hiding inspector did not enlarge canvas");
+        selectInspector(2);settle();if(!dock->isVisible()||toolbox->currentIndex()!=2)return fail("restoring inspector");
+        resize(1920,1080);resizeDocks({dock},{300},Qt::Horizontal);settle();
+        if(view->width()<width()*.73||view->height()<height()*.80)return fail("large canvas");
+        if(!large.isEmpty()&&!grab().save(large))return fail("save large screenshot");
         qInfo()<<"Workspace layout passed: compact/large canvas, dock, rail, editing, hide/show";return true;
     }
     bool loadProject(const QString &path,bool interactive){
@@ -504,12 +518,15 @@ int main(int argc,char **argv){
             auto *v=w.view;
             if(!v->ready){qCritical()<<v->failure;app.exit(1);return;}
             auto im=v->grabFramebuffer();
-            int visible=0;
+            int visible=0,minX=im.width(),minY=im.height(),maxX=-1,maxY=-1;
             for(int y=0;y<im.height();y+=3)for(int x=0;x<im.width();x+=3){
                 auto p=im.pixelColor(x,y);auto bg=v->background;
-                if(std::abs(p.red()-bg.red())+std::abs(p.green()-bg.green())+std::abs(p.blue()-bg.blue())>55)++visible;
+                if(std::abs(p.red()-bg.red())+std::abs(p.green()-bg.green())+std::abs(p.blue()-bg.blue())>55){
+                    ++visible;minX=std::min(minX,x);maxX=std::max(maxX,x);minY=std::min(minY,y);maxY=std::max(maxY,y);
+                }
             }
             if(im.isNull()||visible<50){qCritical()<<"No rendered geometry";app.exit(2);return;}
+            if((maxX-minX)<im.width()*.55&&(maxY-minY)<im.height()*.55){qCritical()<<"Artwork did not fill the preview";app.exit(6);return;}
             if(idx+1<args.size()&&!w.grab().save(args.at(idx+1))){app.exit(3);return;}
             qInfo()<<"OpenGL preview smoke passed; visible samples:"<<visible;app.exit(0);
         });
