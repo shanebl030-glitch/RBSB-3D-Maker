@@ -35,6 +35,8 @@ jobs:
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --smooth-smoke artifacts/smooth-fit.png artifacts/smooth-closeup.png
       - name: Rounded terminal cyan close-up smoke test
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --tip-smoke artifacts/tip-high.png artifacts/tip-ultra.png
+      - name: Fixed-scale camera orbit and export framing regression
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --camera-smoke artifacts/camera-front.png artifacts/camera-turned.png
       - name: Real raster image export and format round-trip QA
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --export-smoke artifacts/export
       - name: Package development build
@@ -48,7 +50,15 @@ jobs:
           sudo apt-get install -y ./artifacts/*.deb
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" rbsb-3d-maker --smoke artifacts/installed-preview.png
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --export-smoke artifacts/installed-export
+          QT_QPA_PLATFORM=offscreen rbsb-3d-maker --camera-test
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --camera-smoke artifacts/installed-camera-front.png artifacts/installed-camera-turned.png
           sudo apt-get remove -y rbsb-3d-maker
+          # A directly executed command may remain in Bash's command hash
+          # even after dpkg has removed the executable. Verify files and
+          # refresh the lookup before checking that the command is gone.
+          test ! -e /usr/bin/rbsb-3d-maker
+          test ! -e /usr/share/applications/rbsb-3d-maker.desktop
+          hash -r
           ! command -v rbsb-3d-maker
       - name: Upload development evidence
         if: always()

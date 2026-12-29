@@ -87,7 +87,7 @@ RasterExportDialog::RasterExportDialog(QWidget *parent,QSize viewport,MeshQualit
     sizes->addWidget(width);sizes->addWidget(new QLabel("×"));sizes->addWidget(height);
     form->addRow("Width × height",sizeRow);
     framing=new QComboBox;framing->addItem("Fit all artwork",true);framing->addItem("Current zoom",false);
-    framing->setToolTip("Keep the current rotation and colours. Framing adapts to the selected output aspect ratio.");
+    framing->setToolTip("Fit all artwork at the current rotation, or keep the editor's fixed fit reference and current zoom. Framing adapts to the output aspect ratio.");
     form->addRow("Framing",framing);
     mesh=new QComboBox;
     const QStringList names{"Preview","High","Ultra"};
