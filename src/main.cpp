@@ -902,7 +902,7 @@ public:
         applyPreset(0,2);QApplication::processEvents();
         opt.transparent=true;const auto alpha=view->renderExport(opt);
         if(!alpha.error.isEmpty()||alpha.image.isNull()||alpha.image.pixelColor(0,0).alpha()!=0)return fail("transparent metal export");
-        qInfo()<<"Templates passed: 24 real previews and exports, category/search filters, gallery selection/cancel, style preservation, template font, gradient editing and transparency";
+        qInfo()<<"Templates passed:"<<presets.size()<<"real previews and exports, category/search filters, gallery selection/cancel, style preservation, template font, gradient editing and transparency";
         return true;
     }
     bool checkLightingWorkspace(const QString &folder){

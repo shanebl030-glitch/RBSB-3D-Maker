@@ -100,10 +100,10 @@ const QList<StylePreset> &stylePresets(){
             return families.contains(wanted,Qt::CaseInsensitive)?wanted:fallback;
         };
         StylePreset heritage{"RBSB Heritage Gold","RBSB\nRespect Between Solid Brothers",
-            available("Comic Sans MS","DejaVu Sans"),true,false,18,2,20,{12,-25,-7},
-            {QColor("#bdb858"),QColor("#99602d"),QColor("#ab7438"),QColor("#bdb858"),QColor("#000000"),QColor("#c5bd66"),F::SatinMetal}};
+            available("Comic Sans MS","DejaVu Sans"),true,false,15,2,20,{9,-22,0},
+            {QColor("#d1c963"),QColor("#99602d"),QColor("#ab7438"),QColor("#d1c963"),QColor("#000000"),QColor("#c5bd66"),F::SatinMetal}};
         heritage.subtitleFamily=available("Cooper Black","DejaVu Serif");
-        heritage.subtitleSize=17;heritage.lineSpacing=72;
+        heritage.subtitleSize=17;heritage.lineSpacing=91;
         heritage.lighting.lights[0]={-32.f,38.f,.86f,QColor("#fff2d8"),true};
         heritage.lighting.lights[1]={35.f,-12.f,.26f,QColor("#fff5b5"),true};
         heritage.lighting.lights[2]={135.f,37.f,.28f,QColor("#ffdfb4"),true};
