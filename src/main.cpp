@@ -1213,14 +1213,14 @@ public:
         designForm->addRow("Design",designModeBox);
         designShapeBox=new QComboBox;designShapeBox->addItems({"Oval","Rounded rectangle","Rectangle","Circle"});
         designForm->addRow("Shape",designShapeBox);
-        auto spin=[&](const QString &label,int low,int high,const QString &suffix){
+        auto designSpin=[&](const QString &label,int low,int high,const QString &suffix){
             auto *field=new QSpinBox;field->setRange(low,high);field->setSuffix(suffix);
             field->setKeyboardTracking(false);designForm->addRow(label,field);return field;
         };
-        designPadding=spin("Padding",5,100," %");
-        designThickness=spin("Panel depth",2,100," %");
-        designBorder=spin("Frame width",2,40," %");
-        designBevel=spin("Edge bevel",0,36,"");
+        designPadding=designSpin("Padding",5,100," %");
+        designThickness=designSpin("Panel depth",2,100," %");
+        designBorder=designSpin("Frame width",2,40," %");
+        designBevel=designSpin("Edge bevel",0,36,"");
         designColour=new QPushButton;designForm->addRow("Panel colour",designColour);
         designFinishBox=new QComboBox;designFinishBox->addItems(surfaceFinishNames());designForm->addRow("Panel finish",designFinishBox);
         connect(designModeBox,&QComboBox::currentIndexChanged,this,[this](int i){if(!designSync)setDesignMode(DesignMode(i),false);});
