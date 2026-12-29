@@ -19,7 +19,8 @@
 #include <algorithm>
 
 QStringList surfaceFinishNames(){
-    return {"Classic", "Studio metal", "Gradient", "Iridescent", "Gloss enamel", "Satin metal", "Matte"};
+    return {"Classic", "Studio metal", "Gradient", "Iridescent", "Gloss enamel", "Satin metal", "Matte",
+            "Polished gold", "Polished silver", "Chrome", "Brushed metal", "Glass"};
 }
 QString presetCategory(const StylePreset &p){
     switch(p.look.finish){

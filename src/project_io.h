@@ -3,7 +3,7 @@
 #include <QByteArray>
 #include <QPointF>
 
-// Version 1 stores editable artwork data only, never executable code or assets.
+// Versions 1 and 2 store editable artwork data only, never executable code or assets.
 struct NativeProject {
     QString text;
     QFont font=QFont("DejaVu Sans",12,QFont::Bold);
