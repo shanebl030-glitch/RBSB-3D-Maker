@@ -36,6 +36,7 @@ struct MeshResult {
     size_t outlineVertices = 0;
 };
 QStringList bevelProfiles();
+bool bevelFieldRegression();
 MeshResult makeTextMesh(const QString &text, const QFont &font, const MeshOptions &options);
 inline std::vector<Vertex> textMesh(const QString &text,const QFont &font,float depth) {
     MeshOptions options; options.depth=depth;

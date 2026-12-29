@@ -118,32 +118,42 @@ class SourceNormalField {
         const double dx=std::max({n.minX-p.x(),0.0,p.x()-n.maxX}),dy=std::max({n.minY-p.y(),0.0,p.y()-n.maxY});
         return dx*dx+dy*dy;
     }
-    struct Hit{double distance=std::numeric_limits<double>::infinity();QVector3D primary,secondary;bool hasSecondary=false;};
-    static constexpr double tie=1e-6; // normalized distance, same order as Clipper quantization
+    struct Hit{double distance=std::numeric_limits<double>::infinity();QVector3D direction;};
+    static Hit project(const Edge &e,QPointF p){
+        const auto d=e.b-e.a;
+        const auto t=std::clamp(QPointF::dotProduct(p-e.a,d)/QPointF::dotProduct(d,d),0.0,1.0);
+        const auto v=p-(e.a+t*d);
+        return {QPointF::dotProduct(v,v),unitNormal(e.na*float(1-t)+e.nb*float(t))};
+    }
+    // First find the actual nearest edge. A second bounded query looks for
+    // a materially different edge direction in the corner's blend band.
+    // A distance-based blend (rather than an integer-coordinate tie) makes
+    // the result continuous as different offset rings approach a miter.
     void nearest(int index,QPointF p,Hit &hit)const{
         const auto &n=nodes[size_t(index)];
-        const double limit=std::sqrt(hit.distance)+tie;
-        if(boundDistance(n,p)>limit*limit)return;
+        if(boundDistance(n,p)>hit.distance)return;
         if(n.left>=0){
             const bool leftFirst=boundDistance(nodes[size_t(n.left)],p)<boundDistance(nodes[size_t(n.right)],p);
             nearest(leftFirst?n.left:n.right,p,hit);nearest(leftFirst?n.right:n.left,p,hit);return;
         }
         for(size_t i=n.begin;i<n.end;++i){
-            const auto &e=edges[i];const auto d=e.b-e.a;
-            const auto t=std::clamp(QPointF::dotProduct(p-e.a,d)/QPointF::dotProduct(d,d),0.0,1.0);
-            const auto v=p-(e.a+t*d);const auto dist=QPointF::dotProduct(v,v);
-            const auto direction=unitNormal(e.na*float(1-t)+e.nb*float(t));
-            if(dist<hit.distance){
-                const bool tied=std::sqrt(hit.distance)-std::sqrt(dist)<=tie;
-                if(tied){hit.secondary=hit.primary;hit.hasSecondary=true;}else hit.hasSecondary=false;
-                hit.primary=direction;hit.distance=dist;
-            }else if(std::sqrt(dist)-std::sqrt(hit.distance)<=tie){
-                if(!hit.hasSecondary||QVector3D::dotProduct(hit.primary,direction)<QVector3D::dotProduct(hit.primary,hit.secondary)){
-                    hit.secondary=direction;hit.hasSecondary=true;
-                }
-            }
+            const auto h=project(edges[i],p);
+            if(h.distance<hit.distance)hit=h;
         }
     }
+    void contrasting(int index,QPointF p,const QVector3D &primary,Hit &other)const{
+        const auto &n=nodes[size_t(index)];
+        if(boundDistance(n,p)>other.distance)return;
+        if(n.left>=0){
+            const bool leftFirst=boundDistance(nodes[size_t(n.left)],p)<boundDistance(nodes[size_t(n.right)],p);
+            contrasting(leftFirst?n.left:n.right,p,primary,other);contrasting(leftFirst?n.right:n.left,p,primary,other);return;
+        }
+        for(size_t i=n.begin;i<n.end;++i){
+            const auto h=project(edges[i],p);
+            if(h.distance<other.distance&&QVector3D::dotProduct(primary,h.direction)<.90f)other=h;
+        }
+    }
+
 public:
     explicit SourceNormalField(const Paths &paths){
         for(const auto &p:paths)for(size_t i=0;i<p.size();++i){
@@ -158,7 +168,20 @@ public:
     CornerNormal at(QPointF p)const{
         if(nodes.empty())return {{1,0,0},{1,0,0}};
         Hit h;nearest(0,p,h);
-        return {h.primary,h.hasSecondary?h.secondary:h.primary};
+        const double distance=std::sqrt(h.distance);
+        // The blend region scales with inset depth. The quantization floor
+        // avoids toggling between different normals on neighboring rings.
+        const double band=std::max(8/units,distance*.40);
+        Hit other;other.distance=(distance+band)*(distance+band);
+        contrasting(0,p,h.direction,other);
+        QVector3D blended=h.direction;
+        if(other.direction.lengthSquared()>0){
+            const double t=std::clamp(1-(std::sqrt(other.distance)-distance)/band,0.0,1.0);
+            const float mix=float(.5*t*t*(3-2*t));
+            const auto n=h.direction*(1-mix)+other.direction*mix;
+            if(n.lengthSquared()>1e-9f)blended=unitNormal(n);
+        }
+        return {blended,blended};
     }
 };
 RingNormals contourNormals(const Paths &paths,const SourceNormalField *source=nullptr){
@@ -369,6 +392,40 @@ Paths flattenPath(const QPainterPath &path,const QRectF &bounds,MeshQuality qual
 size_t outlineCount(const Paths &paths){
     size_t n=0;for(const auto &p:paths)n+=p.size();return n;
 }
+// Straight terminal edges must also have sufficient samples. GLU otherwise
+// spans entire terminal edges with long, skinny triangles, so a tiny change
+// in one corner normal becomes a visible streak across the bevel. Keep
+// these samples after offsetting (Clipper may remove collinear vertices).
+Paths refineBevelRing(const Paths &paths,MeshQuality quality,float width){
+    const double minimum=quality==MeshQuality::Ultra?.0018:quality==MeshQuality::High?.003:.009;
+    const double maximum=quality==MeshQuality::Ultra?.014:quality==MeshQuality::High?.020:.045;
+    const double factor=quality==MeshQuality::Ultra?.15:quality==MeshQuality::High?.23:.60;
+    double step=std::clamp(double(width)*factor,minimum,maximum);
+    double perimeter=0;
+    for(const auto &p:paths)for(size_t i=0;i<p.size();++i){
+        const auto a=p[i],b=p[(i+1)%p.size()];
+        perimeter+=std::hypot(double(b.X-a.X),double(b.Y-a.Y))/units;
+    }
+    const auto count=outlineCount(paths);
+    if(count>=24000)return paths;
+    step=std::max(step,perimeter/double(24000-count));
+    Paths result;result.reserve(paths.size());
+    for(const auto &p:paths){
+        Path out;out.reserve(p.size());
+        for(size_t i=0;i<p.size();++i){
+            const auto a=p[i],b=p[(i+1)%p.size()];
+            const double dx=double(b.X-a.X),dy=double(b.Y-a.Y);
+            const int n=std::max(1,int(std::ceil(std::hypot(dx,dy)/(units*step))));
+            for(int j=0;j<n;++j){
+                const double t=j/double(n);
+                const IntPoint q(std::llround(a.X+dx*t),std::llround(a.Y+dy*t));
+                if(out.empty()||out.back()!=q)out.push_back(q);
+            }
+        }
+        result.push_back(std::move(out));
+    }
+    return result;
+}
 QPainterPath shapedText(const QString &text,QFont font,const MeshOptions &options){
     font.setPixelSize(180);
     font.setLetterSpacing(QFont::PercentageSpacing,options.tracking);
@@ -416,6 +473,21 @@ QPainterPath shapedText(const QString &text,QFont font,const MeshOptions &option
     }
     return path;
 }
+}
+// A direct regression for the original nearest-edge discontinuity. Two
+// adjacent rounded-bevel rings near a convex miter must not flip between
+// perpendicular source edges just because of tiny coordinate perturbations.
+bool bevelFieldRegression(){
+    const Paths square{{{0,0},{1000000,0},{1000000,1000000},{0,1000000}}};
+    const SourceNormalField field(square);
+    const auto a=field.at(QPointF(.03002,.03)).forBevel();
+    const auto b=field.at(QPointF(.03,.03002)).forBevel();
+    const auto mid=field.at(QPointF(.03,.03)).forBevel();
+    const auto straight=field.at(QPointF(.03,.5)).forBevel();
+    return QVector3D::dotProduct(a,b)>.9999f&&
+           QVector3D::dotProduct(a,mid)>.9999f&&
+           QVector3D::dotProduct(b,mid)>.9999f&&
+           mid.x()<-.65f&&mid.y()<-.65f&&straight.x()<-.99f&&std::abs(straight.y())<.01f;
 }
 QStringList bevelProfiles(){
     return {"None","Classic chamfer","Rounded edge","Concave cove","Soft ogee","Rising curve",
@@ -465,10 +537,13 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         walls(base,top,result.vertices);return result;
     }
     const float bevelHeight=std::min(w,o.depth*.45f), shoulder=top-bevelHeight;
-    walls(base,shoulder,result.vertices);
+    // Refine the existing topology, not the original offset calculation.
+    // Refine the shoulder wall too so its shared boundary matches exactly.
+    for(auto &ring:rings)ring=refineBevelRing(ring,quality,w);
+    walls(rings.front(),shoulder,result.vertices);
     bool valid=true;
     const SourceNormalField source(base);
-    auto normalsA=contourNormals(rings.front());
+    auto normalsA=contourNormals(rings.front(),&source);
     for(size_t i=1;i<rings.size();++i){
         const double ta=stops[i-1],tb=stops[i],ha=profileHeight(o.profile,ta),hb=profileHeight(o.profile,tb);
         float za=shoulder+bevelHeight*float(ha),zb=shoulder+bevelHeight*float(hb);

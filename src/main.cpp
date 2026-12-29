@@ -219,7 +219,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.2.3");
+        setWindowTitle("RBSB 3D Maker • Development 0.2.4");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -243,7 +243,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.3 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.4 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -424,6 +424,29 @@ public:
         qInfo()<<"High and Ultra render close-up passed; visible samples:"<<lit;
         return true;
     }
+    bool checkTipWorkspace(const QString &high,const QString &ultra){
+        // Match the reported cyan RBSB rounded bevel, with the lower S
+        // terminal facing the camera, at a larger real viewport.
+        resize(1920,1080);selectInspector(2);QApplication::processEvents();
+        if(!view->ready)return false;
+        view->color=view->flank=view->edgeColour=view->backColour=QColor("#37b9d1");
+        view->background=QColor("#080a0d");syncColours();
+        profiles->setCurrentIndex(2);bevel->setValue(56);
+        view->rx=15;view->ry=25;view->rz=0;view->zoom=3.0f;refreshAngles();
+        auto shot=[&](int q,const QString &file){
+            quality->setCurrentIndex(q);view->rebuild();QApplication::processEvents();
+            const auto im=view->grabFramebuffer();
+            if(im.isNull()||view->geometry.quality!=MeshQuality(q))return false;
+            int cyan=0;
+            for(int y=0;y<im.height();y+=4)for(int x=0;x<im.width();x+=4){
+                const auto p=im.pixelColor(x,y);
+                if(p.blue()>50&&p.green()>p.red()+12&&p.blue()>p.red()+15)++cyan;
+            }
+            qInfo()<<"Cyan terminal close-up quality"<<q<<"visible samples"<<cyan;
+            return cyan>100&&(file.isEmpty()||grab().save(file));
+        };
+        return shot(1,high)&&shot(2,ultra);
+    }
     bool checkColourWorkspace(const QString &preview){
         selectInspector(3);QApplication::processEvents();
         if(!view->ready||!colourInspector->isVisible())return false;
@@ -580,6 +603,9 @@ int main(int argc,char **argv){
     const auto args=app.arguments();
     if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
     w.show();
+    if(args.contains("--tip-smoke")){
+        const int i=args.indexOf("--tip-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTipWorkspace(args.value(i+1),args.value(i+2))?0:9);});
+    }
     if(args.contains("--smooth-smoke")){
         const int i=args.indexOf("--smooth-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSmoothWorkspace(args.value(i+1),args.value(i+2))?0:8);});
     }

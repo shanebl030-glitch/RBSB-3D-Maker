@@ -33,6 +33,8 @@ jobs:
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --colour-smoke artifacts/colour-inspector.png
       - name: Smooth geometry and close-up rendering smoke test
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --smooth-smoke artifacts/smooth-fit.png artifacts/smooth-closeup.png
+      - name: Rounded terminal cyan close-up smoke test
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --tip-smoke artifacts/tip-high.png artifacts/tip-ultra.png
       - name: Package development build
         run: |
           (cd build && cpack -G DEB)
