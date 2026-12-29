@@ -343,6 +343,78 @@ std::vector<BandPoint> sampleLoop(const Path &path,double step,float width){
     }
     return points;
 }
+// Fallback triangulation uses exactly the same sample locations and
+// tangent normals as the paired strip. Otherwise a single fallback band
+// between two smooth bands creates a conspicuous line at every boundary.
+struct SmoothPoint{
+    std::array<GLdouble,3> coords;QVector3D n;
+};
+struct SmoothTessData{
+    std::deque<SmoothPoint> points;
+    std::vector<const SmoothPoint*> primitive;
+    std::vector<Vertex> vertices;
+    GLenum mode=GL_TRIANGLES;bool failed=false;
+};
+void smoothBegin(GLenum mode,void *u){
+    auto &d=*static_cast<SmoothTessData*>(u);d.mode=mode;d.primitive.clear();
+}
+void smoothVertex(void *p,void *u){
+    static_cast<SmoothTessData*>(u)->primitive.push_back(static_cast<SmoothPoint*>(p));
+}
+void smoothEnd(void *u){
+    auto &d=*static_cast<SmoothTessData*>(u);const auto &p=d.primitive;
+    auto triangle=[&](size_t i,size_t j,size_t k){
+        const auto &a=p[i]->coords,&b=p[j]->coords,&c=p[k]->coords;
+        const double area=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+        if(std::abs(area)<1e-15)return;
+        if(area<0)std::swap(j,k);
+        std::array<Vertex,3> vtx;
+        const std::array<size_t,3> indices{i,j,k};
+        for(size_t n=0;n<3;++n){
+            const auto &q=*p[indices[n]];
+            vtx[n]=v(QVector3D(float(q.coords[0]),float(q.coords[1]),float(q.coords[2])),q.n,.4f);
+        }
+        d.vertices.insert(d.vertices.end(),vtx.begin(),vtx.end());
+        for(int n=2;n>=0;--n){auto q=vtx[size_t(n)];q.pz=-q.pz;q.nz=-q.nz;d.vertices.push_back(q);}
+    };
+    if(d.mode==GL_TRIANGLES){for(size_t i=0;i+2<p.size();i+=3)triangle(i,i+1,i+2);}
+    else if(d.mode==GL_TRIANGLE_FAN){for(size_t i=1;i+1<p.size();++i)triangle(0,i,i+1);}
+    else if(d.mode==GL_TRIANGLE_STRIP){for(size_t i=0;i+2<p.size();++i)triangle(i,i+1,i+2);}
+    else d.failed=true;
+}
+void smoothCombine(GLdouble xyz[3],void *data[4],GLfloat weights[4],void **out,void *u){
+    auto &d=*static_cast<SmoothTessData*>(u);QVector3D n;
+    for(int i=0;i<4;++i)if(data[i])n+=static_cast<SmoothPoint*>(data[i])->n*weights[i];
+    d.points.push_back({{xyz[0],xyz[1],xyz[2]},unitNormal(n)});*out=&d.points.back();
+}
+void smoothError(GLenum,void *u){static_cast<SmoothTessData*>(u)->failed=true;}
+bool sampledAnnulus(const Paths &a,float za,const Paths &b,float zb,double sa,double sb,
+                    double stepA,double stepB,float width,std::vector<Vertex> &out){
+    SmoothTessData d;auto *t=gluNewTess();if(!t)return false;
+    gluTessCallback(t,GLU_TESS_BEGIN_DATA,reinterpret_cast<_GLUfuncptr>(smoothBegin));
+    gluTessCallback(t,GLU_TESS_VERTEX_DATA,reinterpret_cast<_GLUfuncptr>(smoothVertex));
+    gluTessCallback(t,GLU_TESS_END_DATA,reinterpret_cast<_GLUfuncptr>(smoothEnd));
+    gluTessCallback(t,GLU_TESS_COMBINE_DATA,reinterpret_cast<_GLUfuncptr>(smoothCombine));
+    gluTessCallback(t,GLU_TESS_ERROR_DATA,reinterpret_cast<_GLUfuncptr>(smoothError));
+    gluTessProperty(t,GLU_TESS_WINDING_RULE,GLU_TESS_WINDING_NONZERO);gluTessNormal(t,0,0,1);
+    auto add=[&](const Paths &paths,float z,double slope,double step,bool reverse){
+        for(const auto &path:paths){
+            auto points=sampleLoop(path,step,width);
+            if(points.size()<3)continue;
+            gluTessBeginContour(t);
+            for(size_t i=0;i<points.size();++i){
+                const auto &q=points[reverse?points.size()-1-i:i];
+                d.points.push_back({{q.p.x(),q.p.y(),z},normalFromDirection(q.direction,slope)});
+                auto &p=d.points.back();gluTessVertex(t,p.coords.data(),&p);
+            }
+            gluTessEndContour(t);
+        }
+    };
+    gluTessBeginPolygon(t,&d);add(a,za,sa,stepA,false);add(b,zb,sb,stepB,true);
+    gluTessEndPolygon(t);gluDeleteTess(t);
+    if(d.failed||d.vertices.empty())return false;
+    out.insert(out.end(),d.vertices.begin(),d.vertices.end());return true;
+}
 bool zipLoop(const Path &outer,const Path &inner,float za,float zb,double sa,double sb,
              double stepA,double stepB,float width,std::vector<Vertex> &out){
     auto a=sampleLoop(outer,stepA,width),b=sampleLoop(inner,stepB,width);
@@ -418,7 +490,8 @@ bool zipLoop(const Path &outer,const Path &inner,float za,float zb,double sa,dou
 }
 bool pairedBand(const Paths &outer,float za,const Paths &inner,float zb,
                 double sa,double sb,MeshQuality quality,float width,
-                std::vector<Vertex> &out){
+                std::vector<Vertex> &out,bool &allPaired){
+    allPaired=true;
     if(outer.size()!=inner.size())return false;
     const double stepA=pairedStep(outer,quality,width),stepB=pairedStep(inner,quality,width);
     std::vector<bool> used(inner.size(),false);
@@ -432,8 +505,13 @@ bool pairedBand(const Paths &outer,float za,const Paths &inner,float zb,
             const double dif=Area(a)-Area(b);
             if(dif>0&&dif<cost){cost=dif;best=i;}
         }
-        if(best==inner.size()||!zipLoop(a,inner[best],za,zb,sa,sb,stepA,stepB,width,out)){
-            out.resize(mark);return false;
+        if(best==inner.size()){out.resize(mark);return false;}
+        const auto &b=inner[best];
+        if(!zipLoop(a,b,za,zb,sa,sb,stepA,stepB,width,out)){
+            allPaired=false;
+            if(!sampledAnnulus(Paths{a},za,Paths{b},zb,sa,sb,stepA,stepB,width,out)){
+                out.resize(mark);return false;
+            }
         }
         used[best]=true;
     }
@@ -679,19 +757,17 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
     const float bevelHeight=std::min(w,o.depth*.45f), shoulder=top-bevelHeight;
     walls(base,shoulder,result.vertices);
     bool valid=true;
-    const SourceNormalField source(base);
-    auto normalsA=contourNormals(rings.front(),w);
+
     for(size_t i=1;i<rings.size();++i){
         const double ta=stops[i-1],tb=stops[i],ha=profileHeight(o.profile,ta),hb=profileHeight(o.profile,tb);
         float za=shoulder+bevelHeight*float(ha),zb=shoulder+bevelHeight*float(hb);
-        auto normalsB=contourNormals(rings[i],w);
         const double secant=(hb-ha)/(tb-ta),ratio=bevelHeight/w;
         const double sa=ratio*profileDerivative(o.profile,ta,secant),sb=ratio*profileDerivative(o.profile,tb,secant);
         ++result.bevelBands;
-        if(pairedBand(rings[i-1],za,rings[i],zb,sa,sb,quality,w,result.vertices)){
-            ++result.pairedBevelBands;
-        }else if(!tessellate(rings[i-1],za,rings[i],zb,result.vertices,.4f,&normalsA,&normalsB,sa,sb,&source)){valid=false;break;}
-        normalsA=std::move(normalsB);
+        bool allPaired=false;
+        if(pairedBand(rings[i-1],za,rings[i],zb,sa,sb,quality,w,result.vertices,allPaired)){
+            if(allPaired)++result.pairedBevelBands;
+        }else if(!sampledAnnulus(rings[i-1],za,rings[i],zb,sa,sb,pairedStep(rings[i-1],quality,w),pairedStep(rings[i],quality,w),w,result.vertices)){valid=false;break;}
     }
     if(valid)valid=tessellate(rings.back(),top,{},0,result.vertices,0);
     if(!valid){
