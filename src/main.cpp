@@ -19,6 +19,8 @@
 #include <QMatrix4x4>
 #include <QVector4D>
 #include <QMouseEvent>
+#include <QKeyEvent>
+#include <QEvent>
 #include <QWheelEvent>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -824,6 +826,16 @@ public:
         exportAction->setShortcut(QKeySequence("Ctrl+E"));
         connect(exportAction,&QAction::triggered,this,[this]{exportArtwork();});
         file->addSeparator();auto *quit=file->addAction("Quit");quit->setShortcut(QKeySequence::Quit);connect(quit,&QAction::triggered,this,&QWidget::close);
+        auto *editMenu=menuBar()->addMenu("&Edit");
+        undoAction=editMenu->addAction(QIcon::fromTheme("edit-undo"),"&Undo");
+        undoAction->setShortcut(QKeySequence("Ctrl+Z"));
+        undoAction->setToolTip("Undo artwork edit (Ctrl+Z)");
+        redoAction=editMenu->addAction(QIcon::fromTheme("edit-redo"),"&Redo");
+        redoAction->setShortcuts({QKeySequence("Ctrl+Shift+Z"),QKeySequence("Ctrl+Y")});
+        redoAction->setToolTip("Redo artwork edit (Ctrl+Shift+Z or Ctrl+Y)");
+        undoAction->setEnabled(false);redoAction->setEnabled(false);
+        connect(undoAction,&QAction::triggered,this,[this]{stepHistory(-1);});
+        connect(redoAction,&QAction::triggered,this,[this]{stepHistory(1);});
         auto *viewMenu=menuBar()->addMenu("&View");
         auto *fit=viewMenu->addAction("Fit artwork");fit->setShortcut(QKeySequence("Ctrl+0"));connect(fit,&QAction::triggered,view,&Viewport::fit);
         auto *reset=viewMenu->addAction("Reset view");connect(reset,&QAction::triggered,view,&Viewport::reset);
@@ -890,6 +902,21 @@ public:
         };
         auto *textPanel=page(0,"Text editing");
         edit=new QTextEdit;edit->setAcceptRichText(false);edit->setPlaceholderText("Enter text");edit->setMinimumHeight(150);
+        // A single artwork history replaces QTextDocument's separate undo stack.
+        edit->setUndoRedoEnabled(false);
+        edit->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(edit,&QWidget::customContextMenuRequested,this,[this](const QPoint &pos){
+            checkpointHistory();
+            QMenu menu(this);menu.addAction(undoAction);menu.addAction(redoAction);menu.addSeparator();
+            const bool selected=edit->textCursor().hasSelection();
+            menu.addAction("Cut",edit,&QTextEdit::cut)->setEnabled(selected);
+            menu.addAction("Copy",edit,&QTextEdit::copy)->setEnabled(selected);
+            menu.addAction("Paste",edit,&QTextEdit::paste)->setEnabled(edit->canPaste());
+            auto *remove=menu.addAction("Delete");remove->setEnabled(selected);
+            connect(remove,&QAction::triggered,this,[this]{auto c=edit->textCursor();c.removeSelectedText();});
+            menu.addSeparator();menu.addAction("Select all",edit,&QTextEdit::selectAll)->setEnabled(!edit->toPlainText().isEmpty());
+            menu.exec(edit->viewport()->mapToGlobal(pos));queueHistoryCheckpoint();
+        });
         textPanel->addWidget(edit,1);
         auto *tip=new QLabel("Select characters here, then use Extrude for their depth or Selection for independent bevel and material.");tip->setWordWrap(true);textPanel->addWidget(tip);
         auto initial=TextStyleRun{};initial.family=view->font.family();initial.bold=true;
@@ -1169,9 +1196,14 @@ public:
         // material controls also count as modifications. Compare the canonical
         // editable state for the title and always check synchronously before
         // a potentially destructive action.
+        resetHistory();
+        qApp->installEventFilter(this);
         auto *dirtyTimer=new QTimer(this);dirtyTimer->setInterval(300);
-        connect(dirtyTimer,&QTimer::timeout,this,[this]{updateDirtyIndicator();});dirtyTimer->start();
+        connect(dirtyTimer,&QTimer::timeout,this,[this]{
+            if(historyMouse)updateDirtyIndicator();else checkpointHistory();
+        });dirtyTimer->start();
     }
+    ~Window() override {if(qApp)qApp->removeEventFilter(this);}
     static void applyTheme(bool light){
         if(light){qApp->setPalette(qApp->style()->standardPalette());return;}
         QPalette p;
@@ -1202,10 +1234,10 @@ public:
         selectInspector(0);settle();
         const auto oldText=view->text;
         // Isolate this test edit from the initial document population.
-        edit->document()->clearUndoRedoStacks();
+        resetHistory();
         auto cur=edit->textCursor();cur.movePosition(QTextCursor::End);edit->setTextCursor(cur);
         edit->insertPlainText("!");settle();if(view->text!=oldText+"!")return fail("edit not reflected");
-        edit->undo();settle();if(view->text!=oldText)return fail("undo not reflected");
+        stepHistory(-1);settle();if(view->text!=oldText)return fail("undo not reflected");
         const int before=view->width();dock->hide();settle();if(view->width()<=before)return fail("hiding inspector did not enlarge canvas");
         selectInspector(2);settle();if(!dock->isVisible()||toolbox->currentIndex()!=2)return fail("restoring inspector");
         resize(1920,1080);resizeDocks({dock},{300},Qt::Horizontal);settle();
@@ -1231,6 +1263,121 @@ public:
         }
         if(lit<100||(!close.isEmpty()&&!grab().save(close)))return false;
         qInfo()<<"High and Ultra render close-up passed; visible samples:"<<lit;
+        return true;
+    }
+    bool checkUndoWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Artwork history QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output folder");
+        auto state=[&]{return nativeProjectState(captureProject());};
+        auto key=[&](QWidget *widget,int k,Qt::KeyboardModifiers mods,const QString &input=QString()){
+            widget->setFocus();QKeyEvent event(QEvent::KeyPress,k,mods,input);
+            QApplication::sendEvent(widget,&event);settle();
+        };
+        auto navigation=[&](QWidget *widget,int k,Qt::KeyboardModifiers mods){
+            widget->setFocus();
+            QKeyEvent overrideEvent(QEvent::ShortcutOverride,k,mods);
+            overrideEvent.ignore();QApplication::sendEvent(widget,&overrideEvent);
+            if(!overrideEvent.isAccepted())return false;
+            key(widget,k,mods);return true;
+        };
+        auto undo=[&](QWidget *w){return navigation(w,Qt::Key_Z,Qt::ControlModifier);};
+        auto redo=[&](QWidget *w,bool alt){return navigation(w,alt?Qt::Key_Y:Qt::Key_Z,
+            alt?Qt::KeyboardModifiers(Qt::ControlModifier):Qt::KeyboardModifiers(Qt::ControlModifier|Qt::ShiftModifier));};
+        std::vector<QByteArray> states;
+        auto remember=[&](){
+            checkpointHistory();settle();
+            const auto now=state();
+            if(!states.empty()&&now==states.back())return false;
+            states.push_back(now);
+            return history.size()==states.size()&&historyIndex+1==states.size();
+        };
+        resize(1600,900);selectInspector(0);settle();
+        auto c=edit->textCursor();c.movePosition(QTextCursor::End);edit->setTextCursor(c);resetHistory();
+        if(!remember()||undoAction->isEnabled()||redoAction->isEnabled()||edit->isUndoRedoEnabled())return fail("empty global history");
+        if(!undo(edit)||state()!=states.front())return fail("undo with empty history");
+        const auto initialText=view->text;
+        key(edit,Qt::Key_X,Qt::NoModifier,"x");
+        if(view->text!=initialText+"x"||!remember()||!undoAction->isEnabled())return fail("text keyboard edit");
+        // Actual keyboard input must be recorded before any dirty timer ticks.
+        selectInspector(1);depth->setValue(31);
+        if(!remember()||std::abs(view->geometry.depth-.31f)>.00001f)return fail("global depth edit");
+        selectInspector(0);c=edit->textCursor();c.setPosition(0);c.setPosition(1,QTextCursor::KeepAnchor);
+        edit->setTextCursor(c);checkpointHistory();selectInspector(6);partDepth->setValue(47);
+        if(!remember()||selectedPart().depth!=47)return fail("selection override");
+        // Pure selection changes do not add history or clear redo.
+        c=edit->textCursor();c.clearSelection();c.movePosition(QTextCursor::End);edit->setTextCursor(c);
+        checkpointHistory();if(history.size()!=states.size())return fail("selection became artwork edit");
+        profiles->setCurrentIndex(5);if(!remember())return fail("bevel profile edit");
+        bevel->setValue(13);if(!remember())return fail("bevel edit");
+        selectInspector(3);colourInspector->selectTarget(ColourTarget::Front);
+        auto *hex=colourInspector->findChild<QLineEdit*>("hexColour");
+        if(!hex)return fail("colour input");
+        hex->setText("#E74391");QMetaObject::invokeMethod(hex,"textEdited",Qt::DirectConnection,Q_ARG(QString,QString("#E74391")));
+        if(!remember()||view->color!=QColor("#e74391"))return fail("surface colour edit");
+        selectInspector(7);materialFinishBox->setCurrentIndex(int(SurfaceFinish::Chrome));
+        if(!remember())return fail("material finish");
+        materialRoughness->setValue(63);if(!remember())return fail("advanced material edit");
+        if(!undo(materialRoughness)||state()!=states[states.size()-2]||!redo(materialRoughness,true)||state()!=states.back())
+            return fail("shortcut from a focused spin box");
+        selectInspector(5);ambientPower->setValue(39);if(!remember())return fail("lighting edit");
+        selectInspector(8);textureTarget->setCurrentIndex(0);
+        // Import a real raster, delete its source, then prove Undo and Redo
+        // carry the actual asset, not a filename or just a texture flag.
+        const auto source=QDir(folder).filePath("undo-source.png");
+        QImage image(128,64,QImage::Format_RGBA8888);image.fill(QColor(210,128,52,190));
+        if(!image.save(source)||!loadTextureFile(source)||!QFile::remove(source)||!remember())return fail("texture import");
+        const auto asset=view->textures[0].png;
+        textureScale->setValue(155);if(!remember())return fail("texture transform");
+        currentTexture()=SurfaceTexture{};syncTextureControls();view->update();
+        if(!remember()||view->textures[0].active())return fail("remove texture");
+        // A continuous drag must not generate one history entry per motion.
+        selectInspector(4);settle();
+        const QPointF p(view->width()*.5,view->height()*.5),q=p+QPointF(28,11),r=q+QPointF(25,14);
+        const size_t beforeDrag=history.size();
+        QMouseEvent press(QEvent::MouseButtonPress,p,QPointF(view->mapToGlobal(p.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent move1(QEvent::MouseMove,q,QPointF(view->mapToGlobal(q.toPoint())),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent move2(QEvent::MouseMove,r,QPointF(view->mapToGlobal(r.toPoint())),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease,r,QPointF(view->mapToGlobal(r.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(view,&press);QApplication::sendEvent(view,&move1);checkpointHistory();settle();
+        QApplication::sendEvent(view,&move2);checkpointHistory();settle();
+        if(history.size()!=beforeDrag||!historyMouse)return fail("drag recorded intermediate values");
+        QApplication::sendEvent(view,&release);settle();
+        if(!remember()||history.size()!=beforeDrag+1)return fail("drag transaction");
+        applyPreset(2,2);if(!remember())return fail("template single transaction");
+        // All edited states must restore exactly, in order, including shared
+        // assets, and keyboard focus must not affect the shortcuts.
+        for(size_t i=states.size()-1;i>0;--i){
+            QWidget *focus=(i%2)?static_cast<QWidget*>(edit):static_cast<QWidget*>(view);
+            if(i%2)selectInspector(0);
+            if(!undo(focus)||state()!=states[i-1])return fail("undo state "+QString::number(qulonglong(i-1)));
+            if(view->textures[0].active()&&view->textures[0].png!=asset)return fail("undo lost texture data");
+        }
+        if(undoAction->isEnabled()||!redoAction->isEnabled()||!undo(view)||state()!=states.front())return fail("undo boundary");
+        for(size_t i=1;i<states.size();++i){
+            QWidget *focus=(i%2)?static_cast<QWidget*>(view):static_cast<QWidget*>(edit);
+            if(!(i%2))selectInspector(0);
+            if(!redo(focus,i%2)||state()!=states[i])return fail("redo state "+QString::number(qulonglong(i)));
+            if(view->textures[0].active()&&view->textures[0].png!=asset)return fail("redo lost texture data");
+        }
+        if(!undoAction->isEnabled()||redoAction->isEnabled()||!redo(view,true)||state()!=states.back())return fail("redo boundary");
+        const auto file=QDir(folder).filePath("history-saved.rbsb3d");
+        if(!saveNativeTo(file,false)||hasUnsavedChanges()||!undoAction->isEnabled())return fail("save cleared history");
+        if(!undo(view)||!hasUnsavedChanges()||!isWindowModified()||projectPath!=QFileInfo(file).absoluteFilePath())return fail("undo after save dirty state");
+        if(!redo(view,false)||hasUnsavedChanges()||isWindowModified()||state()!=states.back())return fail("redo back to saved clean state");
+        if(!undo(view)||!redoAction->isEnabled())return fail("branch setup");
+        // A non-artwork navigation cannot invalidate redo, but a new edit must.
+        selectInspector(0);c=edit->textCursor();c.movePosition(QTextCursor::End);edit->setTextCursor(c);checkpointHistory();
+        if(!redoAction->isEnabled())return fail("navigation discarded redo");
+        key(edit,Qt::Key_Q,Qt::NoModifier,"q");
+        if(redoAction->isEnabled()||!hasUnsavedChanges())return fail("branch did not discard redo");
+        if(!openNative(file,false)||undoAction->isEnabled()||redoAction->isEnabled()||state()!=states.back()||hasUnsavedChanges())return fail("open history boundary");
+        for(int i=0;i<80;++i){view->setPanOffset({double(i+1)/100.,-.1});checkpointHistory();}
+        if(history.size()!=HistoryLimit||historyIndex!=HistoryLimit-1||!undoAction->isEnabled())return fail("bounded history");
+        startNewProject();settle();
+        if(undoAction->isEnabled()||redoAction->isEnabled()||hasUnsavedChanges()||history.size()!=1||
+           view->geometry.quality!=MeshQuality::Preview)return fail("new project history boundary");
+        qInfo()<<"Artwork history passed: keyboard shortcuts, text and selection, geometry, colours, material, lights, embedded texture and mapping, grouped drag, template, branch, clean save, open/new and bounded history.";
         return true;
     }
     bool checkProjectWorkspace(const QString &folder){
@@ -2125,7 +2272,7 @@ public:
             return false;
         }
         if(interactive&&!maybeSaveChanges())return false;
-        applyNativeState(p);setProjectIdentity(QFileInfo(path).absoluteFilePath(),false);
+        applyNativeState(p);setProjectIdentity(QFileInfo(path).absoluteFilePath(),false);resetHistory();
         statusBar()->showMessage("Opened "+QFileInfo(path).fileName(),5000);
         if(interactive){
             // Files keep the requested font names, not proprietary font data.
@@ -2162,12 +2309,55 @@ public:
         p.look={project.face,project.side,project.side,project.face,project.background,QColor("#ffd64a"),SurfaceFinish::Classic};
         applyNativeState(p);
         // An imported source is never a native save destination.
-        setProjectIdentity(QString(),true,QFileInfo(path).completeBaseName());
+        setProjectIdentity(QString(),true,QFileInfo(path).completeBaseName());resetHistory();
         if(interactive&&!project.warnings.isEmpty())QMessageBox::information(this,"Xara import — development preview",
              "The text and supported settings are editable. These properties are approximate or unavailable:\n\n"+project.warnings.join("\n"));
         return true;
     }
 protected:
+    bool eventFilter(QObject *target,QEvent *event)override{
+        if(!historyReady||historyApplying)return QMainWindow::eventFilter(target,event);
+        auto *widget=qobject_cast<QWidget*>(target);
+        bool ours=widget&&widget->window()==this;
+        // Include menus and combo-box popups belonging to this workspace,
+        // but never intercept text entry in native/modal file or colour dialogs.
+        if(!ours&&widget&&widget->window()->windowType()==Qt::Popup)
+            for(QObject *o=widget;o;o=o->parent())if(o==this){ours=true;break;}
+        const auto type=event->type();
+        if(ours&&(type==QEvent::ShortcutOverride||type==QEvent::KeyPress)){
+            auto *key=static_cast<QKeyEvent*>(event);
+            const auto modifiers=key->modifiers()&(Qt::ControlModifier|Qt::ShiftModifier|Qt::AltModifier|Qt::MetaModifier);
+            int direction=0;
+            if(key->key()==Qt::Key_Z&&modifiers==Qt::ControlModifier)direction=-1;
+            if((key->key()==Qt::Key_Z&&modifiers==(Qt::ControlModifier|Qt::ShiftModifier))||
+               (key->key()==Qt::Key_Y&&modifiers==Qt::ControlModifier))direction=1;
+            if(direction){
+                // Accept the override before Qt's focused text/spin box can
+                // consume it. Navigation always applies to the shared history.
+                event->accept();
+                if(type==QEvent::KeyPress&&!key->isAutoRepeat())stepHistory(direction);
+                return true;
+            }
+        }
+        if(ours&&(type==QEvent::MouseButtonPress||type==QEvent::MouseButtonDblClick)){
+            if(!historyMouse){checkpointHistory();historyMouse=true;}
+        }else if(historyMouse&&(type==QEvent::MouseButtonRelease||
+                 (type==QEvent::MouseMove&&static_cast<QMouseEvent*>(event)->buttons()==Qt::NoButton)||
+                 (type==QEvent::WindowDeactivate&&target==this))){
+            // A slider, colour field or viewport drag is one transaction,
+            // even if its many intermediate values live for several frames.
+            historyMouse=false;queueHistoryCheckpoint();
+        }else if(ours&&(type==QEvent::KeyPress||type==QEvent::Wheel||
+                 type==QEvent::InputMethod||type==QEvent::Drop||
+                 type==QEvent::ContextMenu||type==QEvent::FocusOut)){
+            if(!historyMouse){checkpointHistory();queueHistoryCheckpoint();}
+        }else if(type==QEvent::Shortcut){
+            for(QObject *o=target;o;o=o->parent())if(o==this){
+                checkpointHistory();queueHistoryCheckpoint();break;
+            }
+        }
+        return QMainWindow::eventFilter(target,event);
+    }
     void closeEvent(QCloseEvent *event)override{
         if(maybeSaveChanges())QMainWindow::closeEvent(event);else event->ignore();
     }
@@ -2176,6 +2366,92 @@ private:
     QByteArray savedProjectState;
     bool importedUnsaved=false;
     NativeProject initialProject;
+    struct HistoryEntry{
+        NativeProject project;
+        QByteArray state;
+        int anchor=0,position=0;
+    };
+    QAction *undoAction=nullptr,*redoAction=nullptr;
+    std::vector<HistoryEntry> history;
+    size_t historyIndex=0;
+    bool historyReady=false,historyApplying=false,historyMouse=false,historyQueued=false;
+    static constexpr size_t HistoryLimit=65; // current state plus up to 64 undo steps
+    static constexpr qint64 HistoryBudget=192ll*1024*1024;
+    HistoryEntry historyEntry()const{
+        auto p=captureProject();auto state=nativeProjectState(p);
+        const auto c=edit->textCursor();
+        return {std::move(p),std::move(state),c.anchor(),c.position()};
+    }
+    qint64 historyMemory()const{
+        // Qt raster/PNG buffers are implicitly shared. Count the distinct
+        // backing stores, plus a conservative estimate for the text/metadata.
+        QSet<qint64> images;QSet<quintptr> pngs;qint64 bytes=0;
+        for(const auto &entry:history){
+            const auto &p=entry.project;
+            bytes+=2ll*entry.state.size()+2ll*p.text.size()+qint64(p.geometry.runs.size())*sizeof(TextStyleRun)+sizeof(HistoryEntry);
+            for(const auto &t:p.look.textures){
+                if(!t.image.isNull()&&!images.contains(t.image.cacheKey())){
+                    images.insert(t.image.cacheKey());bytes+=t.image.sizeInBytes();
+                }
+                if(!t.png.isEmpty()){
+                    const auto key=reinterpret_cast<quintptr>(t.png.constData());
+                    if(!pngs.contains(key)){pngs.insert(key);bytes+=t.png.size();}
+                }
+            }
+        }
+        return bytes;
+    }
+    void refreshHistoryActions(){
+        const bool canUndo=historyReady&&!history.empty()&&historyIndex>0;
+        const bool canRedo=historyReady&&!history.empty()&&historyIndex+1<history.size();
+        undoAction->setEnabled(canUndo);redoAction->setEnabled(canRedo);
+    }
+    void resetHistory(){
+        historyReady=false;historyMouse=false;
+        history.clear();historyIndex=0;history.push_back(historyEntry());
+        historyReady=true;refreshHistoryActions();
+    }
+    void checkpointHistory(){
+        if(!historyReady||historyApplying||historyMouse)return;
+        auto entry=historyEntry();
+        if(entry.state==history[historyIndex].state){
+            // Remember the selection before the next edit without making
+            // cursor/selection navigation into an undoable artwork change.
+            history[historyIndex].anchor=entry.anchor;
+            history[historyIndex].position=entry.position;
+        }else{
+            history.erase(history.begin()+static_cast<std::ptrdiff_t>(historyIndex+1),history.end());
+            history.push_back(std::move(entry));historyIndex=history.size()-1;
+            // Never discard the immediately previous edit. Evict older
+            // snapshots when the step or texture-memory budget is reached.
+            while(history.size()>HistoryLimit||(history.size()>2&&historyMemory()>HistoryBudget)){
+                history.erase(history.begin());--historyIndex;
+            }
+        }
+        const bool dirty=importedUnsaved||history[historyIndex].state!=savedProjectState;
+        if(isWindowModified()!=dirty)setWindowModified(dirty);
+        refreshHistoryActions();
+    }
+    void queueHistoryCheckpoint(){
+        if(!historyReady||historyApplying||historyQueued)return;
+        historyQueued=true;
+        QTimer::singleShot(0,this,[this]{historyQueued=false;checkpointHistory();});
+    }
+    void stepHistory(int direction){
+        if(!historyReady||historyApplying)return;
+        // Flush any edit that has not yet reached the event-loop checkpoint.
+        historyMouse=false;checkpointHistory();
+        if((direction<0&&historyIndex==0)||(direction>0&&historyIndex+1>=history.size()))return;
+        if(direction<0)--historyIndex;else ++historyIndex;
+        const auto &entry=history[historyIndex];
+        historyApplying=true;
+        applyNativeState(entry.project);
+        auto c=edit->textCursor();const int end=std::max(0,edit->document()->characterCount()-1);
+        c.setPosition(std::clamp(entry.anchor,0,end));c.setPosition(std::clamp(entry.position,0,end),QTextCursor::KeepAnchor);
+        edit->setTextCursor(c);refreshStyleControls();refreshPartControls();
+        historyApplying=false;refreshHistoryActions();updateDirtyIndicator();
+        statusBar()->showMessage(direction<0?"Undo artwork edit":"Redo artwork edit",1600);
+    }
     NativeProject captureProject()const{
         NativeProject p;p.text=view->text;p.font=view->font;p.geometry=view->geometry;
         p.look=view->look();p.lighting=view->lighting;p.angles=view->angles();p.fitAngles=view->fitAngles();
@@ -2227,9 +2503,10 @@ private:
     }
     void startNewProject(){
         NativeProject p=initialProject;p.text.clear();p.geometry.runs.clear();
-        applyNativeState(p);setProjectIdentity(QString(),false);selectInspector(0);edit->setFocus();
+        applyNativeState(p);setProjectIdentity(QString(),false);resetHistory();selectInspector(0);edit->setFocus();
     }
     bool saveNativeTo(const QString &path,bool interactive){
+        checkpointHistory();
         QString error;
         if(!writeNativeProject(path,captureProject(),error)){
             qWarning()<<error;
@@ -2644,6 +2921,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--lighting-smoke")){
         const int i=args.indexOf("--lighting-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkLightingWorkspace(args.value(i+1))?0:14);});
+    }
+    if(args.contains("--undo-smoke")){
+        const int i=args.indexOf("--undo-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkUndoWorkspace(args.value(i+1))?0:19);});
     }
     if(args.contains("--project-smoke")){
         const int i=args.indexOf("--project-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkProjectWorkspace(args.value(i+1))?0:16);});

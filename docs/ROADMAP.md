@@ -28,6 +28,10 @@ Build on the approved v0.3.3 native project and precision editing candidate. Add
 
 Add original procedural textures and bounded raster image imports, independently mapped to the front, rear, bevel and extrusion; tile size, angle, offsets and luminance-based bump mapping. Native schema 3 embeds processed PNG data and opens earlier schemas. Validate real graphics renders, per-surface isolation, texture enable/disable, transforms, bump lighting, legacy projects, portable save/load with the input removed and installed Debian regression. Separate per-character texture assignments, normal-map import, cast shadows, scene refraction and animation remain future stages.
 
+## Owner-requested editing workflow (v0.5.0-dev3)
+
+Add shared artwork-wide Undo/Redo across text and geometry, colour/material/texture editing, lighting, templates and camera; Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, contextual text menu, bounded session history, grouped drags and saved-state dirty tracking. Test keyboard focus, exact state restoration, branch invalidation, embedded assets, New/Open boundaries and the installed package. History persistence and autosave/recovery are separate future work.
+
 ## QA policy
 
 Develop in feature branches and draft pull requests; CI is evidence, not a substitute for physical GPU acceptance. No merging release candidates or publishing production packages without owner approval. Track defects and distinguish implemented, tested, and pending features. Do not redistribute proprietary Xara assets.

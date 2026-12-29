@@ -12,7 +12,7 @@ Development prototype, not a production release.
 - Experimental Xara 3D Maker XML `.x3d` import: editable characters and font runs, approximate size, colours, global depth, bevel and view angles. Missing fonts use the system fallback. Import warns about unsupported or approximate settings. This is not standard X3D scene import, and does not overwrite the source.
 - No production release; exact Xara appearance, imported mixed depths/materials, shadows, imported lighting, texture and animation import are pending.
 
-Not yet implemented: full HDR environment maps, multi-interface/ray-traced scene refraction, cast shadows, vector shape import, animation, app-wide undo, and vector/animation export.
+Not yet implemented: full HDR environment maps, multi-interface/ray-traced scene refraction, cast shadows, vector shape import, animation, and vector/animation export.
 
 Newly opened workspaces and blank new projects default to **View settings → Mesh quality → Preview (Fast)**. High and Ultra remain available, and saved projects retain their selected quality. Explicit template samples continue to use High for their standard appearance.
 
@@ -29,6 +29,12 @@ Native projects saved by v0.5.0 use schema 3, including advanced settings and em
 Open **Textures** from the left toolbar. Choose Front face, Back face, Bevel or Extrusion to assign and edit its independent texture. Import PNG, JPEG, BMP, WebP or TIFF raster images, or apply one of five original, offline procedural presets: warm wood, brushed steel, white marble, carbon fibre and natural stone. Adjust tile size (10–400%, measured against artwork height), rotation, X/Y offset and brightness-based bump strength. Texture pixels replace the surface colour for the classic finish; advanced metals tint their reflection response. Image alpha blends with the chosen surface colour rather than punching holes in the mesh. Bump changes lighting normals, not geometry. Face UVs are planar and the curved bevel/wall mapping uses object-space triplanar blending; no external image service or dedicated UV unwrapping is required.
 
 Imported source images are limited to 32 MiB, 4096 px per side and 16 megapixels. Embedded PNG assets are resized as needed to at most 2048 px per side and 3 MiB each, retaining aspect and alpha. Saved projects embed the actual processed images and transforms, so source files can be moved or removed without breaking artwork. The project file is bounded to 24 MiB. Material and texture edits are part of unsaved-change protection. Four surface assignments are artwork-wide; the existing independent per-character geometry and finish controls remain intact. Separate per-character texture assignments, normal-map import and displacement mapping remain future work.
+
+## Undo and redo
+
+Use **Edit → Undo** (Ctrl+Z) and **Edit → Redo** (Ctrl+Shift+Z or Ctrl+Y) anywhere in the artwork workspace, including while editing text. The text editor also exposes the same actions in its right-click menu. A single session history covers editable text and styling, individual-character overrides, extrusion, bevel, colours, materials, embedded textures and mapping, lighting, templates, mesh quality and camera position. Continuous mouse drags are grouped into one edit; clicks and keyboard edits create separate steps. Non-artwork selection or inspector navigation does not add history. A new edit after Undo discards the redo branch.
+
+Saving or Save As retains the history and returning to the saved state clears the modified flag. New/Open/Import starts a new history; the history is session-only, not stored in the project file. Up to 64 undo steps are retained, reduced for large artwork by an estimated 192 MiB history budget (the newest edit is kept undoable). Imported texture buffers are retained in memory for Undo/Redo even if their original files were removed.
 
 ## Editable project files
 
