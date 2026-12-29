@@ -2,12 +2,12 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 2A — v0.2.2-dev
+## Stage 2A — v0.2.3-dev
 
 Development prototype, not a production release.
 
 - Real extruded glyph meshes with holes, shaped font runs, editable multiline text and independent font family, relative size, bold/italic styling on selected text.
-- Tracking, line spacing, alignment, 12 original bevel profiles (plus no bevel), adjustable width with topology protection, independent front, back, bevel, extrusion and background colours with live in-panel saturation/value field, hue spectrum, RGB/HSV channels and hexadecimal entry.
+- Tracking, line spacing, alignment, 12 original bevel profiles (plus no bevel), adjustable width with topology protection, adaptive Bézier flattening, analytic side/bevel normals, Preview/High/Ultra geometry detail, independent front, back, bevel, extrusion and background colours with live in-panel saturation/value field, hue spectrum, RGB/HSV channels and hexadecimal entry.
 - Canvas-first workspace with two compact top toolbars, original quick-tool rail, dockable and collapsible right properties inspector, dark/light themes, large automatic-fit OpenGL preview, rotation and zoom.
 - Experimental Xara 3D Maker XML `.x3d` import: editable characters and font runs, approximate size, colours, global depth, bevel and view angles. Missing fonts use the system fallback. Import warns about unsupported or approximate settings. This is not standard X3D scene import, and does not overwrite the source.
 - No production release; exact Xara appearance, mixed depths/materials, shadows, lighting, texture and animation import are pending.

@@ -8,6 +8,8 @@
 #include <cmath>
 #include <set>
 #include <tuple>
+#include <map>
+#include <QElapsedTimer>
 
 namespace {
 int fail(const char *message){qCritical()<<message;return 1;}
@@ -108,4 +110,47 @@ int importTest(){
     }
     if(parse(QByteArray(16*1024*1024+1,'x')).ok)return fail("Oversized import accepted");
     qInfo()<<"Xara import: text, styles, colours, geometry, warnings, Unicode and malformed-input rejection passed";return 0;
+}
+
+int smoothTest(){
+    QFont font("DejaVu Sans",12,QFont::Bold);
+    MeshOptions options;options.depth=.28f;
+    QElapsedTimer timer;timer.start();
+    options.quality=MeshQuality::Preview;const auto draft=makeTextMesh("OS",font,options);
+    options.quality=MeshQuality::High;const auto high=makeTextMesh("OS",font,options);
+    options.quality=MeshQuality::Ultra;const auto ultra=makeTextMesh("OS",font,options);
+    if(!valid(draft.vertices)||!valid(high.vertices)||!valid(ultra.vertices)||
+        high.outlineVertices<=draft.outlineVertices*2||ultra.outlineVertices<=high.outlineVertices){
+        qCritical()<<"Curve subdivision counts"<<draft.outlineVertices<<high.outlineVertices<<ultra.outlineVertices;
+        return fail("adaptive curve detail");
+    }
+    using Key=std::tuple<int,int,int>;
+    auto minSharedDot=[](const std::vector<Vertex> &vertices,float surface){
+        std::map<Key,QVector3D> normals;float minDot=1;
+        for(const auto &v:vertices){
+            if(v.side!=surface)continue;
+            const Key k{qRound(v.px*1000000),qRound(v.py*1000000),qRound(v.pz*1000000)};
+            const QVector3D n(v.nx,v.ny,v.nz);auto [it,inserted]=normals.emplace(k,n);
+            if(!inserted)minDot=std::min(minDot,QVector3D::dotProduct(n,it->second));
+        }
+        return minDot;
+    };
+    options.quality=MeshQuality::High;
+    auto round=makeTextMesh("O",font,options),sharp=makeTextMesh("L",font,options);
+    const auto roundDot=minSharedDot(round.vertices,1),sharpDot=minSharedDot(sharp.vertices,1);
+    if(roundDot<.995f||sharpDot>.5f){qCritical()<<"Normal continuity:" <<roundDot<<sharpDot;return fail("smooth walls/retained corners");}
+    options.profile=2;options.bevelWidth=.025f;
+    auto rounded=makeTextMesh("O",font,options);
+    if(!valid(rounded.vertices)||rounded.effectiveBevel<=0||filledAtOrigin(rounded.vertices))return fail("rounded bevel geometry");
+    bool horizontal=false,vertical=false;
+    for(const auto &v:rounded.vertices){
+        if(v.side==0&&(std::abs(v.nx)>1e-6f||std::abs(v.ny)>1e-6f||std::abs(std::abs(v.nz)-1)>1e-6f))return fail("planar cap normal");
+        if(v.side==.4f){horizontal|=std::abs(v.nz)<.001f;vertical|=std::abs(v.nz)>.9999f;}
+    }
+    const auto bevelDot=minSharedDot(rounded.vertices,.4f);
+    if(!horizontal||!vertical||bevelDot<.995f){qCritical()<<"Bevel tangents:" <<horizontal<<vertical<<bevelDot;return fail("continuous rounded bevel normals");}
+    qInfo()<<"Adaptive outline points Preview/High/Ultra:"<<draft.outlineVertices<<high.outlineVertices<<ultra.outlineVertices
+           <<"; rounded wall normal dot:"<<roundDot<<"; sharp wall dot:"<<sharpDot<<"; rounded bevel dot:"<<bevelDot
+           <<"; total test milliseconds:"<<timer.elapsed();
+    return 0;
 }

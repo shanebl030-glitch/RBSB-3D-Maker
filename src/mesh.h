@@ -11,6 +11,7 @@ struct Vertex {
     float side; // 0 = face, 1 = wall, 0.4 = bevel
 };
 enum class TextAlign { Left, Center, Right };
+enum class MeshQuality { Preview, High, Ultra };
 
 struct TextStyleRun {
     int start = 0, length = 0;
@@ -26,10 +27,13 @@ struct MeshOptions {
     float lineSpacing = 100; // percent
     TextAlign align = TextAlign::Center;
     std::vector<TextStyleRun> runs;
+    MeshQuality quality = MeshQuality::High;
 };
 struct MeshResult {
     std::vector<Vertex> vertices;
     float effectiveBevel = 0;
+    MeshQuality effectiveQuality = MeshQuality::High;
+    size_t outlineVertices = 0;
 };
 QStringList bevelProfiles();
 MeshResult makeTextMesh(const QString &text, const QFont &font, const MeshOptions &options);

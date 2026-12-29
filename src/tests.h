@@ -2,3 +2,4 @@
 int bevelTest();
 int typographyTest();
 int importTest();
+int smoothTest();

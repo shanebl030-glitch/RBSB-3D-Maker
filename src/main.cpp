@@ -94,7 +94,7 @@ public:
     void fit(){zoom=1;emit orientationChanged();update();}
 signals:
     void orientationChanged();
-    void geometryChanged(float effective,int vertices);
+    void geometryChanged(float effective,int vertices,int effectiveQuality,int outlineVertices);
 protected:
     void initializeGL() override {
         if(!initializeOpenGLFunctions()) {failure="OpenGL 3.3 Core unavailable";return;}
@@ -156,7 +156,7 @@ FragColor=vec4(c,1);
             }else{minCorner={-1,-1,-.5f};maxCorner={1,1,.5f};}
             buffer.allocate(mesh.vertices.data(),int(mesh.vertices.size()*sizeof(Vertex)));
             dirty=false;
-            emit geometryChanged(mesh.effectiveBevel,count);
+            emit geometryChanged(mesh.effectiveBevel,count,int(mesh.effectiveQuality),int(mesh.outlineVertices));
         }
         // Fit the projected bounds, including extrusion, to the available canvas.
         // Using eight cached AABB corners keeps mouse rotation inexpensive.
@@ -219,7 +219,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.2.2");
+        setWindowTitle("RBSB 3D Maker • Development 0.2.3");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -243,7 +243,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.2 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.3 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -325,11 +325,14 @@ public:
         effective=new QLabel;effective->setWordWrap(true);bevelPanel->addWidget(effective);bevelPanel->addStretch();
         connect(profiles,&QComboBox::currentIndexChanged,this,[this](int v){view->geometry.profile=v;view->rebuild();});
         connect(bevel,&QSlider::valueChanged,this,[this](int v){view->geometry.bevelWidth=v/1000.f;view->rebuild();});
-        connect(view,&Viewport::geometryChanged,this,[this](float width,int vertices){
+        connect(view,&Viewport::geometryChanged,this,[this](float width,int vertices,int usedQuality,int outlineVertices){
             if(!vertices){effective->setText("No outline to display");statusBar()->showMessage("No geometry");return;}
             const bool limited=view->geometry.profile&&view->geometry.bevelWidth>width+.0001f;
             effective->setText(QString("Actual bevel: %1%2").arg(width,0,'f',4).arg(limited?" (limited to protect contours)":""));
-            statusBar()->showMessage(QString("%1 triangles • OpenGL 3.3").arg(vertices/3));
+            const QStringList qualityNames{"Preview","High","Ultra"};
+            const QString used=qualityNames.value(usedQuality,"Unknown");
+            const QString reduced=usedQuality<int(view->geometry.quality)?" (reduced for long text)":"";
+            statusBar()->showMessage(QString("%1 triangles • %2 outline points • %3%4 • OpenGL 3.3").arg(vertices/3).arg(outlineVertices).arg(used).arg(reduced));
         });
         auto *colourPanel=page(3,"Surface colours");
         colourInspector=new ColourInspector;colourPanel->addWidget(colourInspector,1);
@@ -341,6 +344,10 @@ public:
         });
 
         auto *viewPanel=page(4,"View settings");auto *transforms=new QFormLayout;viewPanel->addLayout(transforms);
+        quality=new QComboBox;quality->addItems({"Preview (fast)","High (smooth)","Ultra (close-up)"});quality->setCurrentIndex(1);
+        quality->setToolTip("Higher quality subdivides curved outlines and bevels more finely. All modes use smooth normals.");
+        transforms->addRow("Mesh quality",quality);
+        connect(quality,&QComboBox::currentIndexChanged,this,[this](int i){view->geometry.quality=MeshQuality(i);view->rebuild();});
         x=slider(transforms,"Tilt X", -180,180,15);y=slider(transforms,"Turn Y",-180,180,-25);z=slider(transforms,"Roll Z",-180,180,0);zoom=slider(transforms,"Zoom %",30,400,100);
         connect(x,&QSlider::valueChanged,this,[this](int v){view->rx=v;view->update();});
         connect(y,&QSlider::valueChanged,this,[this](int v){view->ry=v;view->update();});
@@ -397,6 +404,26 @@ public:
         if(!large.isEmpty()&&!grab().save(large))return fail("save large screenshot");
         qInfo()<<"Workspace layout passed: compact/large canvas, dock, rail, editing, hide/show";return true;
     }
+    bool checkSmoothWorkspace(const QString &full,const QString &close){
+        selectInspector(4);QApplication::processEvents();
+        if(!view->ready)return false;
+        // Original in-app headline with deliberately contrasting colours to
+        // make surface discontinuities easy to inspect at high zoom.
+        view->color=QColor("#c8a83c");view->flank=QColor("#8d6a39");view->edgeColour=QColor("#eeeeee");
+        view->backColour=view->color;view->background=QColor("#080a0d");syncColours();
+        quality->setCurrentIndex(1);view->rebuild();QApplication::processEvents();
+        if(view->grabFramebuffer().isNull()||(!full.isEmpty()&&!grab().save(full)))return false;
+        quality->setCurrentIndex(2);view->zoom=3.4f;refreshAngles();view->rebuild();QApplication::processEvents();
+        const auto im=view->grabFramebuffer();
+        if(im.isNull()||view->geometry.quality!=MeshQuality::Ultra)return false;
+        int lit=0;
+        for(int yy=0;yy<im.height();yy+=4)for(int xx=0;xx<im.width();xx+=4){
+            const auto p=im.pixelColor(xx,yy);if(p.red()>90&&p.green()>50)++lit;
+        }
+        if(lit<100||(!close.isEmpty()&&!grab().save(close)))return false;
+        qInfo()<<"High and Ultra render close-up passed; visible samples:"<<lit;
+        return true;
+    }
     bool checkColourWorkspace(const QString &preview){
         selectInspector(3);QApplication::processEvents();
         if(!view->ready||!colourInspector->isVisible())return false;
@@ -438,7 +465,7 @@ public:
         auto cursor=edit->textCursor();
         for(const auto &r:project.geometry.runs)cursor.insertText(project.text.mid(r.start,r.length),charFormat(r));
         edit->setTextCursor(cursor);edit->blockSignals(false);
-        view->font=project.font;view->geometry=project.geometry;
+        view->font=project.font;view->geometry=project.geometry;quality->setCurrentIndex(int(view->geometry.quality));
         depth->setValue(qRound(project.geometry.depth*100));profiles->setCurrentIndex(project.geometry.profile);bevel->setValue(qRound(project.geometry.bevelWidth*1000));
         spacing->setValue(qRound(project.geometry.lineSpacing));track->setValue(qRound(project.geometry.tracking));align->setCurrentIndex(int(project.geometry.align));
         view->rx=project.rx;view->ry=project.ry;view->rz=project.rz;view->zoom=1;
@@ -468,7 +495,7 @@ private:
         }
         return QIcon(pix);
     }
-    QComboBox *align,*profiles;QLabel *effective;
+    QComboBox *align,*profiles,*quality;QLabel *effective;
     ColourInspector *colourInspector;
     bool styleSync=false;
     void applyFormat(const QTextCharFormat &fmt){
@@ -548,10 +575,14 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--bevel-test"))return bevelTest();
     if(app.arguments().contains("--typography-test"))return typographyTest();
     if(app.arguments().contains("--import-test"))return importTest();
+    if(app.arguments().contains("--smooth-test"))return smoothTest();
     Window w;
     const auto args=app.arguments();
     if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
     w.show();
+    if(args.contains("--smooth-smoke")){
+        const int i=args.indexOf("--smooth-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSmoothWorkspace(args.value(i+1),args.value(i+2))?0:8);});
+    }
     if(args.contains("--colour-smoke")){
         const int i=args.indexOf("--colour-smoke");QTimer::singleShot(600,&app,[&,i]{app.exit(w.checkColourWorkspace(args.value(i+1))?0:7);});
     }
