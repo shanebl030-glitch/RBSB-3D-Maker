@@ -107,11 +107,11 @@ private:
     void pick(QPointF p){const auto r=fieldRect(this);if(r.width()>0)emit edited(qRound(unit((p.x()-r.left())/r.width())*maxHue));}
 };
 ColourInspector::ColourInspector(QWidget *parent):QWidget(parent){
-    colours={QColor("#37b9d1"),QColor("#278399"),QColor("#309eb5"),QColor("#37b9d1"),QColor("#080a0d")};
+    colours={QColor("#37b9d1"),QColor("#278399"),QColor("#309eb5"),QColor("#37b9d1"),QColor("#080a0d"),QColor("#ffd64a")};
     for(size_t i=0;i<colours.size();++i)hues[i]=std::max(0,colours[i].hsvHue());
     auto *root=new QVBoxLayout(this);root->setContentsMargins(0,0,0,0);root->setSpacing(9);
     auto *targetRow=new QHBoxLayout;root->addLayout(targetRow);targetRow->addWidget(new QLabel("Apply to"));
-    targets=new QComboBox;targets->setObjectName("colourTarget");targets->addItems({"Front face","Extrusion sides","Bevel","Back face","Background"});targetRow->addWidget(targets,1);
+    targets=new QComboBox;targets->setObjectName("colourTarget");targets->addItems({"Front face","Extrusion sides","Bevel","Back face","Background","Gradient end"});targetRow->addWidget(targets,1);
     plane=new SaturationValueField;plane->setObjectName("svField");root->addWidget(plane);
     hueStrip=new HueField;hueStrip->setObjectName("hueStrip");root->addWidget(hueStrip);
     auto *hexRow=new QHBoxLayout;root->addLayout(hexRow);
@@ -143,18 +143,18 @@ ColourInspector::ColourInspector(QWidget *parent):QWidget(parent){
     connect(hex,&QLineEdit::editingFinished,this,[this]{refresh();});
     root->addStretch();refresh();
 }
-int ColourInspector::active()const{return std::clamp(targets->currentIndex(),0,4);}
+int ColourInspector::active()const{return std::clamp(targets->currentIndex(),0,int(ColourTarget::Count)-1);}
 QColor ColourInspector::colour(ColourTarget target)const{
-    const int i=int(target);return i>=0&&i<5?colours[size_t(i)]:QColor();
+    const int i=int(target);return i>=0&&i<int(ColourTarget::Count)?colours[size_t(i)]:QColor();
 }
 void ColourInspector::setColour(ColourTarget target,const QColor &c){
-    const int i=int(target);if(i<0||i>=5||!c.isValid())return;
+    const int i=int(target);if(i<0||i>=int(ColourTarget::Count)||!c.isValid())return;
     colours[size_t(i)]=c.toRgb();colours[size_t(i)].setAlpha(255);
     const int h=c.hsvHue();if(h>=0)hues[size_t(i)]=h;
     if(i==active())refresh();
 }
 void ColourInspector::selectTarget(ColourTarget target){
-    const int i=int(target);if(i>=0&&i<5)targets->setCurrentIndex(i);
+    const int i=int(target);if(i>=0&&i<int(ColourTarget::Count))targets->setCurrentIndex(i);
 }
 void ColourInspector::apply(const QColor &c,int rememberedHue){
     if(!c.isValid())return;

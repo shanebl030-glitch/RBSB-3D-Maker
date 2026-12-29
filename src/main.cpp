@@ -4,6 +4,7 @@
 #include "colour_inspector.h"
 #include "image_export.h"
 #include "camera.h"
+#include "style_presets.h"
 #include <QApplication>
 #include <QMainWindow>
 #include <QOpenGLWidget>
@@ -29,6 +30,7 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QFileDialog>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QFile>
 #include <QSignalBlocker>
@@ -83,12 +85,20 @@ public:
     QString text="RBSB";
     QFont font=QFont("DejaVu Sans",12,QFont::Bold);
     QColor color=QColor("#37b9d1"), flank=QColor("#278399"), edgeColour=QColor("#309eb5"), backColour=QColor("#37b9d1"), background=QColor("#0e131a");
+    QColor gradientEnd=QColor("#ffd64a");
+    SurfaceFinish finish=SurfaceFinish::Classic;
+    SurfaceLook look() const {return {color,flank,edgeColour,backColour,background,gradientEnd,finish};}
+    void applyLook(const SurfaceLook &style){
+        color=style.front;flank=style.sides;edgeColour=style.bevel;backColour=style.back;
+        background=style.background;gradientEnd=style.gradientEnd;finish=style.finish;update();
+    }
     QColor &surface(ColourTarget target){
         switch(target){
         case ColourTarget::Front:return color;
         case ColourTarget::Sides:return flank;
         case ColourTarget::Bevel:return edgeColour;
         case ColourTarget::Back:return backColour;
+        case ColourTarget::GradientEnd:return gradientEnd;
         default:return background;
         }
     }
@@ -109,7 +119,7 @@ public:
     QVector3D fitAngles()const{return fitReference;}
     void reset(){rx=15;ry=-25;rz=0;fitReference=angles();zoom=1;emit orientationChanged();update();}
     void fit(){fitReference=angles();zoom=1;emit orientationChanged();update();}
-    RasterRenderResult renderExport(const RasterOptions &o){
+    RasterRenderResult renderExport(const RasterOptions &o,const StylePreset *preset=nullptr){
         RasterRenderResult result;
         if(!ready||!context()||!context()->isValid()){result.error="Graphics engine is not ready.";return result;}
         if(!validRasterSize(o.size)){result.error="The selected image size exceeds the export limit.";return result;}
@@ -141,15 +151,16 @@ public:
                     fb.reset();if(n==0){r.error="Unable to allocate the offscreen image. Try a smaller resolution.";return r;}
                 }
                 r.samples=fb->format().samples();
-                MeshOptions opts=geometry;
+                MeshOptions opts=preset?presetMesh(*preset):geometry;
                 if(o.meshQuality>=0)opts.quality=MeshQuality(std::clamp(o.meshQuality,0,2));
                 QOpenGLBuffer exportBuffer(QOpenGLBuffer::VertexBuffer);
                 SceneGeometry scene;
-                if(!exportBuffer.create()||!uploadMesh(exportBuffer,opts,scene)||scene.count==0){
+                if(!exportBuffer.create()||!uploadMesh(exportBuffer,opts,scene,preset?preset->sample:text,preset?presetFont(*preset):font)||scene.count==0){
                     r.error="No artwork could be rendered, or graphics memory is insufficient.";return r;
                 }
                 r.quality=scene.quality;
-                drawScene(exportBuffer,scene,opts,o.size,o.fit?1.f:zoom,o.transparent,o.fit?angles():fitReference);
+                const auto pose=preset?preset->angles:angles();
+                drawScene(exportBuffer,scene,opts,o.size,preset||o.fit?1.f:zoom,o.transparent,preset||o.fit?pose:fitReference,pose,preset?preset->look:look());
                 r.image=fb->toImage(true);
                 if(r.image.isNull()||r.image.size()!=o.size){r.image={};r.error="The graphics engine did not return the requested image.";}
                 else{
@@ -181,12 +192,13 @@ out vec3 N;
 out float S;
 out vec2 contourDir;
 out float localZ;
+out vec3 localPosition;
 flat out float backSurface;
 void main(){
   gl_Position=mvp*vec4(position,1);N=normalize(normalMatrix*normal);S=side;
   float h=length(normal.xy);
   contourDir=h>0.000001?normal.xy/h:vec2(0);
-  localZ=position.z;
+  localZ=position.z;localPosition=position;
   backSurface=(side<0.1&&normal.z<0.0)?1.0:0.0;
 }
 )";
@@ -195,6 +207,7 @@ in vec3 N;
 in float S;
 in vec2 contourDir;
 in float localZ;
+in vec3 localPosition;
 flat in float backSurface;
 uniform mat3 normalMatrix;
 uniform bool roundedBevel;
@@ -205,7 +218,26 @@ uniform vec3 base;
 uniform vec3 flank;
 uniform vec3 edgeColour;
 uniform vec3 backColour;
+uniform vec3 gradientEnd;
+uniform vec3 localMin;
+uniform vec3 localSpan;
+uniform int finish;
 out vec4 FragColor;
+float softBand(float x,float center,float width){
+    float d=(x-center)/width;return exp(-d*d);
+}
+// Procedural studio softboxes, independent of object zoom and output size.
+// View-space reflection directions give rounded edges real moving highlights;
+// a broad height falloff across the artwork simulates large studio panels.
+float studio(vec3 r,vec3 uv){
+    float t=clamp(uv.y*.73+.13+r.y*.24+r.x*.12,0.0,1.0);
+    float broad=softBand(t,.76,.16);
+    float lower=softBand(t,.23,.10);
+    float stripe=softBand(t,.46,.025);
+    float rim=softBand(t,.94,.038);
+    float sidePanel=pow(max(dot(r,normalize(vec3(-.65,.35,.7))),0.0),22.0);
+    return .12+.95*broad+.60*lower+.70*stripe+.65*rim+.65*sidePanel;
+}
 void main(){
 vec3 n=normalize(N);
 // The rounded profile is a quarter-ellipse. Evaluate its normal from
@@ -223,7 +255,34 @@ float fill=max(dot(n,normalize(vec3(1,-0.4,0.8))),0.0);
 float spec=pow(max(dot(n,normalize(l+vec3(0,0,1))),0.0),28.0);
 vec3 diffuse=S>0.8?flank:(S>0.2?edgeColour:(backSurface>0.5?backColour:base));
 vec3 c=diffuse*(0.22+0.65*key+0.25*fill)+vec3(spec*0.25);
-FragColor=vec4(c,1);
+if(finish!=0){
+    vec3 uv=clamp((localPosition-localMin)/max(localSpan,vec3(.00001)),0.0,1.0);
+    vec3 r=reflect(vec3(0,0,-1),n);
+    float env=studio(r,uv);
+    float fresnel=pow(1.0-abs(n.z),2.1);
+    bool frontFace=S<0.2&&backSurface<0.5;
+    if(finish==1){
+        float shine=pow(max(dot(r,normalize(vec3(-.38,.54,.75))),0.0),65.0);
+        vec3 tint=diffuse;
+        c=tint*(.055+env*.92)+vec3(shine*.53+spec*.12);
+        c+=mix(tint,vec3(1),.48)*fresnel*.17;
+    }else if(finish==2){
+        if(frontFace)diffuse=mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y));
+        c=diffuse*(.36+.61*key+.20*fill)+vec3(spec*.16);
+    }else if(finish==3){
+        float phase=6.2831853*(r.x*.72+r.y*.54+uv.y*.42+uv.x*.18);
+        vec3 spectral=.5+.5*cos(phase+vec3(0.0,2.0944,4.1888));
+        float edge=S>.2?(.48+.52*fresnel):(.09+.55*fresnel);
+        float reflection=clamp(env*.68,0.0,1.4);
+        c=diffuse*(.20+.37*key)+spectral*reflection*edge+diffuse*reflection*.55;
+        c+=vec3(pow(max(dot(r,normalize(vec3(-.55,.5,.65))),0.0),62.0)*.60);
+    }else{
+        if(frontFace)diffuse=mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y));
+        c=diffuse*(.28+.58*key+.22*fill)+vec3(spec*.23+env*.13);
+        c+=vec3(fresnel*.14);
+    }
+}
+FragColor=vec4(clamp(c,0.0,1.0),1);
 }
 )";
         if(!program.addShaderFromSourceCode(QOpenGLShader::Vertex,vs) ||
@@ -236,12 +295,12 @@ FragColor=vec4(c,1);
     void paintGL() override {
         if(!ready)return;
         if(dirty){
-            if(!uploadMesh(buffer,geometry,cached))cached=SceneGeometry{};
+            if(!uploadMesh(buffer,geometry,cached,text,font))cached=SceneGeometry{};
             dirty=false;
             emit geometryChanged(cached.effectiveWidth,cached.count,int(cached.quality),int(cached.outlineVertices));
         }
         const qreal dpr=devicePixelRatioF();
-        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference);
+        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look());
     }
     void mousePressEvent(QMouseEvent *e) override {last=e->position();}
     void mouseMoveEvent(QMouseEvent *e) override {
@@ -271,8 +330,8 @@ private:
     SceneGeometry cached;
     QVector3D fitReference{15,-25,0};
     QPointF last;
-    bool uploadMesh(QOpenGLBuffer &target,const MeshOptions &options,SceneGeometry &scene){
-        const auto mesh=makeTextMesh(text,font,options);
+    bool uploadMesh(QOpenGLBuffer &target,const MeshOptions &options,SceneGeometry &scene,const QString &wording,const QFont &typeface){
+        const auto mesh=makeTextMesh(wording,typeface,options);
         scene=SceneGeometry{};
         if(mesh.vertices.size()>size_t(std::numeric_limits<int>::max()/sizeof(Vertex)))return false;
         scene.count=int(mesh.vertices.size());scene.effectiveWidth=mesh.effectiveBevel;
@@ -289,14 +348,14 @@ private:
         const bool ok=target.size()==bytes;
         target.release();return ok;
     }
-    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles){
+    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style){
         glViewport(0,0,pixels.width(),pixels.height());
         glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
         if(transparent)glClearColor(0,0,0,0);
-        else glClearColor(background.redF(),background.greenF(),background.blueF(),1);
+        else glClearColor(style.background.redF(),style.background.greenF(),style.background.blueF(),1);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         if(scene.count<=0)return;
-        const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,angles(),referenceAngles,pixels,viewZoom);
+        const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,pixels,viewZoom);
         QOpenGLVertexArrayObject::Binder binding(&vao);if(!target.bind())return;
         program.bind();
         program.setUniformValue("mvp",frame.projection*frame.model);
@@ -306,10 +365,15 @@ private:
         program.setUniformValue("bevelShoulder",opts.depth*.5f-height);
         program.setUniformValue("bevelHeight",std::max(height,1e-7f));
         program.setUniformValue("bevelRatio",height/std::max(scene.effectiveWidth,1e-7f));
-        program.setUniformValue("base",QVector3D(color.redF(),color.greenF(),color.blueF()));
-        program.setUniformValue("flank",QVector3D(flank.redF(),flank.greenF(),flank.blueF()));
-        program.setUniformValue("edgeColour",QVector3D(edgeColour.redF(),edgeColour.greenF(),edgeColour.blueF()));
-        program.setUniformValue("backColour",QVector3D(backColour.redF(),backColour.greenF(),backColour.blueF()));
+        auto rgb=[](const QColor &c){return QVector3D(c.redF(),c.greenF(),c.blueF());};
+        program.setUniformValue("base",rgb(style.front));
+        program.setUniformValue("flank",rgb(style.sides));
+        program.setUniformValue("edgeColour",rgb(style.bevel));
+        program.setUniformValue("backColour",rgb(style.back));
+        program.setUniformValue("gradientEnd",rgb(style.gradientEnd));
+        program.setUniformValue("finish",int(style.finish));
+        program.setUniformValue("localMin",scene.minCorner);
+        program.setUniformValue("localSpan",scene.maxCorner-scene.minCorner);
         program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
         program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
         program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
@@ -332,7 +396,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.2.7");
+        setWindowTitle("RBSB 3D Maker • Development 0.2.8");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -348,6 +412,9 @@ public:
             const auto path=QFileDialog::getOpenFileName(this,"Open Xara project",{},"Xara 3D Maker (*.x3d)");
             if(!path.isEmpty())loadProject(path,true);
         });
+        auto *templates=file->addAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView),"Templates…");
+        templates->setShortcut(QKeySequence("Ctrl+Shift+T"));
+        connect(templates,&QAction::triggered,this,[this]{chooseTemplate();});
         auto *exportAction=file->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),"Export image…");
         exportAction->setShortcut(QKeySequence("Ctrl+E"));
         connect(exportAction,&QAction::triggered,this,[this]{exportArtwork();});
@@ -359,11 +426,11 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.7 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.8 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
-        addToolBar(Qt::TopToolBarArea,commands);commands->addAction(open);commands->addAction(exportAction);
+        addToolBar(Qt::TopToolBarArea,commands);commands->addAction(open);commands->addAction(templates);commands->addAction(exportAction);
         commands->addSeparator();auto *editAction=commands->addAction(toolIcon(0),"Edit text");editAction->setShortcut(QKeySequence("Ctrl+T"));
         connect(editAction,&QAction::triggered,this,[this]{selectInspector(0);edit->setFocus();});
         commands->addAction(fit);commands->addAction(reset);
@@ -459,6 +526,10 @@ public:
             statusBar()->showMessage(QString("%1 triangles • %2 outline points • %3%4 • OpenGL 3.3").arg(vertices/3).arg(outlineVertices).arg(used).arg(reduced));
         });
         auto *colourPanel=page(3,"Surface colours");
+        auto *finishForm=new QFormLayout;colourPanel->addLayout(finishForm);
+        finishBox=new QComboBox;finishBox->addItems(surfaceFinishNames());finishForm->addRow("Finish",finishBox);
+        finishBox->setToolTip("Gradient and Gloss use Front face and Gradient end. Studio metal and Iridescent use the surface colours with procedural reflections.");
+        connect(finishBox,&QComboBox::currentIndexChanged,this,[this](int i){view->finish=SurfaceFinish(i);view->update();});
         colourInspector=new ColourInspector;colourPanel->addWidget(colourInspector,1);
         syncColours();
         connect(colourInspector,&ColourInspector::colourEdited,this,[this](int target,const QColor &c){
@@ -547,6 +618,93 @@ public:
         }
         if(lit<100||(!close.isEmpty()&&!grab().save(close)))return false;
         qInfo()<<"High and Ultra render close-up passed; visible samples:"<<lit;
+        return true;
+    }
+    bool checkTemplateWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Template QA failed:"<<why;return false;};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or evidence folder");
+        resize(1280,800);selectInspector(3);QApplication::processEvents();
+        const auto origText=edit->toPlainText();const auto origHtml=edit->document()->toHtml();
+        const auto origAngles=view->angles();const auto origZoom=view->zoom;
+        const auto original=view->grabFramebuffer();
+        const auto &previews=templatePreviews();
+        const auto &presets=stylePresets();
+        QApplication::processEvents();
+        if(previews.size()!=presets.size()||original.isNull()||view->grabFramebuffer()!=original||
+           origText!=view->text||origHtml!=edit->document()->toHtml()||origAngles!=view->angles()||origZoom!=view->zoom)
+            return fail("preview changed editor");
+        auto coverage=[](const QImage &im,QColor bg){
+            int visible=0;
+            for(int y=0;y<im.height();y+=2)for(int x=0;x<im.width();x+=2){
+                auto p=im.pixelColor(x,y);
+                if(std::abs(p.red()-bg.red())+std::abs(p.green()-bg.green())+std::abs(p.blue()-bg.blue())>35)++visible;
+            }
+            return visible;
+        };
+        TemplateGallery dialog(this,previews);dialog.show();QApplication::processEvents();
+        if(!dialog.grab().save(QDir(folder).filePath("template-gallery.png"))||!dialog.checkControls())return fail("gallery controls or screenshot");
+        dialog.reject();QApplication::processEvents();
+        if(view->text!=origText||view->angles()!=origAngles||view->grabFramebuffer()!=original)return fail("cancel changed editor");
+        auto out=[&](QString file){return QDir(folder).filePath(file);};
+        RasterOptions opt;opt.size={480,270};opt.meshQuality=int(MeshQuality::High);
+        // Compare every actual template export to the thumbnail, and make
+        // sure the preset reaches the real geometry and colour panel.
+        for(int i=0;i<presets.size();++i){
+            const auto &p=presets[i];
+            if(previews[i].isNull()||coverage(previews[i],p.look.background)<1500)return fail(p.name+" blank preview");
+            applyPreset(i,2);QApplication::processEvents();
+            if(view->text!=p.sample||view->finish!=p.look.finish||view->angles()!=p.angles||
+                view->fitAngles()!=p.angles||view->zoom!=1.f||bevel->value()!=p.width||depth->value()!=p.depth||
+                profiles->currentIndex()!=p.profile||view->color!=p.look.front||view->gradientEnd!=p.look.gradientEnd||
+                colourInspector->colour(ColourTarget::GradientEnd)!=p.look.gradientEnd)
+                return fail(p.name+" settings");
+            auto rendered=view->renderExport(opt);
+            if(!rendered.error.isEmpty()||rendered.image.isNull()||coverage(rendered.image,p.look.background)<1500)
+                return fail(p.name+" export");
+            // A few pixels can differ due to font shaping or multisampling.
+            int similar=0,total=0;
+            for(int y=0;y<opt.size.height();y+=2)for(int x=0;x<opt.size.width();x+=2){
+                const auto a=rendered.image.pixelColor(x,y),b=previews[i].pixelColor(x,y);
+                if(std::abs(a.red()-b.red())+std::abs(a.green()-b.green())+std::abs(a.blue()-b.blue())<45)++similar;
+                ++total;
+            }
+            if(similar<total*.90)return fail(p.name+" preview/export mismatch");
+            RasterOptions large=opt;large.size={1280,720};
+            auto full=view->renderExport(large);
+            if(!full.error.isEmpty()||!full.image.save(out(QString("template-%1.png").arg(i))))return fail(p.name+" evidence");
+            qInfo()<<"Template verified:"<<p.name<<"; preview/export matching samples"<<similar<<"of"<<total;
+        }
+        // Applying a style only must not discard custom styled text.
+        edit->blockSignals(true);edit->clear();auto c=edit->textCursor();
+        c.insertText("My title\n",charFormat(TextStyleRun{0,9,"DejaVu Serif",100,true,false}));
+        c.insertText("My tagline",charFormat(TextStyleRun{9,10,"DejaVu Sans",25,false,true}));
+        edit->blockSignals(false);syncText();
+        const auto myText=edit->toPlainText(),myHtml=edit->document()->toHtml();
+        applyPreset(0,0);
+        if(edit->toPlainText()!=myText||edit->document()->toHtml()!=myHtml||view->text!=myText)return fail("style-only destroyed text");
+        applyPreset(2,1);
+        if(view->text!=myText||view->geometry.runs.size()<2||
+           view->geometry.runs.front().family!=presets[2].family||view->geometry.runs.back().sizePercent!=25)
+            return fail("font-only mode destroyed size or text");
+        // A fresh sample restores its own layout, even after unusual spacing.
+        track->setValue(147);spacing->setValue(180);align->setCurrentIndex(int(TextAlign::Left));
+        quality->setCurrentIndex(int(MeshQuality::Preview));
+        applyPreset(2,2);selectInspector(3);QApplication::processEvents();
+        if(track->value()!=100||spacing->value()!=100||align->currentIndex()!=int(TextAlign::Center)||
+           quality->currentIndex()!=int(MeshQuality::High))return fail("sample did not restore layout");
+        auto before=view->renderExport(opt).image;
+        colourInspector->selectTarget(ColourTarget::GradientEnd);
+        auto *hex=colourInspector->findChild<QLineEdit*>("hexColour");
+        if(!hex)return fail("gradient colour control");
+        hex->setText("#10FF82");QMetaObject::invokeMethod(hex,"textEdited",Qt::DirectConnection,Q_ARG(QString,QString("#10FF82")));
+        auto after=view->renderExport(opt).image;
+        if(view->gradientEnd!=QColor("#10ff82")||before.isNull()||before==after)return fail("gradient edit was not rendered");
+        finishBox->setCurrentIndex(int(SurfaceFinish::Classic));auto classic=view->renderExport(opt).image;
+        if(view->finish!=SurfaceFinish::Classic||classic==after)return fail("finish selection not rendered");
+        applyPreset(0,2);QApplication::processEvents();
+        opt.transparent=true;const auto alpha=view->renderExport(opt);
+        if(!alpha.error.isEmpty()||alpha.image.isNull()||alpha.image.pixelColor(0,0).alpha()!=0)return fail("transparent metal export");
+        qInfo()<<"Templates passed: six real previews and exports, gallery selection/cancel, style preservation, template font, gradient editing and transparency";
         return true;
     }
     bool checkBevelControls(const QString &screenshot){
@@ -815,7 +973,7 @@ public:
         view->geometry.bevelWidth=bevel->value()/1000.f;
         spacing->setValue(qRound(project.geometry.lineSpacing));track->setValue(qRound(project.geometry.tracking));align->setCurrentIndex(int(project.geometry.align));
         view->rx=project.rx;view->ry=project.ry;view->rz=project.rz;view->fit();
-        view->color=project.face;view->flank=project.side;view->edgeColour=project.side;view->backColour=project.face;view->background=project.background;
+        view->applyLook({project.face,project.side,project.side,project.face,project.background,QColor("#ffd64a"),SurfaceFinish::Classic});
         refreshAngles();syncColours();refreshStyleControls();syncText();
         setWindowTitle("RBSB 3D Maker • Imported "+QFileInfo(path).fileName());
         if(interactive&&!project.warnings.isEmpty())QMessageBox::information(this,"Xara import — development preview",
@@ -827,6 +985,65 @@ private:
     QSpinBox *size,*track,*spacing;QSlider *depth,*bevel,*x,*y,*z,*zoom;
     QDockWidget *dock;QToolBox *toolbox;QToolBar *commands,*typebar,*rail;
     std::vector<QAction*> quick;
+    QList<QImage> previewCache;
+    const QList<QImage> &templatePreviews(){
+        if(previewCache.size()==stylePresets().size()&&
+           std::none_of(previewCache.cbegin(),previewCache.cend(),[](const QImage &i){return i.isNull();}))return previewCache;
+        previewCache.clear();
+        RasterOptions opt;opt.size={480,270};opt.meshQuality=int(MeshQuality::High);
+        for(const auto &p:stylePresets()){
+            const auto preview=view->renderExport(opt,&p);
+            if(!preview.error.isEmpty())qWarning()<<"Template preview:"<<p.name<<preview.error;
+            previewCache.append(preview.image);
+        }
+        return previewCache;
+    }
+    void chooseTemplate(){
+        if(!view->ready){QMessageBox::warning(this,"Templates","The graphics engine is not ready.");return;}
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const auto &previews=templatePreviews();
+        QApplication::restoreOverrideCursor();
+        TemplateGallery gallery(this,previews);
+        if(gallery.exec()!=QDialog::Accepted)return;
+        applyPreset(gallery.selected(),gallery.textMode());
+    }
+    void applyPreset(int index,int textMode){
+        const auto &presets=stylePresets();
+        if(index<0||index>=presets.size()||textMode<0||textMode>2)return;
+        const auto &p=presets[index];
+        // Applying materials is independent of document contents. Only an
+        // explicit text mode replaces the existing text or typeface.
+        if(textMode!=0){
+            view->font=presetFont(p);
+            edit->blockSignals(true);
+            if(textMode==2){
+                edit->clear();auto cursor=edit->textCursor();
+                TextStyleRun r;r.family=p.family;r.bold=p.bold;r.italic=p.italic;
+                cursor.insertText(p.sample,charFormat(r));edit->setTextCursor(cursor);
+            }else{
+                auto prev=edit->textCursor(),cursor=prev;cursor.select(QTextCursor::Document);
+                QTextCharFormat fmt;fmt.setProperty(FAMILY,p.family);fmt.setFontFamilies({p.family});
+                fmt.setFontWeight(p.bold?QFont::Bold:QFont::Normal);fmt.setFontItalic(p.italic);
+                cursor.mergeCharFormat(fmt);edit->setTextCursor(prev);
+            }
+            edit->blockSignals(false);
+        }
+        depth->setValue(p.depth);profiles->setCurrentIndex(p.profile);bevel->setValue(p.width);
+        view->geometry.depth=p.depth/100.f;view->geometry.profile=p.profile;view->geometry.bevelWidth=p.width/1000.f;
+        if(textMode==2){
+            // The sample mode replaces the document layout as well as the
+            // text; otherwise a prior extreme tracking or spacing value would
+            // make the result different from its preview.
+            track->setValue(100);spacing->setValue(100);align->setCurrentIndex(int(TextAlign::Center));
+            quality->setCurrentIndex(int(MeshQuality::High));
+            view->geometry.tracking=100;view->geometry.lineSpacing=100;view->geometry.align=TextAlign::Center;
+            view->geometry.quality=MeshQuality::High;
+        }
+        view->applyLook(p.look);syncColours();
+        view->rx=p.angles.x();view->ry=p.angles.y();view->rz=p.angles.z();view->fit();
+        refreshStyleControls();syncText();
+        statusBar()->showMessage("Template applied: "+p.name,3000);
+    }
     void exportArtwork(){
         if(!view->ready){QMessageBox::warning(this,"Export image","The graphics engine is not ready.");return;}
         const qreal dpr=view->devicePixelRatioF();
@@ -866,7 +1083,7 @@ private:
         }
         return QIcon(pix);
     }
-    QComboBox *align,*profiles,*quality;QLabel *effective,*bevelReadout;
+    QComboBox *align,*profiles,*quality,*finishBox;QLabel *effective,*bevelReadout;
     ColourInspector *colourInspector;
     bool styleSync=false;
     void applyFormat(const QTextCharFormat &fmt){
@@ -905,6 +1122,7 @@ private:
         view->rx=rx;view->ry=ry;view->rz=rz;view->zoom=exactZoom;
     }
     void syncColours(){
+        finishBox->setCurrentIndex(int(view->finish));
         for(int i=0;i<int(ColourTarget::Count);++i){
             auto target=ColourTarget(i);colourInspector->setColour(target,view->surface(target));
         }
@@ -957,6 +1175,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--export-smoke")){
         const int i=args.indexOf("--export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkExportWorkspace(args.value(i+1))?0:10);});
+    }
+    if(args.contains("--template-smoke")){
+        const int i=args.indexOf("--template-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTemplateWorkspace(args.value(i+1))?0:13);});
     }
     if(args.contains("--bevel-control-smoke")){
         const int i=args.indexOf("--bevel-control-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkBevelControls(args.value(i+1))?0:12);});
