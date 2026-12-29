@@ -29,6 +29,8 @@ jobs:
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-xara tests/demo-import.x3d --smoke artifacts/imported-preview.png
       - name: Workspace layout and interaction smoke test
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --layout-smoke artifacts/workspace-compact.png artifacts/workspace-large.png
+      - name: Interactive colour inspector and material target smoke test
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --colour-smoke artifacts/colour-inspector.png
       - name: Package development build
         run: |
           (cd build && cpack -G DEB)
