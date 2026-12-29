@@ -149,8 +149,17 @@ int smoothTest(){
     }
     const auto bevelDot=minSharedDot(rounded.vertices,.4f);
     if(!horizontal||!vertical||bevelDot<.995f){qCritical()<<"Bevel tangents:" <<horizontal<<vertical<<bevelDot;return fail("continuous rounded bevel normals");}
+    // Sharp outline corners retain creases on the walls, but a rounded
+    // bevel must not shade a shared vertex differently across tessellation.
+    options.quality=MeshQuality::Ultra;
+    auto mixedCorners=makeTextMesh("RBSB",font,options);
+    const auto cornerBevelDot=minSharedDot(mixedCorners.vertices,.4f);
+    if(!valid(mixedCorners.vertices)||mixedCorners.effectiveBevel<=0||cornerBevelDot<.995f){
+        qCritical()<<"Shared corner bevel normal dot:"<<cornerBevelDot;
+        return fail("bevel corner continuity");
+    }
     qInfo()<<"Adaptive outline points Preview/High/Ultra:"<<draft.outlineVertices<<high.outlineVertices<<ultra.outlineVertices
            <<"; rounded wall normal dot:"<<roundDot<<"; sharp wall dot:"<<sharpDot<<"; rounded bevel dot:"<<bevelDot
-           <<"; total test milliseconds:"<<timer.elapsed();
+           <<"; corner bevel dot:"<<cornerBevelDot<<"; total test milliseconds:"<<timer.elapsed();
     return 0;
 }
