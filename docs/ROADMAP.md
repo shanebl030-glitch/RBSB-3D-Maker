@@ -49,3 +49,7 @@ Develop in feature branches and draft pull requests; CI is evidence, not a subst
 
 - Expand the design library to 32 original shape presets with a searchable visual gallery. All four panel/frame modes share the real mesh generator; new concave shapes fit the padded text envelope and borders use an outward offset. Ship only after geometry, UI, persistence, export and installed package QA.
 - Shape IDs are append-only. The four established shapes continue saving in schema 5; new shapes require schema 6. SVG/custom shape import and independent shape rotation are future work.
+
+## Owner feedback (v0.6.0-dev4)
+
+- Fix 8K exports: previous version deliberately disabled AA above its MSAA memory budget and defaulted to the editor's fast mesh. Exports now default to Ultra and use tiled, bounded supersampling with optional hardware MSAA; no silent AA downgrade. Double Ultra curved panel detail and verify real native 8K chrome lettering/frame coverage, premultiplied alpha, tile seams, file dimensions and actual one-to-one edge crops. Retain fast interactive Preview by default.

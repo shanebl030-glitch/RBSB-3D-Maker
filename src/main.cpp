@@ -85,6 +85,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <limits>
 #include <new>
@@ -143,7 +144,8 @@ private:
 struct RasterRenderResult{
     QImage image;
     QString error;
-    int samples=0;
+    int samples=0; // effective subpixel samples (spatial supersampling × hardware MSAA)
+    int tiles=1;
     MeshQuality quality=MeshQuality::High;
 };
 class LightOverlay final : public QWidget {
@@ -234,7 +236,7 @@ public:
     }
     void reset(){rx=15;ry=-25;rz=0;fitReference=angles();zoom=1;panOffset={};emit orientationChanged();update();}
     void fit(){fitReference=angles();zoom=1;panOffset={};emit orientationChanged();update();}
-    RasterRenderResult renderExport(const RasterOptions &o,const StylePreset *preset=nullptr){
+    RasterRenderResult renderExport(const RasterOptions &o,const StylePreset *preset=nullptr,int forcedTileEdge=0){
         RasterRenderResult result;
         if(!ready||!context()||!context()->isValid()){result.error="Graphics engine is not ready.";return result;}
         if(!validRasterSize(o.size)){result.error="The selected image size exceeds the export limit.";return result;}
@@ -244,28 +246,13 @@ public:
         try{
             result=[&](){
                 RasterRenderResult r;
-                GLint maxTexture=0,maxRenderbuffer=0,maxSamples=0;
+                GLint maxTexture=0,maxRenderbuffer=0,maxSamples=0,maxViewport[2]={0,0};
                 glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maxTexture);
                 glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE,&maxRenderbuffer);
                 glGetIntegerv(GL_MAX_SAMPLES,&maxSamples);
-                const int limit=std::min(maxTexture,maxRenderbuffer);
-                if(o.size.width()>limit||o.size.height()>limit){
-                    r.error=QString("Your graphics hardware supports export dimensions up to %1 pixels.").arg(limit);return r;
-                }
-                // Keep the multisample buffers within a predictable budget.
-                const qint64 pixels=qint64(o.size.width())*o.size.height();
-                int requested=o.antialias?std::min(maxSamples,pixels<=8500000?4:pixels<=16777216?2:0):0;
-                std::unique_ptr<QOpenGLFramebufferObject> fb;
-                for(int n=requested;;n=n>2?2:0){
-                    QOpenGLFramebufferObjectFormat format;
-                    format.setInternalTextureFormat(GL_RGBA8);
-                    format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
-                    format.setSamples(n);
-                    fb=std::make_unique<QOpenGLFramebufferObject>(o.size,format);
-                    if(fb->isValid()&&fb->bind())break;
-                    fb.reset();if(n==0){r.error="Unable to allocate the offscreen image. Try a smaller resolution.";return r;}
-                }
-                r.samples=fb->format().samples();
+                glGetIntegerv(GL_MAX_VIEWPORT_DIMS,maxViewport);
+                const int limit=std::min({maxTexture,maxRenderbuffer,maxViewport[0],maxViewport[1]});
+                if(limit<64){r.error="Graphics hardware cannot allocate an export tile.";return r;}
                 MeshOptions opts=preset?presetMesh(*preset):geometry;
                 if(o.meshQuality>=0)opts.quality=MeshQuality(std::clamp(o.meshQuality,0,2));
                 QOpenGLBuffer exportBuffer(QOpenGLBuffer::VertexBuffer);
@@ -274,9 +261,89 @@ public:
                     r.error="No artwork could be rendered, or graphics memory is insufficient.";return r;
                 }
                 r.quality=scene.quality;
+                if(o.meshQuality>=0&&scene.quality!=opts.quality){
+                    r.error="The artwork exceeds the requested mesh detail budget. Select High or Match editor explicitly, or simplify the artwork.";return r;
+                }
                 const auto pose=preset?preset->angles:angles();
-                drawScene(exportBuffer,scene,opts,o.size,preset||o.fit?1.f:zoom,o.transparent,preset||o.fit?pose:fitReference,pose,preset?preset->look:look(),preset?preset->lighting:lighting,preset||o.fit?QPointF{}:panOffset);
-                r.image=fb->toImage(true);
+                const auto reference=preset||o.fit?pose:fitReference;
+                const auto pan=preset||o.fit?QPointF{}:panOffset;
+                const float zoomFactor=preset||o.fit?1.f:zoom;
+                const auto style=preset?preset->look:look();
+                const auto rig=preset?preset->lighting:lighting;
+                auto allocate=[&](QSize size,int requested,bool requireMSAA){
+                    std::unique_ptr<QOpenGLFramebufferObject> fb;
+                    for(int n=requested;;n=n>2?2:0){
+                        if(n==0&&requireMSAA)return fb;
+                        QOpenGLFramebufferObjectFormat format;
+                        format.setInternalTextureFormat(GL_RGBA8);
+                        format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+                        format.setSamples(n);
+                        fb=std::make_unique<QOpenGLFramebufferObject>(size,format);
+                        if(fb->isValid()&&fb->bind()&&(!requireMSAA||fb->format().samples()>1))return fb;
+                        fb.reset();if(n==0)return fb;
+                    }
+                };
+                const qint64 pixels=qint64(o.size.width())*o.size.height();
+                const int requested=o.antialias?std::min(4,std::max(0,int(maxSamples))):0;
+                // Preserve the efficient native MSAA path for smaller images.
+                // Never silently fall back to a single sample when smoothing
+                // is enabled: use bounded tiles with spatial supersampling.
+                if(forcedTileEdge<=0&&pixels<=8500000&&o.size.width()<=limit&&o.size.height()<=limit){
+                    auto fb=allocate(o.size,requested,o.antialias);
+                    if(fb){
+                        r.samples=std::max(1,fb->format().samples());
+                        drawScene(exportBuffer,scene,opts,o.size,zoomFactor,o.transparent,reference,pose,style,rig,pan);
+                        r.image=fb->toImage(true);
+                    }
+                }
+                if(r.image.isNull()){
+                    // 2x2 real subpixel rendering plus up to 4x hardware
+                    // MSAA. A single reusable tile caps GPU memory even at
+                    // 8K. If MSAA is unavailable, spatial AA still works.
+                    const int ss=o.antialias?2:1;
+                    int edge=std::min(forcedTileEdge>0?forcedTileEdge:1024,limit/ss);
+                    QSize tileSize;
+                    std::unique_ptr<QOpenGLFramebufferObject> fb;
+                    while(edge>=32){
+                        tileSize={std::min(edge,o.size.width()),std::min(edge,o.size.height())};
+                        fb=allocate(tileSize*ss,requested,false);
+                        if(fb)break;
+                        edge/=2;
+                    }
+                    if(!fb){r.error="Unable to allocate even a small offscreen export tile.";return r;}
+                    const int hw=std::max(1,fb->format().samples());
+                    r.samples=ss*ss*hw;r.tiles=0;
+                    r.image=QImage(o.size,QImage::Format_ARGB32_Premultiplied);
+                    if(r.image.isNull()){r.error="Not enough memory for the output image.";return r;}
+                    for(int y=0;y<o.size.height();y+=tileSize.height()){
+                        for(int x=0;x<o.size.width();x+=tileSize.width()){
+                            const QRect tile(QPoint(x,y),tileSize);
+                            if(!fb->bind()){r.image={};r.error="Unable to bind an export tile.";return r;}
+                            drawScene(exportBuffer,scene,opts,tileSize*ss,zoomFactor,o.transparent,reference,pose,style,rig,pan,o.size,tile);
+                            // The shader writes premultiplied RGB and alpha.
+                            // Downsample within the *same output pixel*, not
+                            // across tile boundaries or in straight alpha.
+                            const auto high=fb->toImage(true).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                            if(high.size()!=tileSize*ss){r.image={};r.error="Graphics engine failed to return an export tile.";return r;}
+                            const int w=std::min(tileSize.width(),o.size.width()-x);
+                            const int h=std::min(tileSize.height(),o.size.height()-y);
+                            for(int row=0;row<h;++row){
+                                auto *dst=reinterpret_cast<QRgb*>(r.image.scanLine(y+row))+x;
+                                const auto *a=reinterpret_cast<const QRgb*>(high.constScanLine(row*ss));
+                                if(ss==1){std::memcpy(dst,a,size_t(w)*sizeof(QRgb));continue;}
+                                const auto *b=reinterpret_cast<const QRgb*>(high.constScanLine(row*ss+1));
+                                for(int col=0;col<w;++col){
+                                    const int k=col*2;const QRgb p=a[k],q=a[k+1],s=b[k],t=b[k+1];
+                                    dst[col]=qRgba((qRed(p)+qRed(q)+qRed(s)+qRed(t)+2)/4,
+                                                   (qGreen(p)+qGreen(q)+qGreen(s)+qGreen(t)+2)/4,
+                                                   (qBlue(p)+qBlue(q)+qBlue(s)+qBlue(t)+2)/4,
+                                                   (qAlpha(p)+qAlpha(q)+qAlpha(s)+qAlpha(t)+2)/4);
+                                }
+                            }
+                            ++r.tiles;
+                        }
+                    }
+                }
                 if(r.image.isNull()||r.image.size()!=o.size){r.image={};r.error="The graphics engine did not return the requested image.";}
                 else{
                     r.image.setColorSpace(QColorSpace(QColorSpace::SRgb));
@@ -770,7 +837,7 @@ private:
         const bool ok=target.size()==bytes;
         target.release();return ok;
     }
-    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan){
+    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan,QSize fullOutput={},QRect tile={}){
         glViewport(0,0,pixels.width(),pixels.height());
         // Qt's widget compositor and screenshot capture may leave state behind.
         // Establish the same drawing state for the viewport and all offscreen exports.
@@ -782,10 +849,10 @@ private:
         else glClearColor(style.background.redF(),style.background.greenF(),style.background.blueF(),1);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         if(scene.count<=0)return;
-        const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,pixels,viewZoom,pan);
+        const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,fullOutput.isValid()?fullOutput:pixels,viewZoom,pan);
         QOpenGLVertexArrayObject::Binder binding(&vao);if(!target.bind())return;
         program.bind();
-        program.setUniformValue("mvp",frame.projection*frame.model);
+        program.setUniformValue("mvp",tile.isValid()?exportTileProjection(fullOutput,tile)*frame.projection*frame.model:frame.projection*frame.model);
         program.setUniformValue("normalMatrix",frame.model.normalMatrix());
         auto rgb=[](const QColor &c){return QVector3D(c.redF(),c.greenF(),c.blueF());};
         program.setUniformValue("localMin",scene.minCorner);
@@ -2603,14 +2670,70 @@ public:
             const int v=png.pixelColor(x,y).alpha();if(v>0&&v<255)++alphaEdges;
         }
         if(alphaEdges<20)return fail("transparent antialiased edges missing");
-        // The 8K preset is also rendered at native dimensions; the memory
-        // budget automatically uses single-sample rendering for this size.
+        // Reproduce the owner's actual defect on a synthetic chrome
+        // logo with large curved letters, small multiline text and a
+        // free-standing oval frame. Keep the editor's live state unchanged.
         {
-            RasterOptions eight=large;eight.size={7680,4320};eight.meshQuality=int(MeshQuality::High);
+            const auto oldGeometry=view->geometry;const auto oldFont=view->font;
+            const auto oldLook=view->look();const auto oldAngles=view->angles();
+            view->text="RBSB\nRespect Between Solid Brothers";
+            view->font=QFont("DejaVu Sans",12,QFont::Bold);
+            view->geometry=MeshOptions{};view->geometry.quality=MeshQuality::Preview;
+            view->geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}},{5,int(view->text.size())-5,"DejaVu Sans",23,true,false,{}}};
+            view->geometry.depth=.17f;view->geometry.profile=2;view->geometry.bevelWidth=.025f;
+            view->geometry.design.mode=DesignMode::Border;view->geometry.design.shape=DesignShape::Oval;
+            view->geometry.design.padding=17;view->geometry.design.borderWidth=8;view->geometry.design.thickness=16;
+            view->geometry.design.profile=2;view->geometry.design.bevel=19;view->geometry.design.finish=int(SurfaceFinish::Chrome);
+            view->geometry.design.colour=QColor("#B2C7D0");
+            auto chrome=oldLook;chrome.front=QColor("#C0CDD5");chrome.sides=QColor("#8A929A");
+            chrome.bevel=QColor("#D7E3EE");chrome.back=chrome.front;chrome.finish=SurfaceFinish::Chrome;chrome.textures={};
+            view->applyLook(chrome);view->rx=-12;view->ry=-18;view->rz=5;
+            RasterOptions eight=large;eight.size={7680,4320};eight.meshQuality=int(MeshQuality::Ultra);
+            RasterOptions legacy=eight;legacy.meshQuality=int(MeshQuality::Preview);legacy.antialias=false;
+            const auto raw8k=view->renderExport(legacy);
             const auto native8k=view->renderExport(eight);
-            if(!native8k.error.isEmpty()||native8k.image.size()!=eight.size||native8k.samples>1||
-                !checkPixels(native8k.image,true,true))return fail("native 8K render: "+native8k.error);
-            qInfo()<<"Native 8K render passed"<<native8k.image.size()<<"samples"<<native8k.samples;
+            // Project/editor quality and all other fields are preserved.
+            view->text=originalText;view->font=oldFont;view->geometry=oldGeometry;view->applyLook(oldLook);
+            view->rx=oldAngles.x();view->ry=oldAngles.y();view->rz=oldAngles.z();
+            if(!native8k.error.isEmpty()||native8k.image.size()!=eight.size||native8k.samples<4||
+               native8k.tiles<2||native8k.quality!=MeshQuality::Ultra)
+                return fail("native smooth 8K render: "+native8k.error);
+            if(!raw8k.error.isEmpty()||raw8k.image.size()!=eight.size||raw8k.samples!=1||raw8k.quality!=MeshQuality::Preview)
+                return fail("native 8K unsmoothed comparison: "+raw8k.error);
+            qint64 frameEdges=0,letterEdges=0,oldEdges=0,opaque=0;
+            const auto a=native8k.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            const auto b=raw8k.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            for(int y=0;y<a.height();++y){
+                const auto *newRow=reinterpret_cast<const QRgb*>(a.constScanLine(y));
+                const auto *oldRow=reinterpret_cast<const QRgb*>(b.constScanLine(y));
+                for(int x=0;x<a.width();++x){
+                    const int alpha=qAlpha(newRow[x]),before=qAlpha(oldRow[x]);
+                    if(before>0&&before<255)++oldEdges;
+                    if(alpha==255)++opaque;
+                    if(alpha==0||alpha==255)continue;
+                    // The frame dominates the outer band; letter counters
+                    // and curved glyph silhouettes lie inside the frame.
+                    if(x<1800||x>5880||y<900||y>3420)++frameEdges;
+                    else ++letterEdges;
+                    if(qRed(newRow[x])>alpha||qGreen(newRow[x])>alpha||qBlue(newRow[x])>alpha)
+                        return fail("invalid premultiplied edge pixel");
+                }
+            }
+            if(frameEdges<100||letterEdges<100||opaque<100000||oldEdges!=0)return fail("8K fractional coverage on frame and lettering");
+            const auto fullPath=QDir(folder).filePath("rbsb-8k-smooth.png");
+            if(!writeRasterImage(native8k.image,fullPath,eight,error))return fail("8K PNG write: "+error);
+            QImageReader reader(fullPath);
+            // The actual file is native 8K, not an enlarged screenshot.
+            if(reader.size()!=eight.size||reader.format()!="png")return fail("8K PNG dimensions or format");
+            // Save unscaled, one-to-one views for owner inspection.
+            const QRect letterCrop(3440,1260,1500,1100),frameCrop(2450,300,1500,700);
+            if(!raw8k.image.copy(letterCrop).save(QDir(folder).filePath("8k-letters-before.png"))||
+               !native8k.image.copy(letterCrop).save(QDir(folder).filePath("8k-letters-after.png"))||
+               !raw8k.image.copy(frameCrop).save(QDir(folder).filePath("8k-frame-before.png"))||
+               !native8k.image.copy(frameCrop).save(QDir(folder).filePath("8k-frame-after.png")))
+                return fail("8K native crop evidence");
+            qInfo()<<"Native smooth 8K render passed"<<native8k.image.size()<<"AA samples"<<native8k.samples
+                   <<"tiles"<<native8k.tiles<<"partial frame/letter pixels"<<frameEdges<<letterEdges<<"unsmoothed"<<oldEdges;
         }
         // Export the other file encoders using real offscreen renders, not a
         // viewport screenshot or rescaled 4K image.
@@ -2628,6 +2751,29 @@ public:
             if(detected!=f.key&&!(f.extension=="jpg"&&(detected=="jpg"||detected=="jpeg"))&&!(f.extension=="tiff"&&(detected=="tif"||detected=="tiff")))
                 return fail("format signature mismatch: "+f.extension);
         }
+        // Compare identical supersampling renders with different tile
+        // boundaries, including partial last tiles. No seams or camera
+        // reframing may be introduced by changing the tile subdivision.
+        {
+            RasterOptions tiled=small;tiled.size={841,479};tiled.transparent=true;tiled.fit=false;tiled.antialias=true;
+            const auto first=view->renderExport(tiled,nullptr,173),second=view->renderExport(tiled,nullptr,251);
+            if(first.image.size()!=tiled.size||second.image.size()!=tiled.size||first.samples!=second.samples||
+               first.samples<4||first.tiles<2||second.tiles<2)return fail("tiled AA fallback or framing");
+            const auto a=first.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            const auto b=second.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            qint64 significant=0,seam=0,seamPixels=0,visible=0;
+            for(int y=0;y<a.height();++y)for(int x=0;x<a.width();++x){
+                const auto l=a.pixel(x,y),r=b.pixel(x,y);
+                if(qAlpha(l)>128)++visible;
+                const bool differs=std::max({std::abs(qRed(l)-qRed(r)),std::abs(qGreen(l)-qGreen(r)),std::abs(qBlue(l)-qBlue(r)),std::abs(qAlpha(l)-qAlpha(r))})>16;
+                const bool atSeam=x%173<=1||y%173<=1||x%251<=1||y%251<=1;
+                if(differs)++significant;
+                if(atSeam){++seamPixels;if(differs)++seam;}
+            }
+            qInfo()<<"Tile seam comparison significant pixels"<<significant<<"of"<<a.width()*a.height()<<"; seam differences"<<seam<<"of"<<seamPixels;
+            if(visible<1000||significant*1000>qint64(a.width())*a.height()*3||seam*1000>seamPixels*5)
+                return fail("tile seams or changed camera");
+        }
         // Export framing and rejection behavior must not mutate the editor.
         view->zoom=2.8f;small.format=lookup("png").key;small.transparent=true;small.fit=false;
         auto cropped=view->renderExport(small);view->zoom=originalZoom;
@@ -2642,7 +2788,7 @@ public:
             return fail("editor state changed");
         QApplication::processEvents();const auto after=view->grabFramebuffer();
         if(before.isNull()||after!=before)return fail("editor framebuffer changed after export");
-        qInfo()<<"Image export passed: 4K PNG with alpha and antialiasing, JPEG, WebP, TIFF, BMP, framing, guardrails and editor restoration.";
+        qInfo()<<"Image export passed: native antialiased 4K and 8K, real fractional alpha on letters and frame, seam-free tiled rendering, PNG/JPEG/WebP/TIFF/BMP, framing, guardrails and editor restoration.";
         return true;
     }
     bool checkColourWorkspace(const QString &preview){
@@ -3157,7 +3303,7 @@ private:
         QApplication::restoreOverrideCursor();
         if(!written){QMessageBox::warning(this,"Export failed",error.isEmpty()?"Unable to save the image.":error);return;}
         const QStringList names{"Preview","High","Ultra"};
-        const QString aa=rendered.samples>1?QString("%1× AA").arg(rendered.samples):"no MSAA";
+        const QString aa=rendered.samples>1?QString("%1× AA%2").arg(rendered.samples).arg(rendered.tiles>1?" (tiled)":""):"anti-aliasing off";
         statusBar()->showMessage(QString("Exported %1 · %2 × %3 px · %4 · %5")
             .arg(QFileInfo(path).fileName()).arg(options.size.width()).arg(options.size.height()).arg(names.value(int(rendered.quality)),aa),12000);
     }

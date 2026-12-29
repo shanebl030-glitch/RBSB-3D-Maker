@@ -47,6 +47,14 @@ CameraFrame makeCameraFrame(QVector3D minCorner,QVector3D maxCorner,
         cy-frame.halfHeight,cy+frame.halfHeight,-current.high.z()-.05f,-current.low.z()+.05f);
     return frame;
 }
+QMatrix4x4 exportTileProjection(QSize output,QRect tile){
+    QMatrix4x4 crop;
+    const double w=output.width(),h=output.height(),tw=tile.width(),th=tile.height();
+    crop(0,0)=float(w/tw);crop(1,1)=float(h/th);
+    crop(0,3)=float((w-2.*tile.x()-tw)/tw);
+    crop(1,3)=float((2.*tile.y()+th-h)/th);
+    return crop;
+}
 int cameraMathTest(){
     auto fail=[](const char *reason){qCritical()<<"Camera regression:"<<reason;return 1;};
     const QVector3D lo(-1,-.34f,-.24f),hi(1,.49f,.24f),ref(0,0,0);
@@ -85,6 +93,18 @@ int cameraMathTest(){
     const auto fixed=makeCameraFrame(lo,hi,side,ref,wide,1);
     const auto refitted=makeCameraFrame(lo,hi,side,side,wide,1);
     if(refitted.pixelsPerUnit<=fixed.pixelsPerUnit*1.05f)return fail("explicit fit did not reframe skinny side");
+    // Verify adjacent tiles use the same global pixel grid, including
+    // overscan past the right/bottom edge of a partially filled tile.
+    const QSize output(7680,4320);
+    for(const auto tile:{QRect(0,0,1024,1024),QRect(3072,2048,1024,1024),QRect(7168,4096,1024,1024)}){
+        const auto crop=exportTileProjection(output,tile);
+        auto ndc=[&](double x,double y){return QVector3D(float(2*x/output.width()-1),float(1-2*y/output.height()),.25f);};
+        const auto a=crop.map(ndc(tile.x(),tile.y())),b=crop.map(ndc(tile.x()+tile.width(),tile.y()+tile.height()));
+        const auto middle=crop.map(ndc(tile.x()+tile.width()*.5,tile.y()+tile.height()*.5));
+        if((a-QVector3D(-1,1,.25f)).length()>1e-5f||(b-QVector3D(1,-1,.25f)).length()>1e-5f||
+           (middle-QVector3D(0,0,.25f)).length()>1e-5f)return fail("tiled export projection");
+    }
     qInfo()<<"Camera math passed: orbit scale, aspect, pivot, depth, zoom, pan and explicit fit";
     return 0;
 }
+

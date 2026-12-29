@@ -2,7 +2,7 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 3D — v0.6.0-dev3
+## Stage 3D — v0.6.0-dev4
 
 Development prototype, not a production release.
 
@@ -34,7 +34,7 @@ Open **Materials** from the left toolbar. Five original advanced finishes comple
 
 Glass computes Snell-law refraction into the procedural studio environment, has a Fresnel-dependent transparent alpha channel, and composites over the selected solid background when transparency is disabled. Transparent PNG output preserves fractional alpha. This is a real-time, depth-tested single-interface preview: objects behind glass, multiple optical interfaces, dispersive caustics, and image/HDR environments are not yet supported. A locally rendered procedural studio is used instead of downloaded or embedded photos. The same rendering pipeline is used for preview and image export.
 
-Native projects using the original four shapes continue saving as schema 5, compatible with v0.6.0-dev2. Projects with expanded shapes use schema 6 and require v0.6.0-dev3 or newer. Schema 5 includes including independent panel bevels, surface colours, advanced materials and four additional embedded texture assets. Existing schema-1, -2 and -3 projects open in Text only mode, preserving their text and other supported settings. Schema-4 designs retain their shape, depth, colour, finish and previous rounded profile, and inherit the formerly shared advanced settings into the separate panel material. Earlier builds reject unsupported schemas rather than silently dropping design settings. Save a copy if you need to roll back to an earlier build.
+Native projects using the original four shapes continue saving as schema 5, compatible with v0.6.0-dev2. Projects with expanded shapes use schema 6 and require v0.6.0-dev3 or newer. Schema 5 includes independent panel bevels, surface colours, advanced materials and four additional embedded texture assets. Existing schema-1, -2 and -3 projects open in Text only mode, preserving their text and other supported settings. Schema-4 designs retain their shape, depth, colour, finish and previous rounded profile, and inherit the formerly shared advanced settings into the separate panel material. Earlier builds reject unsupported schemas rather than silently dropping design settings. Save a copy if you need to roll back to an earlier build.
 
 ## Surface textures
 
@@ -87,9 +87,9 @@ Rotation (left drag or the Tilt, Turn and Roll controls) keeps the orthographic 
 Choose **File → Export image** (Ctrl+E), or the Export image toolbar button. Render a real offscreen image at the chosen pixel dimensions; editor controls are not included.
 
 - PNG, JPEG, WebP, TIFF and BMP. PNG, WebP and TIFF support transparent backgrounds; JPEG and BMP use the current canvas background.
-- Full HD, 4K, square and 8K presets, plus custom dimensions from 64 to 8192 pixels per side (33,554,432 pixels total). Actual maximum depends on available graphics hardware and memory.
+- Full HD, 4K, square and 8K presets, plus custom dimensions from 64 to 8192 pixels per side (33,554,432 pixels total). Large images render in bounded tiles, so the output does not need one full-size GPU framebuffer; available system and graphics memory still limit complexity.
 - Fit all artwork independently or use the editor's fixed fit reference and current zoom, retaining the current rotation and material colours. Current-view export retains the relative pan; Fit-all export centres the artwork.
-- Match the editor mesh quality or select High/Ultra independently; JPEG/WebP quality and optional multisampling. Multisampling is reduced for very large renders or hardware limits. Image encoding is local and the file is saved atomically.
+- Export defaults to **Ultra (close-up)** mesh detail, regardless of the editor's Preview setting. Select Match editor or High if desired. Ultra uses finer curved support outlines (768 samples per oval). With Smooth image edges enabled, native 4K uses hardware MSAA when available; larger images use bounded 2×2 spatial supersampling and up to 4× hardware MSAA (4–16 effective samples per output pixel), with correct premultiplied alpha filtering. Rendering never silently disables anti-aliasing. If the selected explicit mesh detail exceeds the geometry budget, the export reports that instead of silently lowering it. Image encoding is local and the file is saved atomically.
 - This exports a flat raster image, not an editable native project. Use Save project for editable native files; additional export types remain future work.
 
 ## Build on Linux Mint

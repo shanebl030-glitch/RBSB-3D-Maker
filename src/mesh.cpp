@@ -856,7 +856,7 @@ QStringList designShapeNames(){
 }
 static Path designOutline(DesignShape shape,double rx,double ry,MeshQuality quality){
     Path p;
-    const int quarter=quality==MeshQuality::Preview?24:quality==MeshQuality::High?48:96;
+    const int quarter=quality==MeshQuality::Preview?24:quality==MeshQuality::High?48:192;
     auto polygon=[&](std::initializer_list<QPointF> points){
         for(auto v:points)appendPoint(p,{v.x()*rx,v.y()*ry});
     };
