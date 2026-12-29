@@ -14,7 +14,7 @@ class QGridLayout;
 class QScrollArea;
 class QLabel;
 
-enum class SurfaceFinish { Classic, StudioMetal, Gradient, Iridescent, Gloss, SatinMetal };
+enum class SurfaceFinish { Classic, StudioMetal, Gradient, Iridescent, Gloss, SatinMetal, Matte };
 struct SurfaceLook {
     QColor front, sides, bevel, back, background, gradientEnd;
     SurfaceFinish finish=SurfaceFinish::Classic;

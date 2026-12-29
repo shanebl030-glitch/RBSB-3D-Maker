@@ -3,3 +3,5 @@ int bevelTest();
 int typographyTest();
 int importTest();
 int smoothTest();
+
+int partTest();

@@ -16,6 +16,10 @@ Linux Mint 22 first; Windows later. Original interface, artwork and rendering co
 
 An experimental Xara 3D Maker XML .x3d reader was added in Stage 2A. Editable text, font runs and approximate geometry/view/colour are supported; full visual fidelity, embedded assets, per-character geometry/materials and advanced animation/light import require further work. Standard X3D scene files are separate. Legacy SWF/Windows screensavers are not assumed; modern equivalents are preferred.
 
+## Approved v0.3.0 development increment
+
+Stage 3A: independently selectable text geometry and materials, 33 original bevel profiles, matte shading, revised Heritage Gold template. Next: native project persistence (brought forward), advanced physically based surface controls and true transmission/refraction, and texture mapping. Stages remain development candidates until the owner verifies Linux Mint and approves production.
+
 ## QA policy
 
 Develop in feature branches and draft pull requests; CI is evidence, not a substitute for physical GPU acceptance. No merging release candidates or publishing production packages without owner approval. Track defects and distinguish implemented, tested, and pending features. Do not redistribute proprietary Xara assets.

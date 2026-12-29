@@ -338,6 +338,9 @@ if(finish!=0){
             c=diffuse*(vec3(ambient*.42)+direct*.54+reflected*.70)
                 +mix(diffuse,vec3(1),.73)*reflected*.39+spec*.45;
         }
+    }else if(finish==6){
+        // Matte surfaces intentionally suppress specular reflections.
+        c=diffuse*(vec3(ambient)+direct*.94)+spec*.025;
     }else{
         if(frontFace)diffuse=mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y));
         c=diffuse*(vec3(ambient*1.27)+direct*.89)+spec*.92+env*.13;
@@ -449,6 +452,7 @@ private:
         float effectiveWidth=0;
         MeshQuality quality=MeshQuality::High;
         size_t outlineVertices=0;
+        std::vector<MeshBatch> batches;
         QVector3D minCorner{-1,-1,-.5f},maxCorner{1,1,.5f};
     };
     QOpenGLShaderProgram program;
@@ -462,7 +466,7 @@ private:
         scene=SceneGeometry{};
         if(mesh.vertices.size()>size_t(std::numeric_limits<int>::max()/sizeof(Vertex)))return false;
         scene.count=int(mesh.vertices.size());scene.effectiveWidth=mesh.effectiveBevel;
-        scene.quality=mesh.effectiveQuality;scene.outlineVertices=mesh.outlineVertices;
+        scene.quality=mesh.effectiveQuality;scene.outlineVertices=mesh.outlineVertices;scene.batches=mesh.batches;
         if(!scene.count)return true;
         const auto first=mesh.vertices.front();scene.minCorner=scene.maxCorner=QVector3D(first.px,first.py,first.pz);
         for(const auto &p:mesh.vertices){
@@ -492,18 +496,8 @@ private:
         program.bind();
         program.setUniformValue("mvp",frame.projection*frame.model);
         program.setUniformValue("normalMatrix",frame.model.normalMatrix());
-        const float height=std::min(scene.effectiveWidth,opts.depth*.45f);
-        program.setUniformValue("roundedBevel",opts.profile==2&&height>0);
-        program.setUniformValue("bevelShoulder",opts.depth*.5f-height);
-        program.setUniformValue("bevelHeight",std::max(height,1e-7f));
-        program.setUniformValue("bevelRatio",height/std::max(scene.effectiveWidth,1e-7f));
+        Q_UNUSED(opts);
         auto rgb=[](const QColor &c){return QVector3D(c.redF(),c.greenF(),c.blueF());};
-        program.setUniformValue("base",rgb(style.front));
-        program.setUniformValue("flank",rgb(style.sides));
-        program.setUniformValue("edgeColour",rgb(style.bevel));
-        program.setUniformValue("backColour",rgb(style.back));
-        program.setUniformValue("gradientEnd",rgb(style.gradientEnd));
-        program.setUniformValue("finish",int(style.finish));
         program.setUniformValue("localMin",scene.minCorner);
         program.setUniformValue("localSpan",scene.maxCorner-scene.minCorner);
         std::array<QVector3D,3> directions,energies;
@@ -514,26 +508,54 @@ private:
         program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
         program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
         program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
-        glDrawArrays(GL_TRIANGLES,0,scene.count);
+        for(const auto &batch:scene.batches){
+            const float height=std::min(batch.effectiveBevel,batch.depth*.45f);
+            program.setUniformValue("roundedBevel",batch.profile==2&&height>0);
+            program.setUniformValue("bevelShoulder",batch.depth*.5f-height);
+            program.setUniformValue("bevelHeight",std::max(height,1e-7f));
+            program.setUniformValue("bevelRatio",height/std::max(batch.effectiveBevel,1e-7f));
+            const auto &p=batch.style;
+            auto colour=[&](int i,const QColor &fallback){return rgb(p.colours[size_t(i)].isValid()?p.colours[size_t(i)]:fallback);};
+            program.setUniformValue("base",colour(0,style.front));
+            program.setUniformValue("flank",colour(1,style.sides));
+            program.setUniformValue("edgeColour",colour(2,style.bevel));
+            program.setUniformValue("backColour",colour(3,style.back));
+            program.setUniformValue("gradientEnd",colour(4,style.gradientEnd));
+            program.setUniformValue("finish",p.finish>=0?p.finish:int(style.finish));
+            glDrawArrays(GL_TRIANGLES,GLint(batch.first),GLsizei(batch.count));
+        }
         program.release();target.release();
     }
 };
 namespace {
 constexpr int FAMILY=QTextFormat::UserProperty+1,SIZE=FAMILY+1;
+constexpr int PART_DEPTH=SIZE+1,PART_WIDTH=PART_DEPTH+1,PART_PROFILE=PART_WIDTH+1,PART_FINISH=PART_PROFILE+1,PART_COLOUR=PART_FINISH+1;
 constexpr int MaxBevelWidth=36; // UI units; 36.0 corresponds to .036 mesh units.
 QTextCharFormat charFormat(const TextStyleRun &style){
     QTextCharFormat fmt;
     fmt.setProperty(FAMILY,style.family);fmt.setProperty(SIZE,style.sizePercent);
     fmt.setFontFamilies({style.family});fmt.setFontPointSize(std::clamp(style.sizePercent*0.12,8.0,24.0));
     fmt.setFontWeight(style.bold?QFont::Bold:QFont::Normal);fmt.setFontItalic(style.italic);
+    if(style.part.depth>=0)fmt.setProperty(PART_DEPTH,style.part.depth);
+    if(style.part.width>=0)fmt.setProperty(PART_WIDTH,style.part.width);
+    if(style.part.profile>=0)fmt.setProperty(PART_PROFILE,style.part.profile);
+    if(style.part.finish>=0)fmt.setProperty(PART_FINISH,style.part.finish);
+    for(int i=0;i<5;++i)if(style.part.colours[size_t(i)].isValid())fmt.setProperty(PART_COLOUR+i,style.part.colours[size_t(i)]);
     return fmt;
+}
+PartStyle partFormat(const QTextCharFormat &fmt){
+    PartStyle p;
+    auto value=[&](int key){return fmt.hasProperty(key)?fmt.property(key).toInt():-1;};
+    p.depth=value(PART_DEPTH);p.width=value(PART_WIDTH);p.profile=value(PART_PROFILE);p.finish=value(PART_FINISH);
+    for(int i=0;i<5;++i)p.colours[size_t(i)]=fmt.property(PART_COLOUR+i).value<QColor>();
+    return p;
 }
 }
 class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.2.9");
+        setWindowTitle("RBSB 3D Maker • Development 0.3.0");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -563,7 +585,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.9 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.3.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -601,7 +623,7 @@ public:
         rail->setOrientation(Qt::Vertical);rail->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);rail->setIconSize(QSize(23,23));
         addToolBar(Qt::LeftToolBarArea,rail);viewMenu->addAction(rail->toggleViewAction());
         auto *group=new QActionGroup(this);group->setExclusive(true);
-        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting"};
+        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection"};
         for(int i=0;i<names.size();++i){
             auto *a=rail->addAction(toolIcon(i),names[i]);a->setCheckable(true);group->addAction(a);quick.push_back(a);
             a->setToolTip(names[i]+" properties");connect(a,&QAction::triggered,this,[this,i]{selectInspector(i);});
@@ -623,11 +645,12 @@ public:
         auto *textPanel=page(0,"Text editing");
         edit=new QTextEdit;edit->setAcceptRichText(false);edit->setPlaceholderText("Enter text");edit->setMinimumHeight(150);
         textPanel->addWidget(edit,1);
-        auto *tip=new QLabel("Select characters here, then use the typography toolbar to change their style.");tip->setWordWrap(true);textPanel->addWidget(tip);
+        auto *tip=new QLabel("Select characters here to change their typography or open Selection for independent depth, bevel and material.");tip->setWordWrap(true);textPanel->addWidget(tip);
         auto initial=TextStyleRun{};initial.family=view->font.family();initial.bold=true;
         edit->textCursor().insertText(view->text,charFormat(initial));syncText();
         connect(edit,&QTextEdit::textChanged,this,[this]{syncText();});
-        connect(edit,&QTextEdit::cursorPositionChanged,this,[this]{refreshStyleControls();});
+        connect(edit,&QTextEdit::cursorPositionChanged,this,[this]{refreshStyleControls();refreshPartControls();});
+        connect(edit,&QTextEdit::selectionChanged,this,[this]{refreshPartControls();});
         connect(fonts,&QFontComboBox::currentFontChanged,this,[this](const QFont &f){QTextCharFormat fmt;fmt.setProperty(FAMILY,f.family());fmt.setFontFamilies({f.family()});applyFormat(fmt);});
         connect(bold,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontWeight(b?QFont::Bold:QFont::Normal);applyFormat(fmt);});
         connect(italic,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontItalic(b);applyFormat(fmt);});
@@ -655,7 +678,8 @@ public:
             if(!vertices){effective->setText("No outline to display");statusBar()->showMessage("No geometry");return;}
             // Keep topology protection in the mesh engine. Report the actual
             // width calmly rather than displaying a warning during editing.
-            if(!view->geometry.profile)effective->setText("No bevel applied.");
+            if(std::any_of(view->geometry.runs.begin(),view->geometry.runs.end(),[](const TextStyleRun &r){return r.part.overridden();}))effective->setText("Per-part settings active.");
+            else if(!view->geometry.profile)effective->setText("No bevel applied.");
             else effective->setText(QString("Applied width: %1").arg(width*1000,0,'f',1));
             const QStringList qualityNames{"Preview","High","Ultra"};
             const QString used=qualityNames.value(usedQuality,"Unknown");
@@ -742,9 +766,45 @@ public:
         connect(view,&Viewport::lightSelected,this,[this](int i){lightSelector->setCurrentIndex(i);refreshLighting();});
         connect(view,&Viewport::lightingChanged,this,[this]{refreshLighting();});
         refreshLighting();
+        auto *partPanel=page(6,"Selection properties");
+        partHeading=new QLabel;partHeading->setTextFormat(Qt::PlainText);partHeading->setWordWrap(true);partPanel->addWidget(partHeading);
+        auto *pickText=new QPushButton("Select text…");partPanel->addWidget(pickText);
+        connect(pickText,&QPushButton::clicked,this,[this]{selectInspector(0);edit->setFocus();});
+        auto *guide=new QLabel("Overrides apply only to the selected characters. Inherit follows the artwork's normal settings.");
+        guide->setWordWrap(true);partPanel->addWidget(guide);
+        partSettings=new QWidget;auto *partLayout=new QVBoxLayout(partSettings);partLayout->setContentsMargins(0,0,0,0);
+        auto *partForm=new QFormLayout;partLayout->addLayout(partForm);partPanel->addWidget(partSettings);
+        partDepth=new QSpinBox;partDepth->setRange(0,100);partDepth->setSpecialValueText("Inherit");partForm->addRow("Depth",partDepth);
+        partWidth=new QSpinBox;partWidth->setRange(-1,MaxBevelWidth);partWidth->setSpecialValueText("Inherit");partForm->addRow("Bevel width",partWidth);
+        partProfile=new QComboBox;partProfile->addItem("Inherit");partProfile->addItems(bevelProfiles());partForm->addRow("Bevel profile",partProfile);
+        partFinish=new QComboBox;partFinish->addItem("Inherit");partFinish->addItems(surfaceFinishNames());partForm->addRow("Finish",partFinish);
+        partTarget=new QComboBox;partTarget->addItems({"Front face","Extrusion","Bevel","Back face","Gradient end"});partForm->addRow("Surface",partTarget);
+        partColour=new QPushButton;partForm->addRow("Colour",partColour);
+        auto *inheritColour=new QPushButton("Inherit surface colour");partLayout->addWidget(inheritColour);
+        auto *clearPart=new QPushButton("Clear selection overrides");partLayout->addWidget(clearPart);
+        partPanel->addStretch();
+        connect(partDepth,&QSpinBox::valueChanged,this,[this](int v){setPartProperty(PART_DEPTH,v?v:-1);});
+        connect(partWidth,&QSpinBox::valueChanged,this,[this](int v){setPartProperty(PART_WIDTH,v);});
+        connect(partProfile,&QComboBox::currentIndexChanged,this,[this](int v){setPartProperty(PART_PROFILE,v-1);});
+        connect(partFinish,&QComboBox::currentIndexChanged,this,[this](int v){setPartProperty(PART_FINISH,v-1);});
+        connect(partTarget,&QComboBox::currentIndexChanged,this,[this]{refreshPartControls();});
+        connect(partColour,&QPushButton::clicked,this,[this]{
+            const auto current=selectedPart();const int index=partTarget->currentIndex();
+            if(index<0||!edit->textCursor().hasSelection())return;
+            const auto colour=QColorDialog::getColor(partDisplayColour(current,index),this,"Selection colour",QColorDialog::DontUseNativeDialog);
+            if(colour.isValid())setPartProperty(PART_COLOUR+index,colour.toRgb());
+        });
+        connect(inheritColour,&QPushButton::clicked,this,[this]{setPartProperty(PART_COLOUR+partTarget->currentIndex(),QColor());});
+        connect(clearPart,&QPushButton::clicked,this,[this]{
+            QTextCharFormat fmt;for(int k=PART_DEPTH;k<=PART_FINISH;++k)fmt.setProperty(k,-1);
+            for(int k=0;k<5;++k)fmt.setProperty(PART_COLOUR+k,QColor());
+            applyPartFormat(fmt);
+        });
+        refreshPartControls();
         connect(toolbox,&QToolBox::currentChanged,this,[this](int i){
             if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
             view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());
+            if(i==6)refreshPartControls();
         });
         connect(dock,&QDockWidget::visibilityChanged,this,[this](bool on){view->setLightHandles(on&&toolbox->currentIndex()==5&&handles->isChecked());});
         selectInspector(2);
@@ -811,6 +871,44 @@ public:
         }
         if(lit<100||(!close.isEmpty()&&!grab().save(close)))return false;
         qInfo()<<"High and Ultra render close-up passed; visible samples:"<<lit;
+        return true;
+    }
+    bool checkPartWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Selection QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output folder");
+        auto select=[&](int start,int end){auto c=edit->textCursor();c.setPosition(start);c.setPosition(end,QTextCursor::KeepAnchor);edit->setTextCursor(c);refreshPartControls();};
+        resize(1600,900);applyPreset(stylePresets().size()-1,2);selectInspector(6);settle();
+        const auto original=view->geometry.runs;
+        if(original.size()<2||original.front().part.depth!=18||original.back().part.depth!=4)return fail("Heritage sample depth overrides");
+        select(5,view->text.size());settle();
+        if(partDepth->value()!=4||partWidth->value()!=4||!partSettings->isEnabled())return fail("Selection displays subtitle overrides");
+        RasterOptions full;full.size={1280,720};const auto heritage=view->renderExport(full);
+        if(!heritage.error.isEmpty()||!heritage.image.save(QDir(folder).filePath("heritage-gold.png"))||
+            !grab().save(QDir(folder).filePath("heritage-selection.png")))return fail("Heritage evidence");
+        // Verify the actual UI updates only the selected subtitle.
+        partDepth->setValue(8);partWidth->setValue(7);partProfile->setCurrentIndex(3);
+        partFinish->setCurrentIndex(int(SurfaceFinish::Matte)+1);setPartProperty(PART_COLOUR,QColor("#fc4433"));settle();
+        const auto after=view->geometry.runs;
+        if(after.front().part!=original.front().part||after.back().part.depth!=8||after.back().part.width!=7||
+           after.back().part.profile!=2||after.back().part.finish!=int(SurfaceFinish::Matte)||after.back().part.colours[0]!=QColor("#fc4433")||
+           std::abs(view->geometry.depth-stylePresets().back().depth/100.f)>.00001f)return fail("Override scope");
+        const auto export2=view->renderExport(full);
+        if(!export2.error.isEmpty()||export2.image.isNull()||export2.image==heritage.image)return fail("Overrides missing from real export");
+        int redPixels=0;for(int y=0;y<export2.image.height();y+=2)for(int x=0;x<export2.image.width();x+=2){
+            auto c=export2.image.pixelColor(x,y);if(c.red()>90&&c.red()>2*c.green()&&c.red()>2*c.blue())++redPixels;
+        }
+        if(redPixels<100)return fail("Selected matte red face not rendered");
+        if(!export2.image.save(QDir(folder).filePath("independent-material.png"))||
+           !grab().save(QDir(folder).filePath("selection-workspace.png")))return fail("Styled evidence");
+        // Clear the selected properties via the same format used by the UI.
+        QTextCharFormat clear;for(int k=PART_DEPTH;k<=PART_FINISH;++k)clear.setProperty(k,-1);
+        for(int k=0;k<5;++k)clear.setProperty(PART_COLOUR+k,QColor());applyPartFormat(clear);settle();
+        if(view->geometry.runs.back().part.overridden()||view->geometry.runs.front().part!=original.front().part)return fail("Clear selected overrides");
+        select(0,0);settle();if(partSettings->isEnabled())return fail("No-selection guard");
+        setPartProperty(PART_DEPTH,100);
+        if(view->geometry.runs.front().part!=original.front().part)return fail("Unselected text changed");
+        qInfo()<<"Selection UI, isolated geometry and material, Heritage sample, clean export, clear and no-selection guard passed.";
         return true;
     }
     bool checkTemplateWorkspace(const QString &folder){
@@ -1009,7 +1107,7 @@ public:
         if(!render.error.isEmpty()||!render.image.save(QDir(folder).filePath("lighting-render.png")))return fail("render screenshot");
         view->setLighting(defaultLighting());
         if(!sameLighting(view->lighting,defaultLighting()))return fail("reset default rig");
-        qInfo()<<"Lighting passed: independent enable, intensity, colour, azimuth, elevation, ambient; actual handle drag; all 3 lights across 6 finishes; export overlay excluded.";
+        qInfo()<<"Lighting passed: independent enable, intensity, colour, azimuth, elevation, ambient; actual handle drag; all 3 lights across 7 finishes; export overlay excluded.";
         return true;
     }
     bool checkBevelControls(const QString &screenshot){
@@ -1291,6 +1389,49 @@ private:
     QSpinBox *size,*track,*spacing;QSlider *depth,*bevel,*x,*y,*z,*zoom;
     QDockWidget *dock;QToolBox *toolbox;QToolBar *commands,*typebar,*rail;
     std::vector<QAction*> quick;
+    QLabel *partHeading=nullptr;
+    QWidget *partSettings=nullptr;
+    QSpinBox *partDepth=nullptr,*partWidth=nullptr;
+    QComboBox *partProfile=nullptr,*partFinish=nullptr,*partTarget=nullptr;
+    QPushButton *partColour=nullptr;
+    bool partSync=false;
+    PartStyle selectedPart(bool *mixed=nullptr)const{
+        if(mixed)*mixed=false;
+        const auto cursor=edit->textCursor();PartStyle result;bool first=true;
+        if(!cursor.hasSelection())return result;
+        for(const auto &r:view->geometry.runs){
+            if(r.start>=cursor.selectionEnd()||r.start+r.length<=cursor.selectionStart())continue;
+            if(first){result=r.part;first=false;}else if(mixed&&r.part!=result)*mixed=true;
+        }
+        return result;
+    }
+    QColor partDisplayColour(const PartStyle &p,int i)const{
+        const auto &c=p.colours[size_t(std::clamp(i,0,4))];
+        if(c.isValid())return c;
+        const auto look=view->look();
+        const QColor defaults[]={look.front,look.sides,look.bevel,look.back,look.gradientEnd};
+        return defaults[std::clamp(i,0,4)];
+    }
+    void refreshPartControls(){
+        if(!partSettings||partSync)return;partSync=true;
+        const auto selection=edit->textCursor();
+        const bool has=selection.hasSelection();bool mixed=false;const auto p=selectedPart(&mixed);
+        auto excerpt=selection.selectedText().replace(QChar(0x2029),' ').simplified();
+        if(excerpt.size()>80)excerpt=excerpt.left(77)+"…";
+        partHeading->setText(!has?"No characters selected":QString("Selected: %1%2").arg(excerpt,mixed?"\nMixed settings — edits apply to the selection.":""));
+        partSettings->setEnabled(has);partDepth->setValue(std::max(0,p.depth));partWidth->setValue(p.width);
+        partProfile->setCurrentIndex(p.profile+1);partFinish->setCurrentIndex(p.finish+1);
+        const int index=std::max(0,partTarget->currentIndex());const auto c=partDisplayColour(p,index);
+        partColour->setText((!p.colours[size_t(index)].isValid()?"Inherit · ":"")+c.name().toUpper());
+        const bool dark=c.red()*.299+c.green()*.587+c.blue()*.114<130;
+        partColour->setStyleSheet(QString("background:%1;color:%2;border:1px solid palette(mid);padding:5px;border-radius:3px;").arg(c.name(),dark?"white":"black"));
+        partSync=false;
+    }
+    void applyPartFormat(const QTextCharFormat &fmt){
+        if(partSync||!edit->textCursor().hasSelection())return;
+        auto cursor=edit->textCursor();cursor.mergeCharFormat(fmt);edit->setTextCursor(cursor);syncText();
+    }
+    void setPartProperty(int key,const QVariant &value){QTextCharFormat fmt;fmt.setProperty(key,value);applyPartFormat(fmt);}
     QComboBox *lightSelector=nullptr;
     QCheckBox *lightEnabled=nullptr,*handles=nullptr;
     QPushButton *lightColour=nullptr;
@@ -1419,6 +1560,7 @@ private:
         case 1:{QPolygonF cube({QPointF(24,5),{40,14},{40,33},{24,43},{8,33},{8,14},{24,5}});p.drawPolyline(cube);p.drawLine(8,14,24,24);p.drawLine(40,14,24,24);p.drawLine(24,24,24,43);break;}
         case 2:{QPolygonF a({QPointF(5,15),{15,5},{33,5},{43,15},{43,33},{33,43},{15,43},{5,33},{5,15}});p.drawPolyline(a);p.drawRect(15,15,18,18);break;}
         case 3:{p.setBrush(QColor("#38bfd8"));p.drawEllipse(QPointF(17,18),9,9);p.setBrush(QColor("#f3b76c"));p.drawEllipse(QPointF(31,18),9,9);p.setBrush(QColor("#c9a3ed"));p.drawEllipse(QPointF(24,31),9,9);break;}
+        case 6:{p.drawRect(8,9,32,30);p.drawLine(16,6,16,42);p.drawLine(32,6,32,42);p.drawLine(4,18,43,18);p.drawLine(4,30,43,30);break;}
         case 5:{p.drawEllipse(QRectF(16,7,16,19));p.drawLine(20,27,20,34);p.drawLine(28,27,28,34);p.drawLine(20,34,28,34);p.drawLine(22,39,26,39);
             p.drawLine(24,1,24,4);p.drawLine(7,12,12,14);p.drawLine(36,14,41,12);p.drawLine(9,29,14,25);p.drawLine(34,25,39,29);break;}
         default:{p.drawEllipse(QRectF(7,7,34,34));p.drawEllipse(QRectF(18,18,12,12));p.drawLine(24,3,24,12);p.drawLine(24,36,24,45);p.drawLine(3,24,12,24);p.drawLine(36,24,45,24);break;}
@@ -1452,10 +1594,10 @@ private:
                 auto fmt=frag.charFormat();TextStyleRun r;
                 r.start=frag.position();r.length=frag.length();r.family=fmt.property(FAMILY).toString();
                 r.sizePercent=fmt.hasProperty(SIZE)?fmt.property(SIZE).toInt():100;
-                r.bold=fmt.fontWeight()>=QFont::Bold;r.italic=fmt.fontItalic();view->geometry.runs.push_back(r);
+                r.bold=fmt.fontWeight()>=QFont::Bold;r.italic=fmt.fontItalic();r.part=partFormat(fmt);view->geometry.runs.push_back(r);
             }
         }
-        view->rebuild();
+        view->rebuild();refreshPartControls();
     }
     void refreshAngles(){
         // Signal values are connected to readouts too; view is updated from the exact imported angles afterward.
@@ -1508,6 +1650,7 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--typography-test"))return typographyTest();
     if(app.arguments().contains("--import-test"))return importTest();
     if(app.arguments().contains("--smooth-test"))return smoothTest();
+    if(app.arguments().contains("--part-test"))return partTest();
     Window w;
     const auto args=app.arguments();
     if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
@@ -1520,6 +1663,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--lighting-smoke")){
         const int i=args.indexOf("--lighting-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkLightingWorkspace(args.value(i+1))?0:14);});
+    }
+    if(args.contains("--part-smoke")){
+        const int i=args.indexOf("--part-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkPartWorkspace(args.value(i+1))?0:15);});
     }
     if(args.contains("--template-smoke")){
         const int i=args.indexOf("--template-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTemplateWorkspace(args.value(i+1))?0:13);});
