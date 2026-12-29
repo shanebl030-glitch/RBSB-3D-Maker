@@ -3,7 +3,7 @@
 #include <QByteArray>
 #include <QPointF>
 
-// Version 4 adds editable design geometry; versions 1–3 remain readable.
+// Version 5 adds independent panel surfaces, materials, textures and profiles; versions 1–4 remain readable.
 struct NativeProject {
     QString text;
     QFont font=QFont("DejaVu Sans",12,QFont::Bold);

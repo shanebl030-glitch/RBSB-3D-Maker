@@ -883,10 +883,10 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
        !std::isfinite(o.bevelWidth)||o.bevelWidth<0||!std::isfinite(o.tracking)||o.tracking<50||o.tracking>200||
        !std::isfinite(o.lineSpacing)||o.lineSpacing<50||o.lineSpacing>250||o.profile<0||o.profile>=bevelProfiles().size()||
        int(d.mode)<0||int(d.mode)>4||int(d.shape)<0||int(d.shape)>3||d.padding<5||d.padding>100||
-       d.thickness<2||d.thickness>100||d.borderWidth<2||d.borderWidth>40||d.bevel<0||d.bevel>36||
+       d.thickness<2||d.thickness>100||d.borderWidth<2||d.borderWidth>40||d.bevel<0||d.bevel>36||d.profile<0||d.profile>=bevelProfiles().size()||
        !d.colour.isValid()||d.finish<0||d.finish>11)return result;
     const auto parts=shapedText(text,font,o);
-    QRectF bounds;bool anyBevel=panel&&d.bevel>0;
+    QRectF bounds;bool anyBevel=panel&&d.bevel>0&&d.profile>0;
     for(const auto &p:parts){
         if(p.path.isEmpty())continue;
         bounds=bounds.united(p.path.boundingRect());
@@ -955,7 +955,7 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
             const double width=2*std::min(rx,ry)*d.borderWidth/100.;
             if(!designDifference(designOutline(d.shape,rx+width,ry+width,quality),Paths{inner},body))return {};
         }else body={inner};
-        MeshOptions support;support.depth=d.thickness/100.f;support.profile=d.bevel?2:0;
+        MeshOptions support;support.depth=d.thickness/100.f;support.profile=d.bevel?d.profile:0;
         support.bevelWidth=d.bevel/1000.f;
         // Board and button front surfaces sit at z=0. A free-standing
         // border shares the original text's midplane.

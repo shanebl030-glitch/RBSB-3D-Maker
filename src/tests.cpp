@@ -310,6 +310,13 @@ int designTest(){
         const auto blank=makeTextMesh("",f,o);
         if(!valid(blank.vertices)||blank.batches.size()!=1||!blank.batches[0].support)return fail("blank design shape");
     }
+    o.design.mode=DesignMode::Board;o.design.shape=DesignShape::RoundedRectangle;o.profile=2;o.bevelWidth=.02f;
+    for(int profile:{0,1,5,12,33}){
+        o.design.profile=profile;const auto mesh=makeTextMesh("RBSB",f,o);
+        if(!valid(mesh.vertices)||mesh.batches.size()!=2||mesh.batches[0].profile!=profile||mesh.batches[1].profile!=2||
+           (profile==0&&mesh.batches[0].effectiveBevel!=0))return fail("independent panel bevel profile");
+    }
+    o.design.profile=999;if(!makeTextMesh("I",f,o).vertices.empty())return fail("invalid panel profile");o.design.profile=2;
     o.design.padding=0;if(!makeTextMesh("I",f,o).vertices.empty())return fail("invalid design settings");
     qInfo()<<"Design geometry passed: 20 shape/mode combinations, true front/back holes, enclosed counters, panel walls, flat and raised depth, bevelled multiline and blank shapes.";
     return 0;

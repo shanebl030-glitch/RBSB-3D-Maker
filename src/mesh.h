@@ -1,5 +1,6 @@
 #pragma once
 #include <QFont>
+#include "textures.h"
 #include <QColor>
 #include <array>
 #include <QString>
@@ -16,12 +17,30 @@ enum class TextAlign { Left, Center, Right };
 enum class MeshQuality { Preview, High, Ultra };
 enum class DesignMode { Text, Button, Board, Cutout, Border };
 enum class DesignShape { Oval, RoundedRectangle, Rectangle, Circle };
+struct AdvancedMaterial {
+    int roughness=25, metalness=100, reflections=100, transmission=75, ior=145;
+};
 struct DesignSettings {
     DesignMode mode=DesignMode::Text;
     DesignShape shape=DesignShape::Oval;
     int padding=18, thickness=12, borderWidth=8, bevel=18;
     QColor colour=QColor("#395469");
     int finish=5; // Satin metal, using the append-only finish IDs.
+    int profile=2; // Rounded; compatible with schema-4 panel geometry.
+    std::array<QColor,4> surfaceOverrides{}; // sides, bevel, back, gradient end
+    AdvancedMaterial advanced;
+    TextureSet textures{};
+    QColor surfaceColour(int index)const{
+        if(index==0)return colour;
+        if(index<1||index>4)return colour;
+        const auto &overrideColour=surfaceOverrides[size_t(index-1)];
+        if(overrideColour.isValid())return overrideColour;
+        return index==1?colour.darker(115):index==2?colour.lighter(135):index==4?colour.lighter(125):colour;
+    }
+    void setSurfaceColour(int index,const QColor &value){
+        if(index==0)colour=value;
+        else if(index>=1&&index<=4)surfaceOverrides[size_t(index-1)]=value;
+    }
 };
 
 // Negative values/invalid colours inherit the artwork defaults.

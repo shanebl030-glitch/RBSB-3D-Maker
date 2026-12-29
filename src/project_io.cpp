@@ -11,7 +11,7 @@
 #include <algorithm>
 
 namespace {
-constexpr int MaxBytes=24*1024*1024, MaxTextUnits=20000, FormatVersion=4;
+constexpr int MaxBytes=48*1024*1024, MaxTextUnits=20000, FormatVersion=5;
 const QString FormatId="RBSB-3D-Maker";
 QJsonValue rgba(const QColor &colour){
     if(!colour.isValid())return QJsonValue(QJsonValue::Null);
@@ -77,6 +77,49 @@ struct Reader{
         return {float(real(a.at(0),field,-180,180)),float(real(a.at(1),field,-180,180)),float(real(a.at(2),field,-180,180))};
     }
 };
+QJsonObject materialJson(const AdvancedMaterial &a){
+    return {{"roughness",a.roughness},{"metalness",a.metalness},{"reflections",a.reflections},
+            {"transmission",a.transmission},{"ior",a.ior}};
+}
+AdvancedMaterial readMaterial(Reader &r,const QJsonValue &value,const QString &field){
+    const auto a=r.object(value,field);
+    return {r.integer(a.value("roughness"),field+".roughness",0,100),
+        r.integer(a.value("metalness"),field+".metalness",0,100),
+        r.integer(a.value("reflections"),field+".reflections",0,100),
+        r.integer(a.value("transmission"),field+".transmission",0,100),
+        r.integer(a.value("ior"),field+".ior",100,250)};
+}
+QJsonArray textureJson(const TextureSet &set,bool embedAssets){
+    QJsonArray textures;
+    for(const auto &t:set){
+        const auto asset=t.png.isEmpty()?QJsonValue(QJsonValue::Null):
+            QJsonValue(QString::fromLatin1(embedAssets?t.png.toBase64():t.digest.toHex()));
+        textures.append(QJsonObject{{"name",t.name},{"enabled",t.enabled},
+            {"scale",t.scale},{"rotation",t.rotation},{"offsetX",t.offsetX},{"offsetY",t.offsetY},
+            {"bump",t.bump},{"png",asset}});
+    }
+    return textures;
+}
+void readTextures(Reader &r,const QJsonValue &value,TextureSet &set,const QString &field){
+    const auto entries=r.array(value,field,TextureCount);
+    if(entries.size()==TextureCount)for(int i=0;i<TextureCount;++i){
+        const auto t=r.object(entries[i],field);
+        auto &asset=set[size_t(i)];
+        const auto name=r.string(t.value("name"),field+".name",200);
+        const bool enabled=r.boolean(t.value("enabled"),field+".enabled");
+        const auto png=t.value("png");
+        if(!png.isNull()){
+            const auto encoded=r.string(png,field+".png",4*((MaxTextureBytes+2)/3)).toLatin1();
+            const auto bytes=QByteArray::fromBase64(encoded);QString reason;
+            if(bytes.toBase64()!=encoded||!decodeTexturePng(bytes,name,asset,reason))r.bad(field+".png");
+        }else if(enabled||!name.isEmpty())r.bad(field+".missing asset");
+        asset.enabled=enabled;asset.scale=r.integer(t.value("scale"),field+".scale",10,400);
+        asset.rotation=r.integer(t.value("rotation"),field+".rotation",-180,180);
+        asset.offsetX=r.integer(t.value("offsetX"),field+".offsetX",-200,200);
+        asset.offsetY=r.integer(t.value("offsetY"),field+".offsetY",-200,200);
+        asset.bump=r.integer(t.value("bump"),field+".bump",0,100);
+    }
+}
 bool nativeSuffix(const QString &path){return QFileInfo(path).suffix().compare("rbsb3d",Qt::CaseInsensitive)==0;}
 }
 
@@ -96,14 +139,7 @@ static QByteArray serializeProject(const NativeProject &p,bool embedAssets){
     for(const auto &light:p.lighting.lights)lights.append(QJsonObject{
         {"azimuth",double(light.azimuth)},{"elevation",double(light.elevation)},{"intensity",double(light.intensity)},
         {"colour",rgba(light.colour)},{"enabled",light.enabled}});
-    QJsonArray textures;
-    for(const auto &t:l.textures){
-        const auto asset=t.png.isEmpty()?QJsonValue(QJsonValue::Null):
-            QJsonValue(QString::fromLatin1(embedAssets?t.png.toBase64():t.digest.toHex()));
-        textures.append(QJsonObject{{"name",t.name},{"enabled",t.enabled},
-            {"scale",t.scale},{"rotation",t.rotation},{"offsetX",t.offsetX},{"offsetY",t.offsetY},
-            {"bump",t.bump},{"png",asset}});
-    }
+    QJsonArray panelColours;for(const auto &c:g.design.surfaceOverrides)panelColours.append(rgba(c));
     const QJsonObject root{
         {"format",FormatId},{"version",FormatVersion},{"text",p.text},
         {"font",QJsonObject{{"family",p.font.family()},{"weight",int(p.font.weight())},{"italic",p.font.italic()}}},
@@ -111,12 +147,11 @@ static QByteArray serializeProject(const NativeProject &p,bool embedAssets){
             {"tracking",double(g.tracking)},{"lineSpacing",double(g.lineSpacing)},{"align",int(g.align)},{"quality",int(g.quality)},{"runs",runs}}},
         {"design",QJsonObject{{"mode",int(g.design.mode)},{"shape",int(g.design.shape)},{"padding",g.design.padding},
             {"thickness",g.design.thickness},{"borderWidth",g.design.borderWidth},{"bevel",g.design.bevel},
-            {"colour",rgba(g.design.colour)},{"finish",g.design.finish}}},
+            {"colour",rgba(g.design.colour)},{"finish",g.design.finish},{"profile",g.design.profile},
+            {"surfaceOverrides",panelColours},{"advanced",materialJson(g.design.advanced)},{"textures",textureJson(g.design.textures,embedAssets)}}},
         {"surface",QJsonObject{{"front",rgba(l.front)},{"sides",rgba(l.sides)},{"bevel",rgba(l.bevel)},{"back",rgba(l.back)},
             {"background",rgba(l.background)},{"gradientEnd",rgba(l.gradientEnd)},{"finish",int(l.finish)},
-            {"advanced",QJsonObject{{"roughness",l.advanced.roughness},{"metalness",l.advanced.metalness},
-                {"reflections",l.advanced.reflections},{"transmission",l.advanced.transmission},{"ior",l.advanced.ior}}},
-            {"textures",textures}}},
+            {"advanced",materialJson(l.advanced)},{"textures",textureJson(l.textures,embedAssets)}}},
         {"lighting",QJsonObject{{"ambient",double(p.lighting.ambient)},{"lights",lights}}},
         {"camera",QJsonObject{{"angles",vector3(p.angles)},{"fitAngles",vector3(p.fitAngles)},{"zoom",double(p.zoom)},
             {"pan",QJsonArray{p.pan.x(),p.pan.y()}}}}
@@ -129,13 +164,13 @@ QByteArray nativeProjectState(const NativeProject &p){return serializeProject(p,
 
 bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &error){
     error.clear();
-    if(data.isEmpty()||data.size()>MaxBytes){error="Project is empty or exceeds the 24 MiB file limit.";return false;}
+    if(data.isEmpty()||data.size()>MaxBytes){error="Project is empty or exceeds the 48 MiB file limit.";return false;}
     QJsonParseError parse;const auto doc=QJsonDocument::fromJson(data,&parse);
     if(parse.error!=QJsonParseError::NoError||!doc.isObject()){error="Invalid or damaged RBSB project JSON.";return false;}
     const auto root=doc.object();
     if(root.value("format").toString()!=FormatId){error="Not an RBSB 3D Maker project.";return false;}
     const auto version=root.value("version");
-    if(!version.isDouble()||(version.toDouble()!=1&&version.toDouble()!=2&&version.toDouble()!=3&&version.toDouble()!=FormatVersion)){
+    if(!version.isDouble()||(version.toDouble()!=1&&version.toDouble()!=2&&version.toDouble()!=3&&version.toDouble()!=4&&version.toDouble()!=FormatVersion)){
         error="Unsupported RBSB project version. Open it with a compatible version of RBSB 3D Maker.";return false;
     }
     Reader r;NativeProject p;
@@ -168,6 +203,13 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
         setting.bevel=r.integer(d.value("bevel"),"design.bevel",0,36);
         setting.colour=r.colour(d.value("colour"),"design.colour");
         setting.finish=r.integer(d.value("finish"),"design.finish",0,int(surfaceFinishNames().size())-1);
+        if(version.toInt()>=5){
+            setting.profile=r.integer(d.value("profile"),"design.profile",0,int(bevelProfiles().size())-1);
+            const auto colours=r.array(d.value("surfaceOverrides"),"design.surfaceOverrides",4);
+            if(colours.size()==4)for(int i=0;i<4;++i)setting.surfaceOverrides[size_t(i)]=r.colour(colours.at(i),"design.surfaceOverride",true);
+            setting.advanced=readMaterial(r,d.value("advanced"),"design.advanced");
+            readTextures(r,d.value("textures"),setting.textures,"design.textures");
+        }
     }
     const auto runs=r.array(g.value("runs"),"geometry.runs");
     if(runs.size()>p.text.size())r.bad("geometry.runs count");
@@ -203,36 +245,11 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
         r.colour(l.value("bevel"),"surface.bevel"),r.colour(l.value("back"),"surface.back"),
         r.colour(l.value("background"),"surface.background"),r.colour(l.value("gradientEnd"),"surface.gradientEnd"),
         SurfaceFinish(r.integer(l.value("finish"),"surface.finish",0,maxFinish))};
-    if(!legacy){
-        const auto a=r.object(l.value("advanced"),"surface.advanced");
-        p.look.advanced={r.integer(a.value("roughness"),"material.roughness",0,100),
-            r.integer(a.value("metalness"),"material.metalness",0,100),
-            r.integer(a.value("reflections"),"material.reflections",0,100),
-            r.integer(a.value("transmission"),"material.transmission",0,100),
-            r.integer(a.value("ior"),"material.ior",100,250)};
-    }
-    if(version.toInt()>=3){
-        const auto entries=r.array(l.value("textures"),"surface.textures",TextureCount);
-        if(entries.size()==TextureCount)for(int i=0;i<TextureCount;++i){
-            const auto t=r.object(entries[i],"texture");
-            auto &asset=p.look.textures[size_t(i)];
-            const auto name=r.string(t.value("name"),"texture.name",200);
-            const bool enabled=r.boolean(t.value("enabled"),"texture.enabled");
-            const auto png=t.value("png");
-            if(!png.isNull()){
-                const auto encoded=r.string(png,"texture.png",4*((MaxTextureBytes+2)/3)).toLatin1();
-                const auto bytes=QByteArray::fromBase64(encoded);
-                QString reason;
-                if(bytes.toBase64()!=encoded||!decodeTexturePng(bytes,name,asset,reason))r.bad("texture.png");
-            }else if(enabled||!name.isEmpty())r.bad("missing texture asset");
-            asset.enabled=enabled;
-            asset.scale=r.integer(t.value("scale"),"texture.scale",10,400);
-            asset.rotation=r.integer(t.value("rotation"),"texture.rotation",-180,180);
-            asset.offsetX=r.integer(t.value("offsetX"),"texture.offsetX",-200,200);
-            asset.offsetY=r.integer(t.value("offsetY"),"texture.offsetY",-200,200);
-            asset.bump=r.integer(t.value("bump"),"texture.bump",0,100);
-        }
-    }
+    if(!legacy)p.look.advanced=readMaterial(r,l.value("advanced"),"surface.advanced");
+    if(version.toInt()>=3)readTextures(r,l.value("textures"),p.look.textures,"surface.textures");
+    // Schema 4 used artwork-wide advanced material parameters for its panel.
+    // Preserve that visual result while migrating to independent settings.
+    if(version.toInt()==4)p.geometry.design.advanced=p.look.advanced;
     const auto rig=r.object(root.value("lighting"),"lighting");
     p.lighting.ambient=float(r.real(rig.value("ambient"),"lighting.ambient",0,1));
     const auto lights=r.array(rig.value("lights"),"lighting.lights",3);
@@ -254,7 +271,7 @@ bool readNativeProject(const QString &path,NativeProject &project,QString &error
     if(!nativeSuffix(path)){error="Select an .rbsb3d project file.";return false;}
     QFile file(path);
     if(!file.open(QIODevice::ReadOnly)){error=file.errorString();return false;}
-    if(file.size()>MaxBytes){error="Project exceeds the 24 MiB file limit.";return false;}
+    if(file.size()>MaxBytes){error="Project exceeds the 48 MiB file limit.";return false;}
     const auto data=file.read(MaxBytes+1);
     if(file.error()!=QFileDevice::NoError){error=file.errorString();return false;}
     return decodeNativeProject(data,project,error);
@@ -283,10 +300,16 @@ int nativeProjectTest(){
     p.geometry.depth=.31f;p.geometry.bevelWidth=.036f;p.geometry.profile=33;p.geometry.quality=MeshQuality::Ultra;
     p.geometry.tracking=116;p.geometry.lineSpacing=91;p.geometry.align=TextAlign::Right;
     p.geometry.design={DesignMode::Border,DesignShape::RoundedRectangle,27,19,12,22,QColor::fromRgba64(9854,22782,49191,65535),9};
+    p.geometry.design.profile=12;p.geometry.design.surfaceOverrides[0]=QColor("#123456");
+    p.geometry.design.surfaceOverrides[1]=QColor::fromRgba64(1000,20480,59999,65535);
+    p.geometry.design.advanced={15,72,18,44,211};
     p.look.front=QColor::fromRgba64(4321,55678,65432,65535);p.look.finish=SurfaceFinish::Chrome;p.look.advanced={37,84,62,53,167};
     QString assetError;
     if(!makeTexturePreset(0,p.look.textures[0],assetError)||!makeTexturePreset(3,p.look.textures[2],assetError))
         return fail("texture fixtures: "+assetError);
+    if(!makeTexturePreset(1,p.geometry.design.textures[0],assetError)||!makeTexturePreset(4,p.geometry.design.textures[3],assetError))
+        return fail("panel texture fixtures: "+assetError);
+    p.geometry.design.textures[0].scale=186;p.geometry.design.textures[3].rotation=45;
     p.look.textures[0].scale=135;p.look.textures[0].rotation=-17;p.look.textures[0].offsetX=19;
     p.look.textures[2].bump=49;p.look.textures[2].enabled=false;
     p.lighting.lights[2]={-146.75f,36.25f,1.45f,QColor("#ffa946"),true};
@@ -303,7 +326,7 @@ int nativeProjectTest(){
         NativeProject previous=p;QString reason;
         return !decodeNativeProject(bad,previous,reason)&&!reason.isEmpty()&&encodeNativeProject(previous)==bytes;
     };
-    auto changed=root;changed["version"]=5;
+    auto changed=root;changed["version"]=6;
     if(!reject(QJsonDocument(changed).toJson())||!reject(bytes.left(bytes.size()/2))||!reject("{}")||
        !reject(QByteArray(MaxBytes+1,'x')))return fail("corrupt/foreign/future/oversized input");
     // A genuine version-one payload has no advanced material object.
@@ -318,7 +341,20 @@ int nativeProjectTest(){
     auto v3=root;v3["version"]=3;v3.remove("design");
     if(!decodeNativeProject(QJsonDocument(v3).toJson(),restored,error)||restored.geometry.design.mode!=DesignMode::Text||
        !restored.look.textures[0].active()||restored.look.textures[0].digest!=p.look.textures[0].digest)return fail("version three design migration");
-    changed=root;auto badDesign=root.value("design").toObject();badDesign["mode"]=5;changed["design"]=badDesign;
+    auto v4=root;v4["version"]=4;auto v4design=v4.value("design").toObject();
+    for(const auto &key:{"profile","surfaceOverrides","advanced","textures"})v4design.remove(key);
+    v4["design"]=v4design;
+    if(!decodeNativeProject(QJsonDocument(v4).toJson(),restored,error)||
+       restored.geometry.design.mode!=DesignMode::Border||restored.geometry.design.profile!=2||
+       restored.geometry.design.surfaceOverrides[0].isValid()||restored.geometry.design.advanced.ior!=167||
+       restored.geometry.design.textures[0].active())return fail("version four panel migration");
+    changed=root;auto badDesign=root.value("design").toObject();badDesign["profile"]=999;changed["design"]=badDesign;
+    if(!reject(QJsonDocument(changed).toJson()))return fail("invalid panel profile");
+    changed=root;badDesign=root.value("design").toObject();auto panelTextures=badDesign.value("textures").toArray();
+    auto badPanelTexture=panelTextures.at(0).toObject();badPanelTexture["rotation"]=181;panelTextures[0]=badPanelTexture;
+    badDesign["textures"]=panelTextures;changed["design"]=badDesign;
+    if(!reject(QJsonDocument(changed).toJson()))return fail("invalid panel texture transform");
+    changed=root;badDesign=root.value("design").toObject();badDesign["mode"]=5;changed["design"]=badDesign;
     if(!reject(QJsonDocument(changed).toJson()))return fail("invalid design mode");
     changed=root;badDesign=root.value("design").toObject();badDesign["borderWidth"]=0;changed["design"]=badDesign;
     if(!reject(QJsonDocument(changed).toJson()))return fail("invalid border width");

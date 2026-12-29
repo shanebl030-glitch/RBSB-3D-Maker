@@ -153,10 +153,17 @@ public:
     }
     ~Viewport() override {
         if(ready && context() && context()->isValid()) {
-            makeCurrent(); glDeleteTextures(TextureCount,textureIds.data()); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
+            makeCurrent(); glDeleteTextures(2*TextureCount,textureIds.data()); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
         }
     }
     void rebuild(){dirty=true;update();}
+    float appliedBevel(bool panel)const{
+        float width=0;bool first=true;
+        for(const auto &batch:cached.batches)if(batch.support==panel){
+            width=first?batch.effectiveBevel:std::min(width,batch.effectiveBevel);first=false;
+        }
+        return width;
+    }
     QVector3D angles()const{return {rx,ry,rz};}
     QVector3D fitAngles()const{return fitReference;}
     void restoreCamera(const NativeProject &p){
@@ -513,9 +520,9 @@ else FragColor=vec4(mix(background,c,alpha),1.0);
             failure=program.log();return;
         }
         if(!vao.create() || !buffer.create()){failure="Could not allocate OpenGL buffers";return;}
-        glGenTextures(TextureCount,textureIds.data());
-        for(int i=0;i<TextureCount;++i){
-            glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,textureIds[size_t(i)]);
+        glGenTextures(2*TextureCount,textureIds.data());
+        for(int i=0;i<2*TextureCount;++i){
+            glActiveTexture(GL_TEXTURE0+(i%TextureCount));glBindTexture(GL_TEXTURE_2D,textureIds[size_t(i)]);
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
@@ -656,21 +663,21 @@ private:
     QOpenGLShaderProgram program;
     QOpenGLBuffer buffer{QOpenGLBuffer::VertexBuffer};
     QOpenGLVertexArrayObject vao;
-    std::array<GLuint,TextureCount> textureIds{};
-    std::array<QByteArray,TextureCount> uploadedTextures{};
-    void bindSurfaceTextures(const TextureSet &textures){
+    std::array<GLuint,2*TextureCount> textureIds{};
+    std::array<QByteArray,2*TextureCount> uploadedTextures{};
+    void bindSurfaceTextures(const TextureSet &textures,bool panel){
         static const char *names[]={"textureFront","textureBack","textureBevel","textureSide"};
         std::array<QVector4D,TextureCount> transform,settings;
         glPixelStorei(GL_UNPACK_ALIGNMENT,1);
         for(int i=0;i<TextureCount;++i){
-            const auto &t=textures[size_t(i)];
-            glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,textureIds[size_t(i)]);
-            if(t.active()&&uploadedTextures[size_t(i)]!=t.digest){
+            const auto &t=textures[size_t(i)];const size_t slot=size_t(i+(panel?TextureCount:0));
+            glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,textureIds[slot]);
+            if(t.active()&&uploadedTextures[slot]!=t.digest){
                 // QImage origin is top-left; OpenGL UV origin is bottom-left.
                 const auto image=t.image.convertToFormat(QImage::Format_RGBA8888).mirrored();
                 glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width(),image.height(),0,GL_RGBA,
                     GL_UNSIGNED_BYTE,image.constBits());
-                glGenerateMipmap(GL_TEXTURE_2D);uploadedTextures[size_t(i)]=t.digest;
+                glGenerateMipmap(GL_TEXTURE_2D);uploadedTextures[slot]=t.digest;
             }
             program.setUniformValue(names[i],i);
             transform[size_t(i)]=QVector4D(t.scale/100.f,t.rotation*.017453292519943295f,t.offsetX/100.f,t.offsetY/100.f);
@@ -732,31 +739,34 @@ private:
         program.setUniformValueArray("lightDirection",directions.data(),int(directions.size()));
         program.setUniformValueArray("lightEnergy",energies.data(),int(energies.size()));
         program.setUniformValue("ambient",rig.ambient);
-        program.setUniformValue("roughness",style.advanced.roughness/100.f);
-        program.setUniformValue("metalness",style.advanced.metalness/100.f);
-        program.setUniformValue("reflections",style.advanced.reflections/100.f);
-        program.setUniformValue("transmission",style.advanced.transmission/100.f);
-        program.setUniformValue("indexOfRefraction",style.advanced.ior/100.f);
         program.setUniformValue("transparentOutput",transparent);
         program.setUniformValue("background",rgb(style.background));
-        bindSurfaceTextures(style.textures);
+        int boundTarget=-1;
         program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
         program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
         program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
         for(const auto &batch:scene.batches){
+            const int targetIndex=batch.support?1:0;
+            if(boundTarget!=targetIndex){
+                const auto &material=batch.support?opts.design.advanced:style.advanced;
+                program.setUniformValue("roughness",material.roughness/100.f);
+                program.setUniformValue("metalness",material.metalness/100.f);
+                program.setUniformValue("reflections",material.reflections/100.f);
+                program.setUniformValue("transmission",material.transmission/100.f);
+                program.setUniformValue("indexOfRefraction",material.ior/100.f);
+                bindSurfaceTextures(batch.support?opts.design.textures:style.textures,batch.support);
+                boundTarget=targetIndex;
+            }
             const float height=std::min(batch.effectiveBevel,batch.depth*.45f);
             program.setUniformValue("roundedBevel",batch.profile==2&&height>0);
             program.setUniformValue("bevelShoulder",batch.depth*.5f-height);
             program.setUniformValue("bevelHeight",std::max(height,1e-7f));
             program.setUniformValue("bevelRatio",height/std::max(batch.effectiveBevel,1e-7f));
             program.setUniformValue("batchCentreZ",batch.centreZ);
-            program.setUniformValue("useSurfaceTextures",!batch.support);
+            program.setUniformValue("useSurfaceTextures",true);
             const auto &p=batch.style;
             auto colour=[&](int i,const QColor &fallback){
-                if(batch.support){
-                    const QColor c=opts.design.colour;
-                    return rgb(i==1?c.darker(115):i==2?c.lighter(135):i==4?c.lighter(125):c);
-                }
+                if(batch.support)return rgb(opts.design.surfaceColour(i));
                 return rgb(p.colours[size_t(i)].isValid()?p.colours[size_t(i)]:fallback);
             };
             program.setUniformValue("base",colour(0,style.front));
@@ -883,7 +893,13 @@ public:
         dock->setAllowedAreas(Qt::LeftDockWidgetArea|Qt::RightDockWidgetArea);dock->setFeatures(QDockWidget::DockWidgetClosable|QDockWidget::DockWidgetMovable);
         dock->setMinimumWidth(245);
         toolbox=new QToolBox;toolbox->setObjectName("propertiesPages");
-        toolbox->setStyleSheet("QToolBox::tab { background: palette(button); color: palette(button-text); border: none; border-radius: 3px; padding: 7px 10px; } QToolBox::tab:selected { border-left: 3px solid palette(highlight); font-weight: bold; }");dock->setWidget(toolbox);addDockWidget(Qt::RightDockWidgetArea,dock);
+        toolbox->setStyleSheet("QToolBox::tab { background: palette(button); color: palette(button-text); border: none; border-radius: 3px; padding: 7px 10px; } QToolBox::tab:selected { border-left: 3px solid palette(highlight); font-weight: bold; }");
+        auto *inspector=new QWidget;auto *inspectorLayout=new QVBoxLayout(inspector);inspectorLayout->setContentsMargins(0,0,0,0);inspectorLayout->setSpacing(4);
+        objectTargetRow=new QWidget;auto *objectLayout=new QHBoxLayout(objectTargetRow);objectLayout->setContentsMargins(8,4,8,3);
+        objectLayout->addWidget(new QLabel("Edit object"));objectTarget=new QComboBox;objectTarget->addItems({"Lettering","Panel / Frame"});
+        objectTarget->setToolTip("Choose which object the Extrusion, Bevel, Colours, Materials and Textures tools edit.");
+        objectLayout->addWidget(objectTarget,1);inspectorLayout->addWidget(objectTargetRow);objectTargetRow->hide();
+        inspectorLayout->addWidget(toolbox,1);dock->setWidget(inspector);addDockWidget(Qt::RightDockWidgetArea,dock);
         resizeDocks({dock},{300},Qt::Horizontal);
         auto *toggle=dock->toggleViewAction();toggle->setText("Properties");commands->addSeparator();commands->addAction(toggle);viewMenu->addAction(toggle);
         viewMenu->addAction(typebar->toggleViewAction());
@@ -964,13 +980,13 @@ public:
         meshPanel->addWidget(depthScope);
         auto *geo=new QFormLayout;meshPanel->addLayout(geo);depth=slider(geo,"Depth",1,100,22,0,&depthReadout);
         depthReadout->setMinimumWidth(depthReadout->fontMetrics().horizontalAdvance("Mixed")+4);
-        depth->setToolTip("Changes highlighted text only; with no selection, changes the default for text that inherits depth.");
+        depth->setToolTip("Lettering: highlighted text or the artwork default. Panel / Frame: independent panel depth.");
         inheritDepth=new QPushButton("Inherit artwork depth");meshPanel->addWidget(inheritDepth);meshPanel->addStretch();
         connect(depth,&QSlider::valueChanged,this,[this](int v){editExtrusionDepth(v);});
         // Releasing the slider at its displayed position is also an explicit
         // choice when a selection initially contains different depths.
         connect(depth,&QSlider::sliderReleased,this,[this]{if(depthMixed)editExtrusionDepth(depth->value());});
-        connect(inheritDepth,&QPushButton::clicked,this,[this]{setPartProperty(PART_DEPTH,-1);});
+        connect(inheritDepth,&QPushButton::clicked,this,[this]{if(!panelTarget())setPartProperty(PART_DEPTH,-1);});
         refreshExtrusionControl();
         auto *bevelPanel=page(2,"Bevel profile");
         profiles=new QComboBox;profiles->addItems(bevelProfiles());profiles->setCurrentIndex(2);
@@ -982,15 +998,26 @@ public:
         effective->setMinimumHeight(effective->fontMetrics().lineSpacing()+4);
         effective->setToolTip("The bevel is safely reduced when the requested width would collapse a glyph's outline or holes.");
         bevelPanel->addWidget(effective);bevelPanel->addStretch();
-        connect(profiles,&QComboBox::currentIndexChanged,this,[this](int v){view->geometry.profile=v;view->rebuild();});
-        connect(bevel,&QSlider::valueChanged,this,[this](int v){view->geometry.bevelWidth=v/1000.f;view->rebuild();});
+        connect(profiles,&QComboBox::currentIndexChanged,this,[this](int v){
+            if(panelTarget()){view->geometry.design.profile=v;syncDesignControls();}
+            else view->geometry.profile=v;
+            view->rebuild();queueHistoryCheckpoint();
+        });
+        connect(bevel,&QSlider::valueChanged,this,[this](int v){
+            if(panelTarget()){view->geometry.design.bevel=v;syncDesignControls();}
+            else view->geometry.bevelWidth=v/1000.f;
+            view->rebuild();queueHistoryCheckpoint();
+        });
         connect(view,&Viewport::geometryChanged,this,[this](float width,int vertices,int usedQuality,int outlineVertices){
             if(!vertices){effective->setText("No outline to display");statusBar()->showMessage("No geometry");return;}
             // Keep topology protection in the mesh engine. Report the actual
             // width calmly rather than displaying a warning during editing.
-            if(std::any_of(view->geometry.runs.begin(),view->geometry.runs.end(),[](const TextStyleRun &r){return r.part.overridden();}))effective->setText("Per-part settings active.");
+            if(panelTarget()){
+                if(!view->geometry.design.profile)effective->setText("No panel bevel applied.");
+                else effective->setText(QString("Applied panel width: %1").arg(view->appliedBevel(true)*1000,0,'f',1));
+            }else if(std::any_of(view->geometry.runs.begin(),view->geometry.runs.end(),[](const TextStyleRun &r){return r.part.overridden();}))effective->setText("Per-part settings active.");
             else if(!view->geometry.profile)effective->setText("No bevel applied.");
-            else effective->setText(QString("Applied width: %1").arg(width*1000,0,'f',1));
+            else effective->setText(QString("Applied width: %1").arg((view->geometry.design.mode==DesignMode::Text?width:view->appliedBevel(false))*1000,0,'f',1));
             const QStringList qualityNames{"Preview","High","Ultra"};
             const QString used=qualityNames.value(usedQuality,"Unknown");
             const QString reduced=usedQuality<int(view->geometry.quality)?" (reduced for long text)":"";
@@ -1000,15 +1027,17 @@ public:
         auto *finishForm=new QFormLayout;colourPanel->addLayout(finishForm);
         finishBox=new QComboBox;finishBox->addItems(surfaceFinishNames());finishForm->addRow("Finish",finishBox);
         finishBox->setToolTip("Gradient and Gloss use Front face and Gradient end. Studio metal and Iridescent use the surface colours with procedural reflections.");
-        connect(finishBox,&QComboBox::currentIndexChanged,this,[this](int i){view->finish=SurfaceFinish(i);
+        connect(finishBox,&QComboBox::currentIndexChanged,this,[this](int i){
+            if(panelTarget()){view->geometry.design.finish=i;syncDesignControls();}
+            else view->finish=SurfaceFinish(i);
             if(materialFinishBox){const QSignalBlocker block(materialFinishBox);materialFinishBox->setCurrentIndex(i);}
-            view->update();});
+            view->update();queueHistoryCheckpoint();});
         colourInspector=new ColourInspector;colourPanel->addWidget(colourInspector,1);
         syncColours();
         connect(colourInspector,&ColourInspector::colourEdited,this,[this](int target,const QColor &c){
             if(target<0||target>=int(ColourTarget::Count))return;
-            view->surface(ColourTarget(target))=c;
-            view->update();
+            setEditingColour(ColourTarget(target),c);
+            view->update();queueHistoryCheckpoint();
         });
 
         auto *viewPanel=page(4,"View settings");auto *transforms=new QFormLayout;viewPanel->addLayout(transforms);
@@ -1134,7 +1163,7 @@ public:
             applyPartFormat(fmt);
         });
         auto *materialsPanel=page(7,"Advanced materials");
-        auto *materialInfo=new QLabel("Select an advanced finish here. The controls below apply to all advanced surfaces, including selected-text finish overrides. Legacy finishes are unchanged.");
+        auto *materialInfo=new QLabel("Advanced settings apply to the selected object. Lettering settings also apply to selected-character finish overrides. Lighting and background stay scene-wide.");
         materialInfo->setWordWrap(true);materialsPanel->addWidget(materialInfo);
         auto *matForm=new QFormLayout;materialsPanel->addLayout(matForm);
         materialFinishBox=new QComboBox;materialFinishBox->addItems(surfaceFinishNames());matForm->addRow("Finish",materialFinishBox);
@@ -1154,15 +1183,15 @@ public:
         materialTransmission->setToolTip("Glass light transmission, visible in transparent PNG exports.");
         materialIor->setToolTip("Index of refraction, used for glass studio-environment ray bending.");
         connect(materialRoughness,&QSpinBox::valueChanged,this,[this](int value){
-            view->advanced.roughness=value;const QSignalBlocker block(materialGloss);materialGloss->setValue(100-value);view->update();
+            editingMaterial().roughness=value;const QSignalBlocker block(materialGloss);materialGloss->setValue(100-value);view->update();queueHistoryCheckpoint();
         });
         connect(materialGloss,&QSpinBox::valueChanged,this,[this](int value){materialRoughness->setValue(100-value);});
-        connect(materialMetalness,&QSpinBox::valueChanged,this,[this](int value){view->advanced.metalness=value;view->update();});
-        connect(materialReflections,&QSpinBox::valueChanged,this,[this](int value){view->advanced.reflections=value;view->update();});
-        connect(materialTransmission,&QSpinBox::valueChanged,this,[this](int value){view->advanced.transmission=value;view->update();});
-        connect(materialIor,&QDoubleSpinBox::valueChanged,this,[this](double value){view->advanced.ior=qRound(value*100);view->update();});
+        connect(materialMetalness,&QSpinBox::valueChanged,this,[this](int value){editingMaterial().metalness=value;view->update();queueHistoryCheckpoint();});
+        connect(materialReflections,&QSpinBox::valueChanged,this,[this](int value){editingMaterial().reflections=value;view->update();queueHistoryCheckpoint();});
+        connect(materialTransmission,&QSpinBox::valueChanged,this,[this](int value){editingMaterial().transmission=value;view->update();queueHistoryCheckpoint();});
+        connect(materialIor,&QDoubleSpinBox::valueChanged,this,[this](double value){editingMaterial().ior=qRound(value*100);view->update();queueHistoryCheckpoint();});
         auto *resetMaterial=new QPushButton("Reset advanced settings");materialsPanel->addWidget(resetMaterial);
-        connect(resetMaterial,&QPushButton::clicked,this,[this]{view->advanced=AdvancedMaterial{};syncAdvancedMaterial();view->update();});
+        connect(resetMaterial,&QPushButton::clicked,this,[this]{editingMaterial()=AdvancedMaterial{};syncAdvancedMaterial();view->update();queueHistoryCheckpoint();});
         materialsPanel->addStretch();syncAdvancedMaterial();
         auto *texturesPanel=page(8,"Surface textures");
         auto *textureForm=new QFormLayout;texturesPanel->addLayout(textureForm);
@@ -1221,7 +1250,8 @@ public:
         designThickness=designSpin("Panel depth",2,100," %");
         designBorder=designSpin("Frame width",2,40," %");
         designBevel=designSpin("Edge bevel",0,36,"");
-        designColour=new QPushButton;designForm->addRow("Panel colour",designColour);
+        designProfile=new QComboBox;designProfile->addItems(bevelProfiles());designForm->addRow("Edge profile",designProfile);
+        designColour=new QPushButton;designForm->addRow("Panel front",designColour);
         designFinishBox=new QComboBox;designFinishBox->addItems(surfaceFinishNames());designForm->addRow("Panel finish",designFinishBox);
         connect(designModeBox,&QComboBox::currentIndexChanged,this,[this](int i){if(!designSync)setDesignMode(DesignMode(i),false);});
         connect(designShapeBox,&QComboBox::currentIndexChanged,this,[this](int i){
@@ -1229,19 +1259,30 @@ public:
         });
         auto bindDesign=[&](QSpinBox *field,int DesignSettings::*member){
             connect(field,&QSpinBox::valueChanged,this,[this,member](int n){
-                if(!designSync){view->geometry.design.*member=n;view->rebuild();queueHistoryCheckpoint();}
+                if(!designSync){view->geometry.design.*member=n;view->rebuild();syncEditingTarget();queueHistoryCheckpoint();}
             });
         };
         bindDesign(designPadding,&DesignSettings::padding);bindDesign(designThickness,&DesignSettings::thickness);
         bindDesign(designBorder,&DesignSettings::borderWidth);bindDesign(designBevel,&DesignSettings::bevel);
+        connect(designProfile,&QComboBox::currentIndexChanged,this,[this](int i){
+            if(!designSync){view->geometry.design.profile=i;view->rebuild();syncEditingTarget();queueHistoryCheckpoint();}
+        });
         connect(designFinishBox,&QComboBox::currentIndexChanged,this,[this](int i){
-            if(!designSync){view->geometry.design.finish=i;view->update();queueHistoryCheckpoint();}
+            if(!designSync){view->geometry.design.finish=i;syncEditingTarget();view->update();queueHistoryCheckpoint();}
         });
         connect(designColour,&QPushButton::clicked,this,[this]{
             const QColor c=QColorDialog::getColor(view->geometry.design.colour,this,"Panel colour");
-            if(c.isValid()){view->geometry.design.colour=c;syncDesignControls();view->update();queueHistoryCheckpoint();}
+            if(c.isValid()){view->geometry.design.colour=c;syncDesignControls();syncEditingTarget();view->update();queueHistoryCheckpoint();}
         });
-        designPanel->addStretch();syncDesignControls();
+        resetPanelColours=new QPushButton("Reset other panel colours");
+        designPanel->addWidget(resetPanelColours);connect(resetPanelColours,&QPushButton::clicked,this,[this]{
+            if(view->geometry.design.mode==DesignMode::Text)return;
+            view->geometry.design.surfaceOverrides={};syncColours();view->update();queueHistoryCheckpoint();
+        });
+        auto *designToolsInfo=new QLabel("Choose Panel / Frame above, then open Extrusion, Bevel, Surface colours, Materials or Textures for full independent editing.");
+        designToolsInfo->setWordWrap(true);designPanel->addWidget(designToolsInfo);
+        designPanel->addStretch();syncDesignControls();refreshObjectTarget();syncEditingTarget();
+        connect(objectTarget,&QComboBox::currentIndexChanged,this,[this](int){syncEditingTarget();});
         refreshPartControls();
         connect(toolbox,&QToolBox::currentChanged,this,[this](int i){
             if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
@@ -1506,6 +1547,105 @@ public:
         }
         qInfo()<<"Reopened design pixel differences above 16:" << different;
         if(different*1000>qint64(a.width())*a.height()*2)return fail("reopened design rendered artwork differs");
+        // Reuse the actual tools rather than a separate imitation of the text UI.
+        designButtons[2]->click();settle();
+        if(!objectTargetRow->isVisible()||!panelTarget()||objectTarget->currentText()!="Panel")return fail("panel object selector");
+        auto textState=[&]{auto snapshot=captureProject();snapshot.geometry.design=DesignSettings{};return nativeProjectState(snapshot);};
+        const auto unchangedText=textState();
+        selectInspector(1);depth->setValue(27);settle();
+        if(view->geometry.design.thickness!=27||designThickness->value()!=27||inheritDepth->isEnabled())return fail("panel extrusion tool");
+        if(!grab().save(path("panel-extrusion.png")))return fail("extrusion evidence");
+        selectInspector(2);profiles->setCurrentIndex(5);bevel->setValue(16);settle();
+        if(view->geometry.design.profile!=5||view->geometry.design.bevel!=16||designProfile->currentIndex()!=5||designBevel->value()!=16)
+            return fail("panel bevel controls");
+        if(!grab().save(path("panel-bevel.png")))return fail("bevel evidence");
+        selectInspector(3);finishBox->setCurrentIndex(int(SurfaceFinish::Classic));
+        const auto noColours=view->renderExport(opt);
+        auto *hex=colourInspector->findChild<QLineEdit*>("hexColour");
+        if(!hex)return fail("panel colour input");
+        auto setColour=[&](ColourTarget target,const QString &value){
+            colourInspector->selectTarget(target);hex->setText(value);
+            QMetaObject::invokeMethod(hex,"textEdited",Qt::DirectConnection,Q_ARG(QString,value));settle();
+        };
+        setColour(ColourTarget::Front,"#315B80");setColour(ColourTarget::Sides,"#9A532B");
+        setColour(ColourTarget::Bevel,"#D1A75A");setColour(ColourTarget::Back,"#283B59");
+        setColour(ColourTarget::GradientEnd,"#89B9D8");
+        const auto panelLook=view->renderExport(opt);
+        for(int i=0;i<5;++i){
+            const QColor expected(QStringList{"#315B80","#9A532B","#D1A75A","#283B59","#89B9D8"}.at(i));
+            const auto target=i==4?ColourTarget::GradientEnd:ColourTarget(i);
+            if(view->geometry.design.surfaceColour(i)!=expected||colourInspector->colour(target)!=expected)
+                return fail("independent panel surface colour");
+        }
+        if(noColours.image.isNull()||panelLook.image.isNull()||noColours.image==panelLook.image||textState()!=unchangedText)
+            return fail("panel colours rendered, text unchanged");
+        colourInspector->selectTarget(ColourTarget::Front);settle();
+        if(!grab().save(path("panel-colours.png")))return fail("colour evidence");
+        selectInspector(7);materialFinishBox->setCurrentIndex(int(SurfaceFinish::Chrome));materialRoughness->setValue(17);
+        materialMetalness->setValue(84);materialReflections->setValue(76);materialTransmission->setValue(63);materialIor->setValue(1.92);
+        settle();const auto metal=view->renderExport(opt);
+        const auto &panelMaterial=view->geometry.design.advanced;
+        if(view->geometry.design.finish!=int(SurfaceFinish::Chrome)||panelMaterial.roughness!=17||
+           panelMaterial.metalness!=84||panelMaterial.reflections!=76||panelMaterial.transmission!=63||panelMaterial.ior!=192||
+           textState()!=unchangedText||metal.image.isNull()||metal.image==panelLook.image)return fail("panel material isolation/render");
+        if(!grab().save(path("panel-materials.png")))return fail("material evidence");
+        // Panel and lettering have separate texture banks in the renderer
+        // and in the portable project. Check all four panel assignments.
+        selectInspector(8);checkpointHistory();
+        for(int i=0;i<TextureCount;++i){
+            textureTarget->setCurrentIndex(i);
+            if(!applyTexturePreset(i)||!view->geometry.design.textures[size_t(i)].active()||
+               view->textures[size_t(i)].active())return fail("panel texture target isolation");
+            textureScale->setValue(80+10*i);textureRotation->setValue(15*i);textureBump->setValue(12+i);
+            settle();checkpointHistory();
+        }
+        textureTarget->setCurrentIndex(0);settle();
+        const auto panelTextured=view->renderExport(opt);
+        if(panelTextured.image.isNull()||panelTextured.image==metal.image||textState()!=unchangedText||
+           !grab().save(path("panel-textures.png")))return fail("panel texture render/evidence");
+        const auto beforeSwitch=state();checkpointHistory();const auto historyCount=history.size();
+        objectTarget->setCurrentIndex(0);settle();checkpointHistory();
+        if(panelTarget()||state()!=beforeSwitch||history.size()!=historyCount||currentTexture().active())
+            return fail("switching object is navigation, not artwork edit");
+        if(profiles->currentIndex()!=view->geometry.profile||bevel->value()!=qRound(view->geometry.bevelWidth*1000)||
+           finishBox->currentIndex()!=int(view->finish)||colourInspector->colour(ColourTarget::Front)!=view->color)
+            return fail("lettering controls restored on target switch");
+        auto panelState=[&]{auto snapshot=captureProject();NativeProject p;p.geometry.design=snapshot.geometry.design;return nativeProjectState(p);};
+        const auto panelBefore=panelState();
+        if(!applyTexturePreset(4)||!view->textures[0].active()||view->textures[0].digest==view->geometry.design.textures[0].digest)
+            return fail("independent lettering texture");
+        settle();checkpointHistory();const auto texturedBoth=state();
+        const auto both=view->renderExport(opt);
+        if(both.image.isNull()||both.image==panelTextured.image||panelState()!=panelBefore)return fail("both texture banks rendered independently");
+        if(!both.image.save(path("both-textures-export.png")))return fail("two-target evidence");
+        stepHistory(-1);settle();
+        if(view->textures[0].active()||panelState()!=panelBefore)return fail("undo lettering texture retains panel");
+        stepHistory(1);settle();
+        if(state()!=texturedBoth)return fail("redo independent texture");
+        objectTarget->setCurrentIndex(1);settle();checkpointHistory();
+        const auto oldPanel=state();textureScale->setValue(143);settle();checkpointHistory();const auto newPanel=state();
+        stepHistory(-1);settle();if(state()!=oldPanel||textureScale->value()!=80)return fail("undo panel texture transform");
+        stepHistory(1);settle();if(state()!=newPanel||textureScale->value()!=143)return fail("redo panel texture transform");
+        const auto combinedFile=path("independent-panel-surfaces.rbsb3d");const auto combinedState=state();
+        const auto beforeCombined=view->renderExport(opt);
+        if(!saveNativeTo(combinedFile,false))return fail("save both surface sets");
+        startNewProject();settle();
+        if(objectTargetRow->isVisible()||panelTarget()||view->geometry.design.textures[0].active())return fail("new resets panel surface settings");
+        if(!openNative(combinedFile,false))return fail("open both surface sets");
+        settle();
+        if(state()!=combinedState||!panelTarget()||textureScale->value()!=143||
+           !view->textures[0].active()||!view->geometry.design.textures[3].active())return fail("exact combined project/UI reopen");
+        const auto combinedRender=view->renderExport(opt);
+        if(combinedRender.image.isNull()||beforeCombined.image.size()!=combinedRender.image.size()||
+           !combinedRender.image.save(path("independent-panel-reopened.png")))return fail("combined project export after reopen");
+        qint64 combinedDifferent=0;const auto c1=beforeCombined.image.convertToFormat(QImage::Format_ARGB32_Premultiplied),
+            c2=combinedRender.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        for(int y=0;y<c1.height();++y)for(int x=0;x<c1.width();++x){
+            const QRgb l=c1.pixel(x,y),r=c2.pixel(x,y);
+            if(std::max({std::abs(qRed(l)-qRed(r)),std::abs(qGreen(l)-qGreen(r)),std::abs(qBlue(l)-qBlue(r)),std::abs(qAlpha(l)-qAlpha(r))})>16)++combinedDifferent;
+        }
+        if(combinedDifferent*1000>qint64(c1.width())*c1.height()*2)return fail("combined project render match");
+        qInfo()<<"Independent panel editing passed: full extrusion and bevel, five colours, independent advanced materials, eight texture slots, non-mutating target navigation, Undo/Redo and portable project.";
         // Front-on, opaque fixture: the centre of a single I is physically
         // absent in a cut-out, but opaque in the raised-board design.
         auto p=captureProject();p.text="I";p.font=QFont("DejaVu Sans",12,QFont::Bold);
@@ -2531,7 +2671,7 @@ private:
         for(const auto &entry:history){
             const auto &p=entry.project;
             bytes+=2ll*entry.state.size()+2ll*p.text.size()+qint64(p.geometry.runs.size())*sizeof(TextStyleRun)+sizeof(HistoryEntry);
-            for(const auto &t:p.look.textures){
+            for(const auto *set:{&p.look.textures,&p.geometry.design.textures})for(const auto &t:*set){
                 if(!t.image.isNull()&&!images.contains(t.image.cacheKey())){
                     images.insert(t.image.cacheKey());bytes+=t.image.sizeInBytes();
                 }
@@ -2630,7 +2770,8 @@ private:
             if(p.text.isEmpty())edit->setCurrentCharFormat(charFormat(fallback));
             edit->document()->clearUndoRedoStacks();
         }
-        view->font=p.font;view->geometry=p.geometry;syncDesignControls();
+        const bool wasText=view->geometry.design.mode==DesignMode::Text;
+        view->font=p.font;view->geometry=p.geometry;
         // Updating widgets must not round the saved defaults or accidentally
         // send a selection-scoped edit to the new document.
         {
@@ -2640,7 +2781,7 @@ private:
             quality->setCurrentIndex(int(p.geometry.quality));track->setValue(qRound(p.geometry.tracking));
             spacing->setValue(qRound(p.geometry.lineSpacing));align->setCurrentIndex(int(p.geometry.align));
         }
-        view->applyLook(p.look);view->setLighting(p.lighting);syncColours();
+        view->applyLook(p.look);view->setLighting(p.lighting);syncDesignControls();refreshObjectTarget(wasText&&p.geometry.design.mode!=DesignMode::Text);syncEditingTarget();
         view->restoreCamera(p);refreshStyleControls();syncText();refreshAngles();
     }
     void startNewProject(){
@@ -2688,6 +2829,14 @@ private:
     bool depthMixed=false;
     void refreshExtrusionControl(){
         if(!depth||!depthScope||!depthReadout||!inheritDepth)return;
+        if(panelTarget()){
+            const QSignalBlocker block(depth);depthMixed=false;depth->setMinimum(2);
+            depth->setValue(view->geometry.design.thickness);depthReadout->setText(QString::number(depth->value()));
+            depthScope->setText("Panel / Frame depth\nIndependent of the lettering and its character selection.");
+            inheritDepth->hide();inheritDepth->setEnabled(false);return;
+        }
+        {const QSignalBlocker block(depth);depth->setMinimum(1);}
+        inheritDepth->show();
         const auto cursor=edit->textCursor();
         const int globalDepth=std::clamp(qRound(view->geometry.depth*100),1,100);
         int shown=globalDepth;
@@ -2712,6 +2861,9 @@ private:
         inheritDepth->setEnabled(cursor.hasSelection());
     }
     void editExtrusionDepth(int value){
+        if(panelTarget()){
+            view->geometry.design.thickness=std::clamp(value,2,100);syncDesignControls();view->rebuild();refreshExtrusionControl();queueHistoryCheckpoint();return;
+        }
         if(edit->textCursor().hasSelection()){
             setPartProperty(PART_DEPTH,value);
         }else{
@@ -2843,7 +2995,7 @@ private:
             edit->blockSignals(false);
         }
         // Presets set defaults directly, even if text remains highlighted.
-        profiles->setCurrentIndex(p.profile);bevel->setValue(p.width);
+        // Update the text defaults directly; never send a template to the currently selected panel.
         view->geometry.depth=p.depth/100.f;view->geometry.profile=p.profile;view->geometry.bevelWidth=p.width/1000.f;
         if(textMode==2){
             // The sample mode replaces the document layout as well as the
@@ -2853,9 +3005,9 @@ private:
             quality->setCurrentIndex(int(MeshQuality::High));
             view->geometry.tracking=100;view->geometry.lineSpacing=p.lineSpacing;view->geometry.align=TextAlign::Center;
             view->geometry.quality=MeshQuality::High;
-            view->geometry.design=DesignSettings{};syncDesignControls();
+            view->geometry.design=DesignSettings{};syncDesignControls();refreshObjectTarget();
         }
-        view->applyLook(p.look);view->setLighting(p.lighting);syncColours();
+        view->applyLook(p.look);view->setLighting(p.lighting);syncEditingTarget();
         view->rx=p.angles.x();view->ry=p.angles.y();view->rz=p.angles.z();view->fit();
         refreshStyleControls();syncText();
         statusBar()->showMessage("Template applied: "+p.name,3000);
@@ -2929,19 +3081,20 @@ private:
     }
     QComboBox *align,*profiles,*quality,*finishBox;QLabel *effective,*bevelReadout;
     std::array<QToolButton*,5> designButtons{};
-    QComboBox *designModeBox=nullptr,*designShapeBox=nullptr,*designFinishBox=nullptr;
+    QComboBox *designModeBox=nullptr,*designShapeBox=nullptr,*designFinishBox=nullptr,*designProfile=nullptr;
+    QWidget *objectTargetRow=nullptr;QComboBox *objectTarget=nullptr;
     QSpinBox *designPadding=nullptr,*designThickness=nullptr,*designBorder=nullptr,*designBevel=nullptr;
-    QPushButton *designColour=nullptr;QLabel *designHint=nullptr;bool designSync=false;
+    QPushButton *designColour=nullptr,*resetPanelColours=nullptr;QLabel *designHint=nullptr;bool designSync=false;
     void syncDesignControls(){
         if(!designModeBox)return;
         designSync=true;const auto &d=view->geometry.design;const int mode=int(d.mode);
         designModeBox->setCurrentIndex(mode);designButtons[size_t(mode)]->setChecked(true);
         designShapeBox->setCurrentIndex(int(d.shape));designPadding->setValue(d.padding);designThickness->setValue(d.thickness);
-        designBorder->setValue(d.borderWidth);designBevel->setValue(d.bevel);designFinishBox->setCurrentIndex(d.finish);
+        designBorder->setValue(d.borderWidth);designBevel->setValue(d.bevel);designFinishBox->setCurrentIndex(d.finish);designProfile->setCurrentIndex(d.profile);
         const bool panel=d.mode!=DesignMode::Text;
-        for(QWidget *field:std::initializer_list<QWidget*>{designShapeBox,designPadding,designThickness,designBevel,designColour,designFinishBox})
+        for(QWidget *field:std::initializer_list<QWidget*>{designShapeBox,designPadding,designThickness,designBevel,designColour,designFinishBox,designProfile})
             field->setEnabled(panel);
-        designBorder->setEnabled(d.mode==DesignMode::Border);
+        designBorder->setEnabled(d.mode==DesignMode::Border);if(resetPanelColours)resetPanelColours->setEnabled(panel);
         designColour->setText(d.colour.name().toUpper());
         designColour->setStyleSheet(QString("QPushButton { background: %1; color: %2; }").arg(d.colour.name(),d.colour.lightness()>128?"#111111":"#ffffff"));
         const QStringList hints{"Free-standing 3D text.","Flat lettering on a solid button.","Raised 3D letters on a solid plaque.",
@@ -2949,9 +3102,53 @@ private:
                                 "An open 3D frame surrounding free-standing letters."};
         designHint->setText(hints.value(mode));designSync=false;
     }
+    bool panelTarget()const{return objectTarget&&objectTarget->currentIndex()==1&&view->geometry.design.mode!=DesignMode::Text;}
+    void refreshObjectTarget(bool preferPanel=false){
+        if(!objectTarget)return;
+        const auto mode=view->geometry.design.mode;
+        const QSignalBlocker block(objectTarget);
+        objectTargetRow->setVisible(mode!=DesignMode::Text);
+        objectTarget->setItemText(1,mode==DesignMode::Border?"Frame":"Panel");
+        if(mode==DesignMode::Text)objectTarget->setCurrentIndex(0);
+        else if(preferPanel)objectTarget->setCurrentIndex(1);
+    }
+    AdvancedMaterial &editingMaterial(){return panelTarget()?view->geometry.design.advanced:view->advanced;}
+    int editingFinish()const{return panelTarget()?view->geometry.design.finish:int(view->finish);}
+    static int panelColourIndex(ColourTarget target){
+        return target==ColourTarget::GradientEnd?4:target==ColourTarget::Background?-1:int(target);
+    }
+    QColor editingColour(ColourTarget target){
+        const int index=panelColourIndex(target);
+        return panelTarget()&&index>=0?view->geometry.design.surfaceColour(index):view->surface(target);
+    }
+    void setEditingColour(ColourTarget target,const QColor &c){
+        const int index=panelColourIndex(target);
+        if(panelTarget()&&index>=0){
+            view->geometry.design.setSurfaceColour(index,c);
+            syncDesignControls();
+            // A front-colour change also updates non-overridden derived surfaces.
+            if(index==0)for(int i=0;i<int(ColourTarget::Count);++i)
+                if(i!=int(ColourTarget::Front))colourInspector->setColour(ColourTarget(i),editingColour(ColourTarget(i)));
+        }else view->surface(target)=c;
+    }
+    void syncEditingTarget(){
+        refreshExtrusionControl();
+        {
+            const QSignalBlocker a(profiles),b(bevel);
+            profiles->setCurrentIndex(panelTarget()?view->geometry.design.profile:view->geometry.profile);
+            bevel->setValue(panelTarget()?view->geometry.design.bevel:qRound(view->geometry.bevelWidth*1000));
+            bevelReadout->setText(QString::number(bevel->value(),'f',1));
+        }
+        if(panelTarget())effective->setText(view->geometry.design.profile?
+            QString("Applied panel width: %1").arg(view->appliedBevel(true)*1000,0,'f',1):"No panel bevel applied.");
+        else effective->setText(view->geometry.profile?QString("Applied width: %1").arg(view->appliedBevel(false)*1000,0,'f',1):"No bevel applied.");
+        syncColours();
+    }
     void setDesignMode(DesignMode mode,bool openPanel){
-        if(view->geometry.design.mode!=mode){view->geometry.design.mode=mode;view->rebuild();queueHistoryCheckpoint();}
-        syncDesignControls();if(openPanel)selectInspector(9);
+        const bool changed=view->geometry.design.mode!=mode;
+        if(changed){view->geometry.design.mode=mode;view->rebuild();queueHistoryCheckpoint();}
+        syncDesignControls();refreshObjectTarget(changed||openPanel);syncEditingTarget();
+        if(openPanel)selectInspector(9);
     }
     QComboBox *textureTarget=nullptr,*texturePresets=nullptr;
     QCheckBox *textureEnabled=nullptr;
@@ -2959,7 +3156,7 @@ private:
     QSpinBox *textureScale=nullptr,*textureRotation=nullptr,*textureX=nullptr,*textureY=nullptr,*textureBump=nullptr;
     bool textureSync=false;
     QString textureError;
-    SurfaceTexture &currentTexture(){return view->textures[size_t(textureTarget->currentIndex())];}
+    SurfaceTexture &currentTexture(){auto &set=panelTarget()?view->geometry.design.textures:view->textures;return set[size_t(textureTarget->currentIndex())];}
     bool loadTextureFile(const QString &path){
         if(!importSurfaceTexture(path,currentTexture(),textureError))return false;
         syncTextureControls();view->update();return true;
@@ -2993,8 +3190,8 @@ private:
         if(!materialFinishBox)return;
         const QSignalBlocker a(materialFinishBox),b(materialRoughness),c(materialGloss),
             d(materialMetalness),e(materialReflections),f(materialTransmission),g(materialIor);
-        const auto &m=view->advanced;
-        materialFinishBox->setCurrentIndex(int(view->finish));materialRoughness->setValue(m.roughness);
+        const auto &m=editingMaterial();
+        materialFinishBox->setCurrentIndex(editingFinish());materialRoughness->setValue(m.roughness);
         materialGloss->setValue(100-m.roughness);materialMetalness->setValue(m.metalness);
         materialReflections->setValue(m.reflections);materialTransmission->setValue(m.transmission);
         materialIor->setValue(m.ior/100.0);
@@ -3040,11 +3237,11 @@ private:
         viewSync=false;
     }
     void syncColours(){
-        finishBox->setCurrentIndex(int(view->finish));
+        const QSignalBlocker blocker(finishBox);finishBox->setCurrentIndex(editingFinish());
         syncAdvancedMaterial();
         syncTextureControls();
         for(int i=0;i<int(ColourTarget::Count);++i){
-            auto target=ColourTarget(i);colourInspector->setColour(target,view->surface(target));
+            auto target=ColourTarget(i);colourInspector->setColour(target,editingColour(target));
         }
     }
 };

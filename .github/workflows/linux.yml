@@ -58,6 +58,8 @@ jobs:
         run: |
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --design-smoke artifacts/designs
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project tests/legacy-v3.rbsb3d --smoke artifacts/designs/legacy-v3.png
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project tests/legacy-v4.rbsb3d --smoke artifacts/designs/legacy-v4.png
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project artifacts/designs/independent-panel-surfaces.rbsb3d --smoke artifacts/designs/panel-fresh-process.png
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project artifacts/designs/design-saved.rbsb3d --smoke artifacts/designs/fresh-process.png
       - name: Native project save, reopen, edit and render round trip
         run: |

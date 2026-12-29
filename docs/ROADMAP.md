@@ -36,6 +36,10 @@ Add shared artwork-wide Undo/Redo across text and geometry, colour/material/text
 
 Five original left-rail design choices: free text, flat button lettering, raised board lettering, true letter-shaped through-holes, and open frame. Four original outline shapes, independent panel/bevel/frame dimensions and materials, retained editable text and textures, native schema-4 persistence (migrate schemas 1–3), undo/redo, shared preview/export mesh. Automated shape/mode, both cap holes, counter topology, mode selector, independent settings, alpha export, persistence and package QA. Do not copy third-party UI/icons or bundled shape assets. Physical GPU acceptance and owner review remain required.
 
+## Owner feedback (v0.6.0-dev2)
+
+Add a shared Properties target selector for Lettering and Panel / Frame. Expose independent extrusion, complete bevel profile/width, front/back/bevel/side/gradient colours, independent advanced material controls, and four panel texture slots. Preserve scene-wide background/lighting, text selection and older design geometry. Schema 5 retains both texture banks and migrates schema 4 exactly in editable appearance settings. Test both targets, non-mutating target navigation, actual dual-bank exports, Undo/Redo and portable save/reopen.
+
 ## QA policy
 
 Develop in feature branches and draft pull requests; CI is evidence, not a substitute for physical GPU acceptance. No merging release candidates or publishing production packages without owner approval. Track defects and distinguish implemented, tested, and pending features. Do not redistribute proprietary Xara assets.
