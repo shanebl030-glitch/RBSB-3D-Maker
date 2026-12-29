@@ -2,17 +2,21 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 2A — v0.2.6-dev
+## Stage 2A — v0.2.7-dev
 
 Development prototype, not a production release.
 
 - Real extruded glyph meshes with holes, shaped font runs, editable multiline text and independent font family, relative size, bold/italic styling on selected text.
-- Tracking, line spacing, alignment, 12 original bevel profiles (plus no bevel), adjustable width with topology protection, adaptive Bézier flattening, analytic side/bevel normals, continuous sharp-terminal normal transitions and refined bevel-ring sampling, Preview/High/Ultra geometry detail, independent front, back, bevel, extrusion and background colours with live in-panel saturation/value field, hue spectrum, RGB/HSV channels and hexadecimal entry.
+- Tracking, line spacing, alignment, 12 original bevel profiles (plus no bevel), adjustable bevel width (0.0–36.0) with automatic topology protection, adaptive Bézier flattening, analytic side/bevel normals, continuous sharp-terminal normal transitions and refined bevel-ring sampling, Preview/High/Ultra geometry detail, independent front, back, bevel, extrusion and background colours with live in-panel saturation/value field, hue spectrum, RGB/HSV channels and hexadecimal entry.
 - Canvas-first workspace with two compact top toolbars, original quick-tool rail, dockable and collapsible right properties inspector, dark/light themes, large automatic-fit OpenGL preview, rotation and zoom.
 - Experimental Xara 3D Maker XML `.x3d` import: editable characters and font runs, approximate size, colours, global depth, bevel and view angles. Missing fonts use the system fallback. Import warns about unsupported or approximate settings. This is not standard X3D scene import, and does not overwrite the source.
 - No production release; exact Xara appearance, mixed depths/materials, shadows, lighting, texture and animation import are pending.
 
 Not yet implemented: remaining bevel profiles, advanced materials, textures, editable lights, shadows, vector shape import, animation, native project files, app-wide undo, and vector/animation export.
+
+## Bevel width
+
+The Bevel profile Width slider is limited to 0.0–36.0. The mesh engine continues to protect thin strokes and letter openings at all settings. The applied width is shown as a simple readout without a persistent contour-protection warning; hover over the readout for details.
 
 ## Camera and framing
 
