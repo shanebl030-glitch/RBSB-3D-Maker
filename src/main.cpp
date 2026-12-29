@@ -392,6 +392,8 @@ void main(){
         const QByteArray shadowGLSL=R"(
 uniform sampler2DShadow shadowDepth;
 uniform float shadowRadius;
+uniform int shadowSamples;
+uniform vec3 shadowKernel[96];
 uniform float shadowOpacity;
 uniform vec3 shadowTint;
 float shadowCoverage(vec3 clip,float bias){
@@ -399,16 +401,30 @@ float shadowCoverage(vec3 clip,float bias){
     // Border depth is 1; clamp the receiver beyond the caster bounds so
     // an empty light ray stays lit even for a distant backdrop.
     float z=min(p.z-bias,.999999);
+    if(shadowRadius<=0.0)return z<=0.0?0.0:1.0-texture(shadowDepth,vec3(p.xy,z));
+    // Receiver-plane depth correction: a sloped board must not shadow
+    // itself merely because the soft kernel touches a different depth on
+    // that same plane. Use local screen derivatives in light space.
+    vec3 dx=dFdx(p),dy=dFdy(p);
     if(z<=0.0)return 0.0;
-    if(shadowRadius<=0.0)return 1.0-texture(shadowDepth,vec3(p.xy,z));
-    float sum=0.0,weight=0.0;
-    for(int y=-2;y<=2;++y)for(int x=-2;x<=2;++x){
-        vec2 d=vec2(x,y)*.5;
-        float w=exp(-1.7*dot(d,d));
-        sum+=w*(1.0-texture(shadowDepth,vec3(p.xy+d*shadowRadius,z)));
-        weight+=w;
+    float det=dx.x*dy.y-dx.y*dy.x;
+    vec2 slope=vec2(0);
+    if(abs(det)>1e-12){
+        slope=vec2(dx.z*dy.y-dy.z*dx.y,dx.x*dy.z-dy.x*dx.z)/det;
+        float mag=length(slope);
+        if(mag>8.0)slope*=8.0/mag;
     }
-    return sum/weight;
+    // A radially distributed Gaussian-weighted disk avoids stepped
+    // rectangular bands. Offsets are fixed in light space, tile invariant.
+    float sum=0.0,weight=0.0;
+    for(int i=0;i<shadowSamples;++i){
+        vec3 tap=shadowKernel[i];
+        vec2 offset=tap.xy*shadowRadius;
+        float reference=clamp(p.z+dot(slope,offset)-bias,0.0,.999999);
+        sum+=tap.z*(1.0-texture(shadowDepth,vec3(p.xy+offset,reference)));
+        weight+=tap.z;
+    }
+    return sum/max(weight,.00001);
 }
 )";
         const char *fs=R"(#version 330 core
@@ -929,6 +945,22 @@ private:
         glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,shadowReady?shadowTexture:0);glActiveTexture(GL_TEXTURE0);
         shader.setUniformValue("shadowDepth",4);
         shader.setUniformValue("shadowRadius",s.softness==0?0.f:.025f*s.softness/100.f);
+        if(shadowReady&&s.softness>0){
+            // Precalculate the Vogel disk once per quality, rather than
+            // calculating trigonometry for every raster fragment.
+            auto kernel=[](int count){
+                std::array<QVector3D,96> taps{};
+                for(int i=0;i<count;++i){
+                    const float r=std::sqrt((i+.5f)/count),a=i*2.39996323f;
+                    taps[size_t(i)]={r*std::cos(a),r*std::sin(a),std::exp(-2.f*r*r)};
+                }
+                return taps;
+            };
+            static const auto preview=kernel(48),exported=kernel(96);
+            const bool high=shadowSize>1024;
+            shader.setUniformValue("shadowSamples",high?96:48);
+            shader.setUniformValueArray("shadowKernel",(high?exported:preview).data(),high?96:48);
+        }
         shader.setUniformValue("shadowOpacity",s.opacity/100.f);
         shader.setUniformValue("shadowTint",QVector3D(s.colour.redF(),s.colour.greenF(),s.colour.blueF()));
     }
@@ -1211,7 +1243,7 @@ public:
         }
         designButtons[0]->setChecked(true);rail->addWidget(designGroup);rail->addSeparator();
         auto *group=new QActionGroup(this);group->setExclusive(true);
-        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures","Design"};
+        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures","Design","Shadows"};
         for(int i=0;i<names.size();++i){
             auto *a=rail->addAction(toolIcon(i),names[i]);a->setCheckable(true);group->addAction(a);quick.push_back(a);
             a->setToolTip(names[i]+" properties");connect(a,&QAction::triggered,this,[this,i]{selectInspector(i);});
@@ -1382,9 +1414,11 @@ public:
         auto *hint=new QLabel("Drag a numbered handle to aim its light. Hold Shift on a handle to switch front/rear; on empty space Shift makes rotation finer. Ctrl+left or middle/right drag moves artwork.");
         hint->setWordWrap(true);lightPanel->addWidget(hint);
         auto *resetLights=new QPushButton("Reset lighting");lightPanel->addWidget(resetLights);
-        auto *shadowHeading=new QLabel("Cast shadows");shadowHeading->setStyleSheet("font-weight: bold;");
-        lightPanel->addWidget(shadowHeading);
-        auto *shadowForm=new QFormLayout;lightPanel->addLayout(shadowForm);
+        lightPanel->addStretch();
+        auto *shadowScroll=new QScrollArea;shadowScroll->setFrameShape(QFrame::NoFrame);shadowScroll->setWidgetResizable(true);
+        auto *shadowWidget=new QWidget;auto *shadowPanel=new QVBoxLayout(shadowWidget);
+        shadowPanel->setContentsMargins(12,14,12,12);shadowPanel->setSpacing(12);shadowScroll->setWidget(shadowWidget);
+        auto *shadowForm=new QFormLayout;shadowPanel->addLayout(shadowForm);
         shadowEnabled=new QCheckBox("Enable cast shadows");shadowForm->addRow(shadowEnabled);
         shadowBackdrop=new QCheckBox("Cast onto background");shadowForm->addRow(shadowBackdrop);
         shadowColour=new QPushButton;shadowForm->addRow("Shadow colour",shadowColour);
@@ -1395,8 +1429,8 @@ public:
         shadowAzimuth=slider(shadowForm,"Azimuth °",-75,75,-32);
         shadowElevation=slider(shadowForm,"Elevation °",-75,75,28);
         auto *shadowHint=new QLabel("A separate directional shadow source casts from the actual 3D mesh, including onto boards and through holes. Background shadows retain alpha when exported.");
-        shadowHint->setWordWrap(true);lightPanel->addWidget(shadowHint);
-        auto *resetShadows=new QPushButton("Reset shadows");lightPanel->addWidget(resetShadows);lightPanel->addStretch();
+        shadowHint->setWordWrap(true);shadowPanel->addWidget(shadowHint);
+        auto *resetShadows=new QPushButton("Reset shadows");shadowPanel->addWidget(resetShadows);shadowPanel->addStretch();
         auto bindShadow=[&](QSlider *control,int ShadowSettings::*member){
             connect(control,&QSlider::valueChanged,this,[this,member](int value){
                 if(lightSync)return;
@@ -1616,6 +1650,7 @@ public:
         designPanel->addStretch();syncDesignControls();refreshObjectTarget();syncEditingTarget();
         connect(objectTarget,&QComboBox::currentIndexChanged,this,[this](int){syncEditingTarget();});
         refreshPartControls();
+        toolbox->addItem(shadowScroll,toolIcon(10),"Cast shadows");
         connect(toolbox,&QToolBox::currentChanged,this,[this](int i){
             if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
             view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());
@@ -2521,7 +2556,8 @@ public:
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
         if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output folder");
         auto path=[&](const QString &name){return QDir(folder).filePath(name);};
-        resize(1600,900);applyPreset(1,0);designButtons[0]->click();selectInspector(5);
+        resize(1600,900);applyPreset(1,0);designButtons[0]->click();selectInspector(10);
+        if(toolbox->currentIndex()!=10||!quick[10]->isChecked()||!shadowEnabled->isVisible())return fail("dedicated shadow inspector");
         handles->setChecked(false);view->finish=SurfaceFinish::Classic;view->background=QColor("#d9dce3");
         view->rx=5;view->ry=-12;view->rz=0;view->fit();settle();checkpointHistory();
         RasterOptions opt;opt.size={960,540};opt.transparent=true;opt.meshQuality=int(MeshQuality::Ultra);
@@ -2535,7 +2571,7 @@ public:
         if(nativeProjectState(captureProject())!=before||shadowEnabled->isChecked())return fail("shadow undo");
         redoAction->trigger();settle();
         if(nativeProjectState(captureProject())!=after||!shadowEnabled->isChecked())return fail("shadow redo");
-        shadowDistance->setValue(38);shadowAzimuth->setValue(-35);shadowElevation->setValue(23);
+        shadowDistance->setValue(24);shadowAzimuth->setValue(-35);shadowElevation->setValue(23);
         shadowOpacity->setValue(82);shadowSoftness->setValue(36);settle();
         const auto soft=view->renderExport(opt);
         if(!soft.error.isEmpty()||soft.image.isNull()||soft.image==plain.image)return fail("soft shadows");
@@ -2562,7 +2598,7 @@ public:
         for(int y=0;y<opt.size.height();++y)for(int x=0;x<opt.size.width();++x)
             if(qAlpha(plain.image.pixel(x,y))==0&&qAlpha(noBackdrop.image.pixel(x,y))>0)return fail("backdrop toggle alpha");
         // Board shadows must remain even with the backdrop disabled.
-        designButtons[2]->click();selectInspector(5);view->geometry.design.colour=QColor("#d9a750");
+        designButtons[2]->click();selectInspector(10);view->geometry.design.colour=QColor("#d9a750");
         view->geometry.design.finish=int(SurfaceFinish::Classic);view->color=QColor("#eae5d3");view->flank=QColor("#b4a38e");
         view->rebuild();view->fit();settle();shadowEnabled->setChecked(false);settle();
         const auto boardPlain=view->renderExport(opt);
@@ -2576,7 +2612,7 @@ public:
         }
         if(changedPixels<100)return fail("no cast shadow on opaque surfaces");
         if(!board.image.save(path("raised-board-shadow.png")))return fail("board evidence");
-        shadowBackdrop->setChecked(true);shadowAzimuth->setValue(-30);settle();
+        shadowBackdrop->setChecked(true);shadowAzimuth->setValue(-30);view->zoom=.78f;view->update();settle();
         // Tile partitions must not change the light projection / alpha.
         opt.size={1024,576};
         const auto tiledA=view->renderExport(opt,nullptr,256),tiledB=view->renderExport(opt,nullptr,512);
@@ -2587,6 +2623,19 @@ public:
             if(std::max({std::abs(qRed(a)-qRed(b)),std::abs(qGreen(a)-qGreen(b)),std::abs(qBlue(a)-qBlue(b)),std::abs(qAlpha(a)-qAlpha(b))})>12)++different;
         }
         if(different*1000>qint64(opt.size.width())*opt.size.height()*3)return fail("tiled shadow continuity");
+        const auto savedSoftness=shadowSoftness->value();
+        shadowSoftness->setValue(0);settle();
+        RasterOptions large=opt;large.size={7680,4320};
+        const auto shadow8k=view->renderExport(large);
+        if(!shadow8k.error.isEmpty()||shadow8k.image.size()!=large.size||shadow8k.samples<4||shadow8k.tiles<=1)
+            return fail("8K shadow export dimensions, tiles or AA");
+        qint64 alpha8k=0;
+        for(int y=0;y<large.size.height();y+=8)for(int x=0;x<large.size.width();x+=8){
+            const int a=qAlpha(shadow8k.image.pixel(x,y));if(a>0&&a<255)++alpha8k;
+        }
+        if(alpha8k<100)return fail("8K shadow alpha coverage");
+        if(!shadow8k.image.save(path("8k-hard-shadow.png")))return fail("8K shadow evidence");
+        shadowSoftness->setValue(savedSoftness);settle();
         const auto state=nativeProjectState(captureProject());
         const auto project=path("cast-shadows.rbsb3d");
         if(!saveNativeTo(project,false)||!openNative(project,false)||nativeProjectState(captureProject())!=state||
@@ -3636,6 +3685,7 @@ private:
         case 1:{QPolygonF cube({QPointF(24,5),{40,14},{40,33},{24,43},{8,33},{8,14},{24,5}});p.drawPolyline(cube);p.drawLine(8,14,24,24);p.drawLine(40,14,24,24);p.drawLine(24,24,24,43);break;}
         case 2:{QPolygonF a({QPointF(5,15),{15,5},{33,5},{43,15},{43,33},{33,43},{15,43},{5,33},{5,15}});p.drawPolyline(a);p.drawRect(15,15,18,18);break;}
         case 3:{p.setBrush(QColor("#38bfd8"));p.drawEllipse(QPointF(17,18),9,9);p.setBrush(QColor("#f3b76c"));p.drawEllipse(QPointF(31,18),9,9);p.setBrush(QColor("#c9a3ed"));p.drawEllipse(QPointF(24,31),9,9);break;}
+        case 10:{p.setBrush(QColor("#327282"));p.drawEllipse(QRectF(17,23,27,17));p.setBrush(QColor("#38bfd8"));p.drawEllipse(QRectF(5,8,25,20));break;}
         case 8:{p.drawRect(7,7,34,34);p.drawLine(7,19,41,19);p.drawLine(7,30,41,30);p.drawLine(19,7,19,41);p.drawLine(30,7,30,41);break;}
         case 7:{p.drawEllipse(QRectF(7,7,34,34));p.drawArc(QRectF(10,10,28,28),25*16,145*16);p.drawLine(23,9,23,39);break;}
         case 6:{p.drawRect(8,9,32,30);p.drawLine(16,6,16,42);p.drawLine(32,6,32,42);p.drawLine(4,18,43,18);p.drawLine(4,30,43,30);break;}
