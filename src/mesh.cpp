@@ -546,6 +546,20 @@ double area(const Paths &p){double total=0;for(const auto &c:p)total+=Area(c);re
 
 // Profile functions describe the shoulder-to-face height at normalized inset t.
 // All are original, monotone curves; sharp profiles use deliberate slope changes.
+// The final nine cross sections are original faceted profiles. Knots are
+// exact mesh stops, so their distinct shoulders stay crisp at every quality.
+using KnotProfile=std::array<std::pair<double,double>,5>;
+static const std::array<KnotProfile,9> facetProfiles={{
+    {{{0,0},{.16,.47},{.49,.67},{.81,.88},{1,1}}},
+    {{{0,0},{.22,.11},{.43,.63},{.86,.85},{1,1}}},
+    {{{0,0},{.12,.07},{.51,.23},{.76,.83},{1,1}}},
+    {{{0,0},{.26,.35},{.50,.47},{.74,.82},{1,1}}},
+    {{{0,0},{.10,.35},{.31,.43},{.88,.89},{1,1}}},
+    {{{0,0},{.30,.18},{.53,.72},{.79,.83},{1,1}}},
+    {{{0,0},{.14,.19},{.44,.31},{.69,.90},{1,1}}},
+    {{{0,0},{.20,.40},{.58,.55},{.78,.91},{1,1}}},
+    {{{0,0},{.31,.08},{.60,.46},{.91,.93},{1,1}}}
+}};
 double profileHeight(int profile,double t){
     t=std::clamp(t,0.0,1.0);
     switch(profile){
@@ -561,7 +575,28 @@ double profileHeight(int profile,double t){
     case 10:return t<.25?t*.25:(t<.75?.0625+(t-.25)*1.75:.9375+(t-.75)*.25);
     case 11:return (1-std::cos(pi*t))/2;
     case 12:return .55*t+.45*std::pow(t,4);
-    default:return t;
+    case 13:return std::sin(t*pi/2);
+    case 14:return 1-std::cos(t*pi/2);
+    case 15:return t*t*t;
+    case 16:return 1-std::pow(1-t,3);
+    case 17:return t*t*(2-t);
+    case 18:return 1-(1-t)*(1-t)*(1+t);
+    case 19:return t*t*t*(10+t*(-15+6*t));
+    case 20:return .5*t+.5*t*t*(3-2*t);
+    case 21:return std::pow(t,5);
+    case 22:return 1-std::pow(1-t,5);
+    case 23:{double a=t*t*t,b=std::pow(1-t,3);return a/(a+b);}
+    case 24:{double a=t*t,b=(1-t)*(1-t);return a/(a+b);}
+    default:{
+        if(profile>=25&&profile<=33){
+            const auto &knots=facetProfiles[size_t(profile-25)];
+            for(size_t i=1;i<knots.size();++i)if(t<=knots[i].first){
+                const auto [x0,y0]=knots[i-1];const auto [x1,y1]=knots[i];
+                return y0+(y1-y0)*(t-x0)/(x1-x0);
+            }
+        }
+        return t;
+    }
     }
 }
 double profileDerivative(int p,double t,double segmentSlope){
@@ -573,10 +608,20 @@ double profileDerivative(int p,double t,double segmentSlope){
     case 6:return .3+1.4*(1-t);
     case 11:return .5*pi*std::sin(pi*t);
     case 12:return .55+1.8*t*t*t;
-    default:return segmentSlope; // linear or intentional hard profile break
+    default:
+        if(p>=13&&p<=24){
+            const double a=std::max(0.0,t-.00001),b=std::min(1.0,t+.00001);
+            return (profileHeight(p,b)-profileHeight(p,a))/(b-a);
+        }
+        return segmentSlope; // linear or intentional hard profile break
     }
 }
 std::vector<double> profileStops(int p,MeshQuality quality,float width){
+    if(p>=25&&p<=33){
+        std::vector<double> stops;
+        for(auto k:facetProfiles[size_t(p-25)])stops.push_back(k.first);
+        return stops;
+    }
     switch(p){
     case 0:case 1:return {0,1};
     case 7:return {0,.35,1};
@@ -649,11 +694,19 @@ Paths flattenPath(const QPainterPath &path,const QRectF &bounds,MeshQuality qual
 size_t outlineCount(const Paths &paths){
     size_t n=0;for(const auto &p:paths)n+=p.size();return n;
 }
-QPainterPath shapedText(const QString &text,QFont font,const MeshOptions &options){
+struct ShapedPart {PartStyle style;QPainterPath path;};
+std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOptions &options){
     font.setPixelSize(180);
     font.setLetterSpacing(QFont::PercentageSpacing,options.tracking);
     QFontMetricsF fm(font);
-    QPainterPath path;path.setFillRule(Qt::WindingFill);
+    std::vector<ShapedPart> parts;
+    std::vector<PartStyle> styles(size_t(text.size()));
+    for(const auto &r:options.runs)for(int k=std::max(0,r.start);k<std::min(int(text.size()),r.start+r.length);++k)styles[size_t(k)]=r.part;
+    const bool mixed=std::any_of(styles.begin(),styles.end(),[](const auto &p){return p.overridden();});
+    auto group=[&](const PartStyle &style)->QPainterPath&{
+        for(auto &p:parts)if(p.style==style)return p.path;
+        parts.push_back({style,{}});parts.back().path.setFillRule(Qt::WindingFill);return parts.back().path;
+    };
     qreal y=0;int lineStart=0;
     for(const auto &lineText:text.split('\n')){
         if(!lineText.isEmpty()){
@@ -680,21 +733,39 @@ QPainterPath shapedText(const QString &text,QFont font,const MeshOptions &option
             if(line.isValid()){
                 const qreal width=line.naturalTextWidth();
                 qreal anchor=options.align==TextAlign::Left?0:options.align==TextAlign::Right?-width:-width/2;
-                for(const auto &run:layout.glyphRuns()){
-                    const auto glyphs=run.glyphIndexes();const auto positions=run.positions();
-                    const auto raw=run.rawFont();
-                    for(qsizetype i=0;i<std::min(glyphs.size(),positions.size());++i){
-                        auto p=raw.pathForGlyph(glyphs[i]);
-                        QTransform tr;tr.translate(positions[i].x()+anchor,positions[i].y()+y);
-                        path.addPath(tr.map(p));
+                // Layout is shaped once for each complete line. Extract ranges
+                // from that layout rather than independently typesetting letters.
+                // Shared ligature glyphs belong to the first logical range.
+                struct Seen { QRawFont font; quint32 glyph; QPointF pos; int segment; };
+                std::vector<Seen> seen;
+                auto append=[&](const QList<QGlyphRun> &glyphRuns,const PartStyle &style,int segment){
+                    auto &path=group(style);
+                    for(const auto &run:glyphRuns){
+                        const auto glyphs=run.glyphIndexes();const auto positions=run.positions();
+                        const auto raw=run.rawFont();
+                        for(qsizetype i=0;i<std::min(glyphs.size(),positions.size());++i){
+                            if(mixed&&std::any_of(seen.begin(),seen.end(),[&](const Seen &g){
+                                return g.segment!=segment&&g.glyph==glyphs[i]&&g.pos==positions[i]&&g.font==raw;
+                            }))continue;
+                            if(mixed)seen.push_back({raw,glyphs[i],positions[i],segment});
+                            auto p=raw.pathForGlyph(glyphs[i]);
+                            QTransform tr;tr.translate(positions[i].x()+anchor,positions[i].y()+y);
+                            path.addPath(tr.map(p));
+                        }
                     }
+                };
+                if(!mixed)append(layout.glyphRuns(),{},0);
+                else for(int begin=0;begin<int(lineText.size());){
+                    const auto &style=styles[size_t(lineStart+begin)];int end=begin+1;
+                    while(end<int(lineText.size())&&styles[size_t(lineStart+end)]==style)++end;
+                    append(layout.glyphRuns(begin,end-begin),style,begin);begin=end;
                 }
             }
         }
         y+=fm.lineSpacing()*options.lineSpacing/100;
         lineStart+=int(lineText.size())+1;
     }
-    return path;
+    return parts;
 }
 }
 // A direct regression for the original nearest-edge discontinuity. Two
@@ -715,24 +786,14 @@ bool bevelFieldRegression(){
 QStringList bevelProfiles(){
     return {"None","Classic chamfer","Rounded edge","Concave cove","Soft ogee","Rising curve",
             "Soft shoulder","Double-cut crown","Double-cut foot","Raised shoulder","Central ridge",
-            "Sinusoidal","Steep inner lip"};
+            "Sinusoidal","Steep inner lip",
+            "Silk dome","Silk cove","Cubic rise","Cubic shoulder","Soft ramp","Reverse ramp",
+            "Sculpted S","Gentle S","Deep sweep","Broad shoulder","Crown roll","Satin roll",
+            "Faceted fan","Inset crown","Deep facet","Split ridge","Narrow shoulder","Raised facet",
+            "Inner prism","Fine crown","Long facet"};
 }
-MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions &o){
-    MeshResult result;
-    if(text.trimmed().isEmpty()||text.size()>2000||!std::isfinite(o.depth)||o.depth<=0||o.depth>3||
-       !std::isfinite(o.bevelWidth)||o.bevelWidth<0||!std::isfinite(o.tracking)||o.tracking<50||o.tracking>200||
-       !std::isfinite(o.lineSpacing)||o.lineSpacing<50||o.lineSpacing>250||o.profile<0||o.profile>=bevelProfiles().size())return result;
-    const auto path=shapedText(text,font,o);const auto bounds=path.boundingRect();
-    if(bounds.isEmpty())return result;
-    auto quality=MeshQuality(std::clamp(int(o.quality),0,2));
-    auto input=flattenPath(path,bounds,quality);
-    // Bound the cost of very long headlines without silently losing the
-    // selected setting: effectiveQuality is surfaced by the workspace.
-    const size_t budget=o.profile&&o.bevelWidth>0?24000:100000;
-    while(outlineCount(input)>budget&&quality!=MeshQuality::Preview){
-        quality=MeshQuality(int(quality)-1);input=flattenPath(path,bounds,quality);
-    }
-    result.effectiveQuality=quality;
+static MeshResult buildPart(const Paths &input,const MeshOptions &o,MeshQuality quality){
+    MeshResult result;result.effectiveQuality=quality;
     Paths base;
     Clipper unioner;unioner.AddPaths(input,ptSubject,true);
     if(!unioner.Execute(ctUnion,base,pftNonZero,pftNonZero)||base.empty())return result;
@@ -782,4 +843,47 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         walls(base,top,result.vertices);return result;
     }
     result.effectiveBevel=w;return result;
+}
+MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions &o){
+    MeshResult result;
+    if(text.trimmed().isEmpty()||text.size()>2000||!std::isfinite(o.depth)||o.depth<=0||o.depth>3||
+       !std::isfinite(o.bevelWidth)||o.bevelWidth<0||!std::isfinite(o.tracking)||o.tracking<50||o.tracking>200||
+       !std::isfinite(o.lineSpacing)||o.lineSpacing<50||o.lineSpacing>250||o.profile<0||o.profile>=bevelProfiles().size())return result;
+    const auto parts=shapedText(text,font,o);
+    QRectF bounds;bool anyBevel=false;
+    for(const auto &p:parts){
+        if(p.path.isEmpty())continue;
+        bounds=bounds.united(p.path.boundingRect());
+        int profile=p.style.profile>=0?p.style.profile:o.profile;
+        float width=p.style.width>=0?p.style.width/1000.f:o.bevelWidth;
+        anyBevel=anyBevel||(profile>0&&width>0);
+    }
+    if(bounds.isEmpty())return result;
+    auto quality=MeshQuality(std::clamp(int(o.quality),0,2));
+    std::vector<Paths> inputs;
+    const size_t budget=anyBevel?24000:100000;
+    for(;;){
+        size_t total=0;inputs.clear();
+        for(const auto &p:parts){inputs.push_back(flattenPath(p.path,bounds,quality));total+=outlineCount(inputs.back());}
+        if(total<=budget||quality==MeshQuality::Preview)break;
+        quality=MeshQuality(int(quality)-1);
+    }
+    result.effectiveQuality=quality;bool first=true;
+    for(size_t i=0;i<parts.size();++i){
+        if(inputs[i].empty())continue;
+        const auto &style=parts[i].style;
+        MeshOptions part;part.depth=style.depth>0?std::clamp(style.depth,1,100)/100.f:o.depth;
+        part.profile=style.profile>=0?std::clamp(style.profile,0,int(bevelProfiles().size())-1):o.profile;
+        part.bevelWidth=style.width>=0?std::clamp(style.width,0,36)/1000.f:o.bevelWidth;
+        auto mesh=buildPart(inputs[i],part,quality);
+        if(mesh.vertices.empty())return {};
+        // Preserve a common centred XY layout but independently extrude around
+        // the same midplane; shader uniforms are assigned per draw batch.
+        if(result.vertices.size()+mesh.vertices.size()>8000000)return {};
+        result.batches.push_back({result.vertices.size(),mesh.vertices.size(),part.depth,mesh.effectiveBevel,part.profile,style});
+        result.vertices.insert(result.vertices.end(),mesh.vertices.begin(),mesh.vertices.end());
+        result.outlineVertices+=mesh.outlineVertices;result.bevelBands+=mesh.bevelBands;result.pairedBevelBands+=mesh.pairedBevelBands;
+        result.effectiveBevel=first?mesh.effectiveBevel:std::min(result.effectiveBevel,mesh.effectiveBevel);first=false;
+    }
+    return result;
 }

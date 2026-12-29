@@ -63,14 +63,14 @@ int bevelTest(){
         profiles.insert(heights);
     }
     // Stepped profiles can share elevations but their cross sections differ.
-    if(profiles.size()<10)return fail("Insufficient distinct bevel cross sections");
+    if(bevelProfiles().size()!=34||profiles.size()<31)return fail("Insufficient distinct bevel cross sections");
     o.profile=2;o.bevelWidth=.20f;
     auto narrow=makeTextMesh("i8@R",QFont("DejaVu Sans"),o);
     if(!valid(narrow.vertices)||narrow.effectiveBevel>o.bevelWidth)return fail("Narrow letter clamp");
     o.bevelWidth=.02f;o.depth=.01f;auto shallow=makeTextMesh("B",f,o);
     if(!valid(shallow.vertices))return fail("Shallow bevel");
     for(const auto &v:shallow.vertices)if(std::abs(v.pz)>.00501f)return fail("Bevel extends beyond depth");
-    qInfo()<<"12 bevel profiles, valid normals, front/back/walls, O hole, narrow contours and shallow extrusion passed";
+    qInfo()<<bevelProfiles().size()-1<<"bevel profiles, valid normals, front/back/walls, O hole, narrow contours and shallow extrusion passed; distinct cross sections"<<profiles.size();
     return 0;
 }
 int typographyTest(){
@@ -190,5 +190,51 @@ int smoothTest(){
     qInfo()<<"Adaptive outline points Preview/High/Ultra:"<<draft.outlineVertices<<high.outlineVertices<<ultra.outlineVertices
            <<"; rounded wall normal dot:"<<roundDot<<"; sharp wall dot:"<<sharpDot<<"; rounded bevel dot:"<<bevelDot
            <<"; corner bevel dot:"<<cornerBevelDot<<"; maximum projected bevel area error:"<<maxAreaError<<"; total test milliseconds:"<<timer.elapsed();
+    return 0;
+}
+
+int partTest(){
+    QFont font("DejaVu Sans",12,QFont::Bold);
+    MeshOptions o;o.depth=.25f;o.profile=0;
+    const auto ordinary=makeTextMesh("OO",font,o);
+    if(!valid(ordinary.vertices)||ordinary.batches.size()!=1)return fail("Single batch regression");
+    o.runs={{0,1,font.family(),100,true,false},{1,1,font.family(),100,true,false}};
+    auto &a=o.runs[0].part;auto &b=o.runs[1].part;
+    a.depth=40;a.width=0;a.profile=0;a.colours[0]=QColor("#cc2020");
+    b.depth=10;b.width=0;b.profile=0;b.finish=6;b.colours[0]=QColor("#3030df");
+    const auto mixed=makeTextMesh("OO",font,o);
+    if(!valid(mixed.vertices)||mixed.batches.size()!=2)return fail("Independent batches");
+    size_t n=0;float left=1e5f,right=-1e5f;
+    for(size_t i=0;i<mixed.batches.size();++i){
+        const auto &m=mixed.batches[i];
+        if(m.first!=n||!m.count||m.count%3||m.first+m.count>mixed.vertices.size()||m.style!=(i?b:a))
+            return fail("Batch material or draw range");
+        float minZ=1e5f,maxZ=-1e5f,minX=1e5f,maxX=-1e5f;
+        for(size_t k=m.first;k<m.first+m.count;++k){
+            const auto v=mixed.vertices[k];minZ=std::min(minZ,v.pz);maxZ=std::max(maxZ,v.pz);
+            minX=std::min(minX,v.px);maxX=std::max(maxX,v.px);
+        }
+        const float expected=i?.05f:.20f;
+        if(std::abs(minZ+expected)>.00001f||std::abs(maxZ-expected)>.00001f)return fail("Independent extrusion depth");
+        if((i==0&&maxX>=0)||(i==1&&minX<=0))return fail("Text positions changed");
+        left=std::min(left,minX);right=std::max(right,maxX);n+=m.count;
+    }
+    const auto whole=bounds(ordinary.vertices);
+    if(n!=mixed.vertices.size()||std::abs(left-whole.left)>.00001f||std::abs(right-whole.right)>.00001f)
+        return fail("Shared layout or lost geometry");
+    a.profile=2;a.width=28;b.profile=33;b.width=8;
+    const auto bevelled=makeTextMesh("OO",font,o);
+    if(!valid(bevelled.vertices)||bevelled.batches.size()!=2||
+       bevelled.batches[0].effectiveBevel<=0||bevelled.batches[1].effectiveBevel<=0||
+       bevelled.batches[0].effectiveBevel> .028001f||bevelled.batches[1].effectiveBevel>.008001f||
+       bevelled.batches[0].profile!=2||bevelled.batches[1].profile!=33)return fail("Independent bevels");
+    a=PartStyle{};b=PartStyle{};
+    if(makeTextMesh("OO",font,o).batches.size()!=1)return fail("Clear overrides restores single batch");
+    // Unicode with a selected range, including joining and shared ligatures.
+    o.runs={{0,1,font.family(),100,true,false}};o.runs[0].part.depth=10;
+    for(const auto &word:{QString::fromUtf8(u8"office"),QString::fromUtf8(u8"سلام"),QString::fromUtf8(u8"Á café")}){
+        const auto mesh=makeTextMesh(word,font,o);if(!valid(mesh.vertices))return fail("Styled Unicode mesh");
+    }
+    qInfo()<<"Independent parts: depth, profile, bevel width, material assignment, shared layout, reset and Unicode passed.";
     return 0;
 }

@@ -19,7 +19,7 @@
 #include <algorithm>
 
 QStringList surfaceFinishNames(){
-    return {"Classic", "Studio metal", "Gradient", "Iridescent", "Gloss enamel", "Satin metal"};
+    return {"Classic", "Studio metal", "Gradient", "Iridescent", "Gloss enamel", "Satin metal", "Matte"};
 }
 QString presetCategory(const StylePreset &p){
     switch(p.look.finish){
@@ -120,8 +120,13 @@ std::vector<TextStyleRun> presetRuns(const StylePreset &p){
     if(p.subtitleFamily.isEmpty())return {};
     const int newline=int(p.sample.indexOf('\n'));
     if(newline<0)return {};
-    return {{0,newline+1,p.family,100,p.bold,p.italic},
+    std::vector<TextStyleRun> runs{{0,newline+1,p.family,100,p.bold,p.italic},
             {newline+1,int(p.sample.size())-newline-1,p.subtitleFamily,p.subtitleSize,true,false}};
+    // Keep the main headline thick and rounded, while the small slogan has
+    // its own proportionate depth and bevel rather than restricting both.
+    runs[0].part.depth=18;runs[0].part.width=20;
+    runs[1].part.depth=4;runs[1].part.width=4;
+    return runs;
 }
 MeshOptions presetMesh(const StylePreset &p){
     MeshOptions m;m.depth=p.depth/100.f;m.profile=p.profile;m.bevelWidth=p.width/1000.f;

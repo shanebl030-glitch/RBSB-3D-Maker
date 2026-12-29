@@ -2,23 +2,35 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
-## Stage 2A — v0.2.9-dev
+## Stage 3A — v0.3.3-dev
 
 Development prototype, not a production release.
 
 - Real extruded glyph meshes with holes, shaped font runs, editable multiline text and independent font family, relative size, bold/italic styling on selected text.
-- Tracking, line spacing, alignment, 12 original bevel profiles (plus no bevel), adjustable bevel width (0.0–36.0) with automatic topology protection, adaptive Bézier flattening, analytic side/bevel normals, continuous sharp-terminal normal transitions and refined bevel-ring sampling, Preview/High/Ultra geometry detail, independent front, back, bevel, extrusion and background colours with live in-panel saturation/value field, hue spectrum, RGB/HSV channels and hexadecimal entry.
+- Tracking, line spacing, alignment, 33 original bevel profiles (plus no bevel), adjustable bevel width (0.0–36.0) with automatic topology protection, adaptive Bézier flattening, analytic side/bevel normals, continuous sharp-terminal normal transitions and refined bevel-ring sampling, Preview/High/Ultra geometry detail, independent front, back, bevel, extrusion and background colours with live in-panel saturation/value field, hue spectrum, RGB/HSV channels and hexadecimal entry.
 - Canvas-first workspace with two compact top toolbars, original quick-tool rail, dockable and collapsible right properties inspector, dark/light themes, large automatic-fit OpenGL preview, rotation and zoom.
 - Experimental Xara 3D Maker XML `.x3d` import: editable characters and font runs, approximate size, colours, global depth, bevel and view angles. Missing fonts use the system fallback. Import warns about unsupported or approximate settings. This is not standard X3D scene import, and does not overwrite the source.
-- No production release; exact Xara appearance, mixed depths/materials, shadows, imported lighting, texture and animation import are pending.
+- No production release; exact Xara appearance, imported mixed depths/materials, shadows, imported lighting, texture and animation import are pending.
 
-Not yet implemented: remaining bevel profiles, full physically based materials and true refraction, textures, cast shadows, vector shape import, animation, native project files, app-wide undo, and vector/animation export.
+Not yet implemented: full physically based materials and true refraction, textures, cast shadows, vector shape import, animation, app-wide undo, and vector/animation export.
+
+## Editable project files
+
+Use **File → New project** (Ctrl+N), **Open project** (Ctrl+O), **Save project** (Ctrl+S), and **Save project as** (Ctrl+Shift+S). Native `.rbsb3d` files contain versioned JSON with the complete supported editable artwork: text and UTF-16 style runs, fonts/relative size/bold/italic, tracking/line spacing/alignment, mesh quality, default and per-part geometry, exact RGBA colours, material finishes, three-light rig, rotation, fit-reference orientation, zoom and canvas offsets. Fonts are referenced by name, not embedded, and absent fonts use the system fallback. Native projects are distinct from exported raster images. File-manager MIME association and command-line `--open-project path.rbsb3d` are supported.
+
+Save writes atomically without direct-write fallback. Opening validates format, schema version, bounds and character runs before replacing the active design; malformed, oversized (over 16 MiB or 20,000 UTF-16 text units) and newer-version files are rejected. Mesh rendering still has its existing 2,000-unit limit. Dirty-state protection covers text, styles, lighting, colour, geometry and camera changes; New/Open/Import/Quit ask to Save, Discard or Cancel when changes are unsaved. **File → Import Xara project** remains experimental, and imported artwork saves to a new native file without modifying the original .x3d. Unsaved crash recovery/autosave and future asset embedding are not yet implemented.
+
+## Selection properties
+
+Select text in the Text editing panel, then open **Selection** on the left rail. Set per-selection depth (1–100), bevel profile, width (0–36), finish and independent front, extrusion, bevel, back or gradient-end colour. Each property can inherit the artwork defaults; clearing the selection's overrides does not change its fonts or characters. Unselected text cannot be modified by these controls. **Extrude** now automatically targets the highlighted text, including single letters and mixed-depth selections, with a scope label and an inherited-depth reset. With nothing highlighted, the same slider changes the artwork default; existing explicit depth overrides are preserved. Bevel and Surface colours still provide whole-artwork defaults. Text shape is generated in one layout, preserving the relative positions of glyphs; a shared ligature is treated as a single visual glyph. Independent parts share the same centre plane. The Heritage Gold template now gives the headline and slogan separate depth and bevel proportions.
+
+The 33 original bevel profiles include smooth and faceted cross sections. The new matte finish suppresses specular reflection; true glass transmission, physically based roughness, texture mapping and shadows remain pending. The native project format preserves supported material and geometry settings along with editable text runs.
 
 ## Templates and finishes
 
 Open **File → Templates** (Ctrl+Shift+T) or the Templates toolbar button for 25 original, editable preset styles across Metals, Gradients, Iridescent, Enamel and Classic. Search by name or category, or scroll the gallery. Thumbnails are rendered locally by the same OpenGL engine used for image export; no downloaded images or reference artwork are embedded.
 
-Choose whether to keep text and font styling, keep the text with the template's font, or start with the template sample (restoring its standard layout and High mesh quality). Applying changes material, colours, extrusion, bevel, lighting and camera; Cancel leaves the document unchanged. All controls remain editable. **Surface colours → Finish** selects Classic, Studio metal, Gradient, Iridescent, Gloss enamel or Satin metal. For Gradient and Gloss, Front face and Gradient end are the two colour stops. Other surfaces keep their independent colours. The new finishes use procedural studio reflections and colour effects, not a physical environment map; Prism is an opaque iridescent look, not true transmissive glass. Floor reflections, cast shadows and full environmental lighting remain future features.
+Choose whether to keep text and font styling, keep the text with the template's font, or start with the template sample (restoring its standard layout and High mesh quality). Applying changes material, colours, extrusion, bevel, lighting and camera; Cancel leaves the document unchanged. All controls remain editable. **Surface colours → Finish** selects Classic, Studio metal, Gradient, Iridescent, Gloss enamel Satin metal or Matte. For Gradient and Gloss, Front face and Gradient end are the two colour stops. Other surfaces keep their independent colours. The new finishes use procedural studio reflections and colour effects, not a physical environment map; Prism is an opaque iridescent look, not true transmissive glass. Floor reflections, cast shadows and full environmental lighting remain future features.
 
 **RBSB Heritage Gold** pairs a satin gold face with polished bronze bevel and walls, warm lighting and a black background. Its editable two-line sample uses Comic Sans MS and Cooper Black when installed, with DejaVu fallbacks; no proprietary fonts are bundled.
 
@@ -34,7 +46,7 @@ The Bevel profile Width slider is limited to 0.0–36.0. The mesh engine continu
 
 ## Camera and framing
 
-Rotation (mouse drag or the Tilt, Turn and Roll sliders) keeps the orthographic camera scale and zoom fixed. Natural 3D foreshortening is preserved; spinning the artwork no longer automatically enlarges it. **Fit artwork** explicitly reframes at the current angle, and **Reset view** restores the default angle and framing. A later rotation from a tightly fitted side view may extend beyond the viewport; zoom out or use Fit artwork again. Resizing the viewport adapts the stored fit reference to the new aspect ratio.
+Rotation (left drag or the Tilt, Turn and Roll controls) keeps the orthographic camera scale and zoom fixed. Natural 3D foreshortening is preserved; spinning the artwork no longer automatically enlarges it. **Fit artwork** explicitly reframes at the current angle, and **Reset view** restores the default angle and framing. A later rotation from a tightly fitted side view may extend beyond the viewport; zoom out or use Fit artwork again. Resizing the viewport adapts the stored fit reference to the new aspect ratio. Normal mouse rotation is 0.25° per logical pixel; hold Shift while dragging for 0.025° precision. Enter any X/Y/Z angle to two decimal places in View settings. Pan the artwork with middle/right drag or Ctrl+left drag, with Shift for tenfold finer movement. Horizontal and Vertical offsets are percentages of canvas width and height (positive right/down), editable to two decimal places. Centre artwork clears only the pan, while Fit and Reset clear pan and zoom. Light handles still use Shift to switch hemisphere. Panning is a composition/view offset, not a per-glyph geometry transformation.
 
 ## Image export
 
@@ -42,9 +54,9 @@ Choose **File → Export image** (Ctrl+E), or the Export image toolbar button. R
 
 - PNG, JPEG, WebP, TIFF and BMP. PNG, WebP and TIFF support transparent backgrounds; JPEG and BMP use the current canvas background.
 - Full HD, 4K, square and 8K presets, plus custom dimensions from 64 to 8192 pixels per side (33,554,432 pixels total). Actual maximum depends on available graphics hardware and memory.
-- Fit all artwork independently or use the editor's fixed fit reference and current zoom, retaining the current rotation and material colours.
+- Fit all artwork independently or use the editor's fixed fit reference and current zoom, retaining the current rotation and material colours. Current-view export retains the relative pan; Fit-all export centres the artwork.
 - Match the editor mesh quality or select High/Ultra independently; JPEG/WebP quality and optional multisampling. Multisampling is reduced for very large renders or hardware limits. Image encoding is local and the file is saved atomically.
-- This exports a flat raster image, not an editable native project. Native project save and additional export types are separate stages.
+- This exports a flat raster image, not an editable native project. Use Save project for editable native files; additional export types remain future work.
 
 ## Build on Linux Mint
 

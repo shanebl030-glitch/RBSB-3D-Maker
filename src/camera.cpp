@@ -26,7 +26,7 @@ Bounds projectedBounds(QVector3D low,QVector3D high,const QMatrix4x4 &rotation){
 }
 }
 CameraFrame makeCameraFrame(QVector3D minCorner,QVector3D maxCorner,
-                            QVector3D angles,QVector3D fitAngles,QSize pixels,float zoom){
+                            QVector3D angles,QVector3D fitAngles,QSize pixels,float zoom,QPointF pan){
     const float width=float(std::max(1,pixels.width())),height=float(std::max(1,pixels.height()));
     const float aspect=width/height;
     CameraFrame frame;
@@ -40,8 +40,11 @@ CameraFrame makeCameraFrame(QVector3D minCorner,QVector3D maxCorner,
     frame.pixelsPerUnit=height/(2*frame.halfHeight);
     const auto center=(current.low+current.high)*.5f;
     // Depth precision adapts to the current orientation. X/Y scale does not.
-    frame.projection.ortho(center.x()-frame.halfHeight*aspect,center.x()+frame.halfHeight*aspect,
-        center.y()-frame.halfHeight,center.y()+frame.halfHeight,-current.high.z()-.05f,-current.low.z()+.05f);
+    // Pan is a screen-relative offset, independent of zoom, orientation and aspect.
+    const float cx=center.x()-float(pan.x())*2*frame.halfHeight*aspect;
+    const float cy=center.y()+float(pan.y())*2*frame.halfHeight;
+    frame.projection.ortho(cx-frame.halfHeight*aspect,cx+frame.halfHeight*aspect,
+        cy-frame.halfHeight,cy+frame.halfHeight,-current.high.z()-.05f,-current.low.z()+.05f);
     return frame;
 }
 int cameraMathTest(){
@@ -66,6 +69,13 @@ int cameraMathTest(){
                 const auto v=c.projection.map(c.model.map(QVector3D(i&1?lo.x():hi.x(),i&2?lo.y():hi.y(),i&4?lo.z():hi.z())));
                 if(v.z()<-1.00001f||v.z()>1.00001f)return fail("rotation caused depth clipping");
             }
+            const auto positioned=makeCameraFrame(lo,hi,angles,ref,size,1,QPointF(.125,-.075));
+            const auto shifted=positioned.projection.map(positioned.model.map(centre));
+            if(std::abs(shifted.x()-.25f)>1e-5f||std::abs(shifted.y()-.15f)>1e-5f||
+               std::abs(positioned.pixelsPerUnit-c.pixelsPerUnit)>1e-5f)return fail("pan changed scale or incorrect offset");
+            const auto positionedZoom=makeCameraFrame(lo,hi,angles,ref,size,1.25f,QPointF(.125,-.075));
+            const auto zoomShift=positionedZoom.projection.map(positionedZoom.model.map(centre));
+            if(std::abs(zoomShift.x()-.25f)>1e-5f||std::abs(zoomShift.y()-.15f)>1e-5f)return fail("zoom moved pan anchor");
             const auto zoomed=makeCameraFrame(lo,hi,angles,ref,size,1.25f);
             if(std::abs(zoomed.pixelsPerUnit/base.pixelsPerUnit-1.25f)>1e-5f)return fail("explicit zoom scale");
         }
@@ -75,6 +85,6 @@ int cameraMathTest(){
     const auto fixed=makeCameraFrame(lo,hi,side,ref,wide,1);
     const auto refitted=makeCameraFrame(lo,hi,side,side,wide,1);
     if(refitted.pixelsPerUnit<=fixed.pixelsPerUnit*1.05f)return fail("explicit fit did not reframe skinny side");
-    qInfo()<<"Camera math passed: orbit scale, aspect, pivot, depth, zoom and explicit fit";
+    qInfo()<<"Camera math passed: orbit scale, aspect, pivot, depth, zoom, pan and explicit fit";
     return 0;
 }

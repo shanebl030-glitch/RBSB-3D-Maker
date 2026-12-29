@@ -5,6 +5,7 @@
 #include "image_export.h"
 #include "camera.h"
 #include "style_presets.h"
+#include "project_io.h"
 #include <QApplication>
 #include <QMainWindow>
 #include <QOpenGLWidget>
@@ -50,6 +51,7 @@
 #include <QPolygonF>
 #include <QLineF>
 #include <QSpinBox>
+#include <QDoubleSpinBox>
 #include <QStyleFactory>
 #include <QStyle>
 #include <QPalette>
@@ -67,6 +69,9 @@
 #include <QColorSpace>
 #include <QStatusBar>
 #include <QFileInfo>
+#include <QCloseEvent>
+#include <QFontDatabase>
+#include <QSet>
 #include <QDir>
 #include <QDebug>
 #include <algorithm>
@@ -147,8 +152,18 @@ public:
     void rebuild(){dirty=true;update();}
     QVector3D angles()const{return {rx,ry,rz};}
     QVector3D fitAngles()const{return fitReference;}
-    void reset(){rx=15;ry=-25;rz=0;fitReference=angles();zoom=1;emit orientationChanged();update();}
-    void fit(){fitReference=angles();zoom=1;emit orientationChanged();update();}
+    void restoreCamera(const NativeProject &p){
+        rx=p.angles.x();ry=p.angles.y();rz=p.angles.z();fitReference=p.fitAngles;zoom=p.zoom;panOffset=p.pan;
+        emit orientationChanged();update();
+    }
+    QPointF positionOffset()const{return panOffset;}
+    void setPanOffset(QPointF offset){
+        if(!std::isfinite(offset.x())||!std::isfinite(offset.y()))return;
+        panOffset=QPointF(std::clamp(offset.x(),-1.0,1.0),std::clamp(offset.y(),-1.0,1.0));
+        emit orientationChanged();update();
+    }
+    void reset(){rx=15;ry=-25;rz=0;fitReference=angles();zoom=1;panOffset={};emit orientationChanged();update();}
+    void fit(){fitReference=angles();zoom=1;panOffset={};emit orientationChanged();update();}
     RasterRenderResult renderExport(const RasterOptions &o,const StylePreset *preset=nullptr){
         RasterRenderResult result;
         if(!ready||!context()||!context()->isValid()){result.error="Graphics engine is not ready.";return result;}
@@ -190,7 +205,7 @@ public:
                 }
                 r.quality=scene.quality;
                 const auto pose=preset?preset->angles:angles();
-                drawScene(exportBuffer,scene,opts,o.size,preset||o.fit?1.f:zoom,o.transparent,preset||o.fit?pose:fitReference,pose,preset?preset->look:look(),preset?preset->lighting:lighting);
+                drawScene(exportBuffer,scene,opts,o.size,preset||o.fit?1.f:zoom,o.transparent,preset||o.fit?pose:fitReference,pose,preset?preset->look:look(),preset?preset->lighting:lighting,preset||o.fit?QPointF{}:panOffset);
                 r.image=fb->toImage(true);
                 if(r.image.isNull()||r.image.size()!=o.size){r.image={};r.error="The graphics engine did not return the requested image.";}
                 else{
@@ -338,6 +353,9 @@ if(finish!=0){
             c=diffuse*(vec3(ambient*.42)+direct*.54+reflected*.70)
                 +mix(diffuse,vec3(1),.73)*reflected*.39+spec*.45;
         }
+    }else if(finish==6){
+        // Matte surfaces intentionally suppress specular reflections.
+        c=diffuse*(vec3(ambient)+direct*.94)+spec*.025;
     }else{
         if(frontFace)diffuse=mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y));
         c=diffuse*(vec3(ambient*1.27)+direct*.89)+spec*.92+env*.13;
@@ -362,14 +380,20 @@ FragColor=vec4(clamp(c,0.0,1.0),1);
             emit geometryChanged(cached.effectiveWidth,cached.count,int(cached.quality),int(cached.outlineVertices));
         }
         const qreal dpr=devicePixelRatioF();
-        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting);
+        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting,panOffset);
     }
     void resizeEvent(QResizeEvent *e) override{
         QOpenGLWidget::resizeEvent(e);
         if(lightOverlay){lightOverlay->setGeometry(rect());lightOverlay->raise();}
     }
     void mousePressEvent(QMouseEvent *e) override {
+        if(dragButton!=Qt::NoButton){e->accept();return;}
         last=e->position();
+        const bool pan=e->button()==Qt::MiddleButton||e->button()==Qt::RightButton||
+            (e->button()==Qt::LeftButton&&e->modifiers().testFlag(Qt::ControlModifier));
+        if(pan){
+            dragButton=e->button();dragMode=DragMode::Pan;setCursor(Qt::ClosedHandCursor);e->accept();return;
+        }
         if(e->button()==Qt::LeftButton&&showLightHandles){
             int hit=-1;double dist=25;
             for(int i=0;i<3;++i){
@@ -378,12 +402,22 @@ FragColor=vec4(clamp(c,0.0,1.0),1);
             }
             if(hit>=0){
                 selectedLight=dragLight=hit;dragRear=lighting.lights[size_t(hit)].direction().z()<0;
+                dragMode=DragMode::Light;dragButton=Qt::LeftButton;
                 emit lightSelected(hit);refreshLights();e->accept();return;
             }
         }
+        if(e->button()==Qt::LeftButton){dragMode=DragMode::Orbit;dragButton=Qt::LeftButton;e->accept();return;}
+        QOpenGLWidget::mousePressEvent(e);
     }
     void mouseMoveEvent(QMouseEvent *e) override {
-        if(e->buttons()&Qt::LeftButton) {
+        if(dragButton==Qt::NoButton||!e->buttons().testFlag(dragButton)){
+            if(dragButton!=Qt::NoButton)endDrag();
+            QOpenGLWidget::mouseMoveEvent(e);return;
+        }
+        const auto delta=e->position()-last;
+        last=e->position();
+        const bool fine=e->modifiers().testFlag(Qt::ShiftModifier);
+        if(dragMode==DragMode::Light){
             if(dragLight>=0&&showLightHandles){
                 const auto v=(e->position()-lightCenter())/lightRadius();
                 float sx=float(v.x()),sy=float(-v.y());
@@ -392,16 +426,23 @@ FragColor=vec4(clamp(c,0.0,1.0),1);
                 const bool rear=dragRear!=bool(e->modifiers()&Qt::ShiftModifier);
                 const float sz=std::sqrt(std::max(0.f,1.f-sx*sx-sy*sy))*(rear?-1.f:1.f);
                 lighting.lights[size_t(dragLight)].setDirection({sx,sy,sz});
-                emit lightingChanged();refreshLights();last=e->position();e->accept();return;
+                emit lightingChanged();refreshLights();
             }
-            auto delta=e->position()-last;
-            rx=std::remainder(rx+float(delta.y())*.5f,360.f);
-            ry=std::remainder(ry+float(delta.x())*.5f,360.f);
+        }else if(dragMode==DragMode::Orbit){
+            const float speed=fine?.025f:.25f;
+            rx=std::remainder(rx+float(delta.y())*speed,360.f);
+            ry=std::remainder(ry+float(delta.x())*speed,360.f);
             emit orientationChanged();update();
+        }else if(dragMode==DragMode::Pan){
+            const double speed=fine?.1:1.;
+            setPanOffset(panOffset+QPointF(delta.x()*speed/std::max(1,width()),delta.y()*speed/std::max(1,height())));
         }
-        last=e->position();
+        e->accept();
     }
-    void mouseReleaseEvent(QMouseEvent *e) override {dragLight=-1;QOpenGLWidget::mouseReleaseEvent(e);}
+    void mouseReleaseEvent(QMouseEvent *e) override {
+        if(e->button()==dragButton){endDrag();e->accept();return;}
+        QOpenGLWidget::mouseReleaseEvent(e);
+    }
     void wheelEvent(QWheelEvent *e) override {
         zoom=std::clamp(zoom*std::pow(1.0015f,float(e->angleDelta().y())),.3f,4.f);
         emit orientationChanged();update();e->accept();
@@ -410,6 +451,11 @@ private:
     LightOverlay *lightOverlay=nullptr;
     int dragLight=-1;
     bool dragRear=false;
+    enum class DragMode { None, Orbit, Pan, Light };
+    DragMode dragMode=DragMode::None;
+    Qt::MouseButton dragButton=Qt::NoButton;
+    QPointF panOffset; // fraction of canvas width/height, positive right/down
+    void endDrag(){dragMode=DragMode::None;dragButton=Qt::NoButton;dragLight=-1;unsetCursor();}
     QPointF lightCenter()const{return QPointF(width()*.5,height()*.5);}
     qreal lightRadius()const{return std::max(20.,std::min(width()*.43,height()*.43));}
     void paintLightHandles(QPainter &painter){
@@ -449,6 +495,7 @@ private:
         float effectiveWidth=0;
         MeshQuality quality=MeshQuality::High;
         size_t outlineVertices=0;
+        std::vector<MeshBatch> batches;
         QVector3D minCorner{-1,-1,-.5f},maxCorner{1,1,.5f};
     };
     QOpenGLShaderProgram program;
@@ -462,7 +509,7 @@ private:
         scene=SceneGeometry{};
         if(mesh.vertices.size()>size_t(std::numeric_limits<int>::max()/sizeof(Vertex)))return false;
         scene.count=int(mesh.vertices.size());scene.effectiveWidth=mesh.effectiveBevel;
-        scene.quality=mesh.effectiveQuality;scene.outlineVertices=mesh.outlineVertices;
+        scene.quality=mesh.effectiveQuality;scene.outlineVertices=mesh.outlineVertices;scene.batches=mesh.batches;
         if(!scene.count)return true;
         const auto first=mesh.vertices.front();scene.minCorner=scene.maxCorner=QVector3D(first.px,first.py,first.pz);
         for(const auto &p:mesh.vertices){
@@ -475,7 +522,7 @@ private:
         const bool ok=target.size()==bytes;
         target.release();return ok;
     }
-    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig){
+    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan){
         glViewport(0,0,pixels.width(),pixels.height());
         // Qt's widget compositor and screenshot capture may leave state behind.
         // Establish the same drawing state for the viewport and all offscreen exports.
@@ -487,23 +534,13 @@ private:
         else glClearColor(style.background.redF(),style.background.greenF(),style.background.blueF(),1);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         if(scene.count<=0)return;
-        const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,pixels,viewZoom);
+        const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,pixels,viewZoom,pan);
         QOpenGLVertexArrayObject::Binder binding(&vao);if(!target.bind())return;
         program.bind();
         program.setUniformValue("mvp",frame.projection*frame.model);
         program.setUniformValue("normalMatrix",frame.model.normalMatrix());
-        const float height=std::min(scene.effectiveWidth,opts.depth*.45f);
-        program.setUniformValue("roundedBevel",opts.profile==2&&height>0);
-        program.setUniformValue("bevelShoulder",opts.depth*.5f-height);
-        program.setUniformValue("bevelHeight",std::max(height,1e-7f));
-        program.setUniformValue("bevelRatio",height/std::max(scene.effectiveWidth,1e-7f));
+        Q_UNUSED(opts);
         auto rgb=[](const QColor &c){return QVector3D(c.redF(),c.greenF(),c.blueF());};
-        program.setUniformValue("base",rgb(style.front));
-        program.setUniformValue("flank",rgb(style.sides));
-        program.setUniformValue("edgeColour",rgb(style.bevel));
-        program.setUniformValue("backColour",rgb(style.back));
-        program.setUniformValue("gradientEnd",rgb(style.gradientEnd));
-        program.setUniformValue("finish",int(style.finish));
         program.setUniformValue("localMin",scene.minCorner);
         program.setUniformValue("localSpan",scene.maxCorner-scene.minCorner);
         std::array<QVector3D,3> directions,energies;
@@ -514,26 +551,54 @@ private:
         program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
         program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
         program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
-        glDrawArrays(GL_TRIANGLES,0,scene.count);
+        for(const auto &batch:scene.batches){
+            const float height=std::min(batch.effectiveBevel,batch.depth*.45f);
+            program.setUniformValue("roundedBevel",batch.profile==2&&height>0);
+            program.setUniformValue("bevelShoulder",batch.depth*.5f-height);
+            program.setUniformValue("bevelHeight",std::max(height,1e-7f));
+            program.setUniformValue("bevelRatio",height/std::max(batch.effectiveBevel,1e-7f));
+            const auto &p=batch.style;
+            auto colour=[&](int i,const QColor &fallback){return rgb(p.colours[size_t(i)].isValid()?p.colours[size_t(i)]:fallback);};
+            program.setUniformValue("base",colour(0,style.front));
+            program.setUniformValue("flank",colour(1,style.sides));
+            program.setUniformValue("edgeColour",colour(2,style.bevel));
+            program.setUniformValue("backColour",colour(3,style.back));
+            program.setUniformValue("gradientEnd",colour(4,style.gradientEnd));
+            program.setUniformValue("finish",p.finish>=0?p.finish:int(style.finish));
+            glDrawArrays(GL_TRIANGLES,GLint(batch.first),GLsizei(batch.count));
+        }
         program.release();target.release();
     }
 };
 namespace {
 constexpr int FAMILY=QTextFormat::UserProperty+1,SIZE=FAMILY+1;
+constexpr int PART_DEPTH=SIZE+1,PART_WIDTH=PART_DEPTH+1,PART_PROFILE=PART_WIDTH+1,PART_FINISH=PART_PROFILE+1,PART_COLOUR=PART_FINISH+1;
 constexpr int MaxBevelWidth=36; // UI units; 36.0 corresponds to .036 mesh units.
 QTextCharFormat charFormat(const TextStyleRun &style){
     QTextCharFormat fmt;
     fmt.setProperty(FAMILY,style.family);fmt.setProperty(SIZE,style.sizePercent);
     fmt.setFontFamilies({style.family});fmt.setFontPointSize(std::clamp(style.sizePercent*0.12,8.0,24.0));
     fmt.setFontWeight(style.bold?QFont::Bold:QFont::Normal);fmt.setFontItalic(style.italic);
+    if(style.part.depth>=0)fmt.setProperty(PART_DEPTH,style.part.depth);
+    if(style.part.width>=0)fmt.setProperty(PART_WIDTH,style.part.width);
+    if(style.part.profile>=0)fmt.setProperty(PART_PROFILE,style.part.profile);
+    if(style.part.finish>=0)fmt.setProperty(PART_FINISH,style.part.finish);
+    for(int i=0;i<5;++i)if(style.part.colours[size_t(i)].isValid())fmt.setProperty(PART_COLOUR+i,style.part.colours[size_t(i)]);
     return fmt;
+}
+PartStyle partFormat(const QTextCharFormat &fmt){
+    PartStyle p;
+    auto value=[&](int key){return fmt.hasProperty(key)?fmt.property(key).toInt():-1;};
+    p.depth=value(PART_DEPTH);p.width=value(PART_WIDTH);p.profile=value(PART_PROFILE);p.finish=value(PART_FINISH);
+    for(int i=0;i<5;++i)p.colours[size_t(i)]=fmt.property(PART_COLOUR+i).value<QColor>();
+    return p;
 }
 }
 class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.2.9");
+        setWindowTitle("RBSB 3D Maker • Development 0.3.3");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -543,10 +608,25 @@ public:
         view->background=QColor("#080a0d");
 
         auto *file=menuBar()->addMenu("&File");
-        auto *open=file->addAction(style()->standardIcon(QStyle::SP_DialogOpenButton),"Open Xara project…");
+        auto *newAction=file->addAction(style()->standardIcon(QStyle::SP_FileIcon),"New project");
+        newAction->setShortcut(QKeySequence::New);
+        connect(newAction,&QAction::triggered,this,[this]{if(maybeSaveChanges())startNewProject();});
+        auto *open=file->addAction(style()->standardIcon(QStyle::SP_DialogOpenButton),"Open project…");
         open->setShortcut(QKeySequence::Open);
         connect(open,&QAction::triggered,this,[this]{
-            const auto path=QFileDialog::getOpenFileName(this,"Open Xara project",{},"Xara 3D Maker (*.x3d)");
+            const auto path=QFileDialog::getOpenFileName(this,"Open RBSB project",projectPath,
+                "RBSB 3D Maker projects (*.rbsb3d)");
+            if(!path.isEmpty())openNative(path,true);
+        });
+        auto *save=file->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),"Save project");
+        save->setShortcut(QKeySequence::Save);
+        connect(save,&QAction::triggered,this,[this]{saveProject(false);});
+        auto *saveAs=file->addAction("Save project as…");saveAs->setShortcut(QKeySequence::SaveAs);
+        connect(saveAs,&QAction::triggered,this,[this]{saveProject(true);});
+        file->addSeparator();
+        auto *importAction=file->addAction("Import Xara project…");
+        connect(importAction,&QAction::triggered,this,[this]{
+            const auto path=QFileDialog::getOpenFileName(this,"Import Xara project",{},"Xara 3D Maker (*.x3d)");
             if(!path.isEmpty())loadProject(path,true);
         });
         auto *templates=file->addAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView),"Templates…");
@@ -558,16 +638,16 @@ public:
         file->addSeparator();auto *quit=file->addAction("Quit");quit->setShortcut(QKeySequence::Quit);connect(quit,&QAction::triggered,this,&QWidget::close);
         auto *viewMenu=menuBar()->addMenu("&View");
         auto *fit=viewMenu->addAction("Fit artwork");fit->setShortcut(QKeySequence("Ctrl+0"));connect(fit,&QAction::triggered,view,&Viewport::fit);
-        auto *reset=viewMenu->addAction("Reset rotation and zoom");connect(reset,&QAction::triggered,view,&Viewport::reset);
+        auto *reset=viewMenu->addAction("Reset view");connect(reset,&QAction::triggered,view,&Viewport::reset);
         viewMenu->addSeparator();
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.9 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.3.3 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
-        addToolBar(Qt::TopToolBarArea,commands);commands->addAction(open);commands->addAction(templates);commands->addAction(exportAction);
+        addToolBar(Qt::TopToolBarArea,commands);commands->addAction(newAction);commands->addAction(open);commands->addAction(save);commands->addSeparator();commands->addAction(templates);commands->addAction(exportAction);
         commands->addSeparator();auto *editAction=commands->addAction(toolIcon(0),"Edit text");editAction->setShortcut(QKeySequence("Ctrl+T"));
         connect(editAction,&QAction::triggered,this,[this]{selectInspector(0);edit->setFocus();});
         commands->addAction(fit);commands->addAction(reset);
@@ -601,7 +681,7 @@ public:
         rail->setOrientation(Qt::Vertical);rail->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);rail->setIconSize(QSize(23,23));
         addToolBar(Qt::LeftToolBarArea,rail);viewMenu->addAction(rail->toggleViewAction());
         auto *group=new QActionGroup(this);group->setExclusive(true);
-        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting"};
+        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection"};
         for(int i=0;i<names.size();++i){
             auto *a=rail->addAction(toolIcon(i),names[i]);a->setCheckable(true);group->addAction(a);quick.push_back(a);
             a->setToolTip(names[i]+" properties");connect(a,&QAction::triggered,this,[this,i]{selectInspector(i);});
@@ -623,11 +703,12 @@ public:
         auto *textPanel=page(0,"Text editing");
         edit=new QTextEdit;edit->setAcceptRichText(false);edit->setPlaceholderText("Enter text");edit->setMinimumHeight(150);
         textPanel->addWidget(edit,1);
-        auto *tip=new QLabel("Select characters here, then use the typography toolbar to change their style.");tip->setWordWrap(true);textPanel->addWidget(tip);
+        auto *tip=new QLabel("Select characters here, then use Extrude for their depth or Selection for independent bevel and material.");tip->setWordWrap(true);textPanel->addWidget(tip);
         auto initial=TextStyleRun{};initial.family=view->font.family();initial.bold=true;
         edit->textCursor().insertText(view->text,charFormat(initial));syncText();
         connect(edit,&QTextEdit::textChanged,this,[this]{syncText();});
-        connect(edit,&QTextEdit::cursorPositionChanged,this,[this]{refreshStyleControls();});
+        connect(edit,&QTextEdit::cursorPositionChanged,this,[this]{refreshStyleControls();refreshPartControls();});
+        connect(edit,&QTextEdit::selectionChanged,this,[this]{refreshPartControls();});
         connect(fonts,&QFontComboBox::currentFontChanged,this,[this](const QFont &f){QTextCharFormat fmt;fmt.setProperty(FAMILY,f.family());fmt.setFontFamilies({f.family()});applyFormat(fmt);});
         connect(bold,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontWeight(b?QFont::Bold:QFont::Normal);applyFormat(fmt);});
         connect(italic,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontItalic(b);applyFormat(fmt);});
@@ -637,8 +718,18 @@ public:
         connect(align,&QComboBox::currentIndexChanged,this,[this](int v){view->geometry.align=TextAlign(v);view->rebuild();});
 
         auto *meshPanel=page(1,"Extrusion");
-        auto *geo=new QFormLayout;meshPanel->addLayout(geo);depth=slider(geo,"Depth",1,100,22);meshPanel->addStretch();
-        connect(depth,&QSlider::valueChanged,this,[this](int v){view->geometry.depth=v/100.f;view->rebuild();});
+        depthScope=new QLabel;depthScope->setTextFormat(Qt::PlainText);depthScope->setWordWrap(true);
+        meshPanel->addWidget(depthScope);
+        auto *geo=new QFormLayout;meshPanel->addLayout(geo);depth=slider(geo,"Depth",1,100,22,0,&depthReadout);
+        depthReadout->setMinimumWidth(depthReadout->fontMetrics().horizontalAdvance("Mixed")+4);
+        depth->setToolTip("Changes highlighted text only; with no selection, changes the default for text that inherits depth.");
+        inheritDepth=new QPushButton("Inherit artwork depth");meshPanel->addWidget(inheritDepth);meshPanel->addStretch();
+        connect(depth,&QSlider::valueChanged,this,[this](int v){editExtrusionDepth(v);});
+        // Releasing the slider at its displayed position is also an explicit
+        // choice when a selection initially contains different depths.
+        connect(depth,&QSlider::sliderReleased,this,[this]{if(depthMixed)editExtrusionDepth(depth->value());});
+        connect(inheritDepth,&QPushButton::clicked,this,[this]{setPartProperty(PART_DEPTH,-1);});
+        refreshExtrusionControl();
         auto *bevelPanel=page(2,"Bevel profile");
         profiles=new QComboBox;profiles->addItems(bevelProfiles());profiles->setCurrentIndex(2);
         bevelPanel->addWidget(profiles);
@@ -655,7 +746,8 @@ public:
             if(!vertices){effective->setText("No outline to display");statusBar()->showMessage("No geometry");return;}
             // Keep topology protection in the mesh engine. Report the actual
             // width calmly rather than displaying a warning during editing.
-            if(!view->geometry.profile)effective->setText("No bevel applied.");
+            if(std::any_of(view->geometry.runs.begin(),view->geometry.runs.end(),[](const TextStyleRun &r){return r.part.overridden();}))effective->setText("Per-part settings active.");
+            else if(!view->geometry.profile)effective->setText("No bevel applied.");
             else effective->setText(QString("Applied width: %1").arg(width*1000,0,'f',1));
             const QStringList qualityNames{"Preview","High","Ultra"};
             const QString used=qualityNames.value(usedQuality,"Unknown");
@@ -680,14 +772,35 @@ public:
         quality->setToolTip("Higher quality subdivides curved outlines and bevels more finely. All modes use smooth normals.");
         transforms->addRow("Mesh quality",quality);
         connect(quality,&QComboBox::currentIndexChanged,this,[this](int i){view->geometry.quality=MeshQuality(i);view->rebuild();});
-        x=slider(transforms,"Tilt X", -180,180,15);y=slider(transforms,"Turn Y",-180,180,-25);z=slider(transforms,"Roll Z",-180,180,0);zoom=slider(transforms,"Zoom %",30,400,100);
-        connect(x,&QSlider::valueChanged,this,[this](int v){view->rx=v;view->update();});
-        connect(y,&QSlider::valueChanged,this,[this](int v){view->ry=v;view->update();});
-        connect(z,&QSlider::valueChanged,this,[this](int v){view->rz=v;view->update();});
-        connect(zoom,&QSlider::valueChanged,this,[this](int v){view->zoom=v/100.f;view->update();});
-        x->setToolTip("Tilt without changing camera scale.");y->setToolTip("Turn without changing camera scale.");z->setToolTip("Roll without changing camera scale.");
+        auto angleControl=[&](const QString &name,float *value,QSlider *&bar,QDoubleSpinBox *&number){
+            bar=new QSlider(Qt::Horizontal);bar->setRange(-180,180);bar->setValue(qRound(*value));
+            number=new QDoubleSpinBox;number->setRange(-180,180);number->setDecimals(2);number->setSingleStep(.1);
+            number->setSuffix("°");number->setKeyboardTracking(false);number->setValue(*value);
+            auto *row=new QHBoxLayout;row->addWidget(bar,1);row->addWidget(number);transforms->addRow(name,row);
+            connect(bar,&QSlider::valueChanged,this,[this,value](int v){if(!viewSync){*value=v;refreshAngles();view->update();}});
+            connect(number,&QDoubleSpinBox::valueChanged,this,[this,value](double v){if(!viewSync){*value=float(v);refreshAngles();view->update();}});
+            bar->setToolTip("Rotate without changing camera scale.");
+            number->setToolTip("Enter the exact angle in degrees.");
+        };
+        angleControl("Tilt X",&view->rx,x,angleX);angleControl("Turn Y",&view->ry,y,angleY);angleControl("Roll Z",&view->rz,z,angleZ);
+        zoom=slider(transforms,"Zoom %",30,400,100);
+        connect(zoom,&QSlider::valueChanged,this,[this](int v){if(!viewSync){view->zoom=v/100.f;view->update();}});
+        auto *positionForm=new QFormLayout;viewPanel->addLayout(positionForm);
+        auto offsetBox=[&](const QString &label){
+            auto *box=new QDoubleSpinBox;box->setRange(-100,100);box->setDecimals(2);box->setSingleStep(.1);
+            box->setSuffix("%");box->setKeyboardTracking(false);positionForm->addRow(label,box);
+            box->setToolTip("Offset from centre as a percentage of the canvas size.");
+            return box;
+        };
+        positionX=offsetBox("Horizontal");positionY=offsetBox("Vertical");
+        connect(positionX,&QDoubleSpinBox::valueChanged,this,[this](double v){if(!viewSync)view->setPanOffset({v/100.,view->positionOffset().y()});});
+        connect(positionY,&QDoubleSpinBox::valueChanged,this,[this](double v){if(!viewSync)view->setPanOffset({view->positionOffset().x(),v/100.});});
+        auto *centreButton=new QPushButton("Centre artwork");viewPanel->addWidget(centreButton);
+        connect(centreButton,&QPushButton::clicked,this,[this]{view->setPanOffset({});});
+        auto *viewHint=new QLabel("Left drag: rotate. Middle/right drag or Ctrl+left drag: move. Hold Shift for finer adjustments.");
+        viewHint->setWordWrap(true);viewPanel->addWidget(viewHint);
         connect(view,&Viewport::orientationChanged,this,[this]{refreshAngles();});
-        auto *fitButton=new QPushButton("Fit artwork");fitButton->setToolTip("Fit the artwork at this angle. Rotation keeps this scale until you refit or zoom.");viewPanel->addWidget(fitButton);connect(fitButton,&QPushButton::clicked,view,&Viewport::fit);
+        auto *fitButton=new QPushButton("Fit artwork");fitButton->setToolTip("Centre and fit the artwork at this angle. Rotation keeps this scale until you refit or zoom.");viewPanel->addWidget(fitButton);connect(fitButton,&QPushButton::clicked,view,&Viewport::fit);
         auto *resetButton=new QPushButton("Reset view");viewPanel->addWidget(resetButton);connect(resetButton,&QPushButton::clicked,view,&Viewport::reset);
         viewPanel->addStretch();
 
@@ -706,7 +819,7 @@ public:
         ambientPower->setToolTip("Even base light throughout the scene, independent of the three directional lights.");
         handles=new QCheckBox("Show light direction handles");handles->setChecked(true);
         lightPanel->addWidget(handles);
-        auto *hint=new QLabel("Drag a numbered handle to aim its light. Hold Shift while dragging to switch between front and rear. Drag empty space to rotate.");
+        auto *hint=new QLabel("Drag a numbered handle to aim its light. Hold Shift on a handle to switch front/rear; on empty space Shift makes rotation finer. Ctrl+left or middle/right drag moves artwork.");
         hint->setWordWrap(true);lightPanel->addWidget(hint);
         auto *resetLights=new QPushButton("Reset lighting");lightPanel->addWidget(resetLights);lightPanel->addStretch();
         connect(lightSelector,&QComboBox::currentIndexChanged,this,[this](int i){
@@ -742,15 +855,59 @@ public:
         connect(view,&Viewport::lightSelected,this,[this](int i){lightSelector->setCurrentIndex(i);refreshLighting();});
         connect(view,&Viewport::lightingChanged,this,[this]{refreshLighting();});
         refreshLighting();
+        auto *partPanel=page(6,"Selection properties");
+        partHeading=new QLabel;partHeading->setTextFormat(Qt::PlainText);partHeading->setWordWrap(true);partPanel->addWidget(partHeading);
+        auto *pickText=new QPushButton("Select text…");partPanel->addWidget(pickText);
+        connect(pickText,&QPushButton::clicked,this,[this]{selectInspector(0);edit->setFocus();});
+        auto *guide=new QLabel("Overrides apply only to the selected characters. Inherit follows the artwork's normal settings.");
+        guide->setWordWrap(true);partPanel->addWidget(guide);
+        partSettings=new QWidget;auto *partLayout=new QVBoxLayout(partSettings);partLayout->setContentsMargins(0,0,0,0);
+        auto *partForm=new QFormLayout;partLayout->addLayout(partForm);partPanel->addWidget(partSettings);
+        partDepth=new QSpinBox;partDepth->setRange(0,100);partDepth->setSpecialValueText("Inherit");partForm->addRow("Depth",partDepth);
+        partWidth=new QSpinBox;partWidth->setRange(-1,MaxBevelWidth);partWidth->setSpecialValueText("Inherit");partForm->addRow("Bevel width",partWidth);
+        partProfile=new QComboBox;partProfile->addItem("Inherit");partProfile->addItems(bevelProfiles());partForm->addRow("Bevel profile",partProfile);
+        partFinish=new QComboBox;partFinish->addItem("Inherit");partFinish->addItems(surfaceFinishNames());partForm->addRow("Finish",partFinish);
+        partTarget=new QComboBox;partTarget->addItems({"Front face","Extrusion","Bevel","Back face","Gradient end"});partForm->addRow("Surface",partTarget);
+        partColour=new QPushButton;partForm->addRow("Colour",partColour);
+        auto *inheritColour=new QPushButton("Inherit surface colour");partLayout->addWidget(inheritColour);
+        auto *clearPart=new QPushButton("Clear selection overrides");partLayout->addWidget(clearPart);
+        partPanel->addStretch();
+        connect(partDepth,&QSpinBox::valueChanged,this,[this](int v){setPartProperty(PART_DEPTH,v?v:-1);});
+        connect(partWidth,&QSpinBox::valueChanged,this,[this](int v){setPartProperty(PART_WIDTH,v);});
+        connect(partProfile,&QComboBox::currentIndexChanged,this,[this](int v){setPartProperty(PART_PROFILE,v-1);});
+        connect(partFinish,&QComboBox::currentIndexChanged,this,[this](int v){setPartProperty(PART_FINISH,v-1);});
+        connect(partTarget,&QComboBox::currentIndexChanged,this,[this]{refreshPartControls();});
+        connect(partColour,&QPushButton::clicked,this,[this]{
+            const auto current=selectedPart();const int index=partTarget->currentIndex();
+            if(index<0||!edit->textCursor().hasSelection())return;
+            const auto colour=QColorDialog::getColor(partDisplayColour(current,index),this,"Selection colour",QColorDialog::DontUseNativeDialog);
+            if(colour.isValid())setPartProperty(PART_COLOUR+index,colour.toRgb());
+        });
+        connect(inheritColour,&QPushButton::clicked,this,[this]{setPartProperty(PART_COLOUR+partTarget->currentIndex(),QColor());});
+        connect(clearPart,&QPushButton::clicked,this,[this]{
+            QTextCharFormat fmt;for(int k=PART_DEPTH;k<=PART_FINISH;++k)fmt.setProperty(k,-1);
+            for(int k=0;k<5;++k)fmt.setProperty(PART_COLOUR+k,QColor());
+            applyPartFormat(fmt);
+        });
+        refreshPartControls();
         connect(toolbox,&QToolBox::currentChanged,this,[this](int i){
             if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
             view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());
+            if(i==1||i==6)refreshPartControls();
         });
         connect(dock,&QDockWidget::visibilityChanged,this,[this](bool on){view->setLightHandles(on&&toolbox->currentIndex()==5&&handles->isChecked());});
         selectInspector(2);
         statusBar()->showMessage("Development preview • OpenGL 3.3");
-        statusBar()->addPermanentWidget(new QLabel("Drag to orbit  ·  Wheel to zoom"));
+        statusBar()->addPermanentWidget(new QLabel("Drag to rotate · Shift: fine · Ctrl+drag: move · Wheel: zoom"));
         QTimer::singleShot(600,this,[this]{if(!view->ready)statusBar()->showMessage("Graphics initialization failed: "+view->failure);});
+        initialProject=captureProject();
+        setProjectIdentity(QString(),false);
+        // The document contains more than text: drag gestures, colour and
+        // material controls also count as modifications. Compare the canonical
+        // editable state for the title and always check synchronously before
+        // a potentially destructive action.
+        auto *dirtyTimer=new QTimer(this);dirtyTimer->setInterval(300);
+        connect(dirtyTimer,&QTimer::timeout,this,[this]{updateDirtyIndicator();});dirtyTimer->start();
     }
     static void applyTheme(bool light){
         if(light){qApp->setPalette(qApp->style()->standardPalette());return;}
@@ -811,6 +968,184 @@ public:
         }
         if(lit<100||(!close.isEmpty()&&!grab().save(close)))return false;
         qInfo()<<"High and Ultra render close-up passed; visible samples:"<<lit;
+        return true;
+    }
+    bool checkProjectWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Project UI QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder)||hasUnsavedChanges())return fail("initial state");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        const auto file=path("editable-artwork.rbsb3d"),copy=path("updated-copy.rbsb3d");
+        // Start with a realistic two-line design and add distinct selection
+        // geometry, colour, lighting and precision camera settings.
+        resize(1600,900);applyPreset(stylePresets().size()-1,2);
+        auto c=edit->textCursor();c.setPosition(5);c.movePosition(QTextCursor::End,QTextCursor::KeepAnchor);edit->setTextCursor(c);
+        selectInspector(1);depth->setValue(7);partWidth->setValue(6);partProfile->setCurrentIndex(5);
+        partFinish->setCurrentIndex(int(SurfaceFinish::SatinMetal)+1);
+        setPartProperty(PART_COLOUR,QColor::fromRgba64(51000,45000,19000,65535));
+        setPartProperty(PART_COLOUR+1,QColor("#bd713b"));
+        c=edit->textCursor();c.clearSelection();c.movePosition(QTextCursor::End);edit->setTextCursor(c);
+        // Preserve blank lines and Unicode along with edited runs, not just
+        // the apparent text or a flattened image.
+        c.insertText(QString::fromUtf8(u8"\n\nCafé 😀\n"),charFormat(TextStyleRun{0,0,"DejaVu Sans",16,true,true}));
+        edit->setTextCursor(c);settle();
+        track->setValue(104);spacing->setValue(94);quality->setCurrentIndex(int(MeshQuality::High));
+        view->color=QColor("#c7b760");view->gradientEnd=QColor("#ecd09b");view->background=QColor("#080a0d");syncColours();
+        view->lighting.lights[1]={42.125f,-18.125f,.457f,QColor("#bad8ff"),true};view->lighting.ambient=.264f;view->refreshLights();
+        view->rx=0;view->ry=-18;view->rz=0;view->fit();
+        NativeProject pose=captureProject();pose.angles={11.25f,-24.625f,2.125f};pose.zoom=.84f;pose.pan={.03625,-.0275};view->restoreCamera(pose);
+        selectInspector(4);settle();
+        const auto original=encodeNativeProject(captureProject());RasterOptions opt;opt.size={1024,576};opt.transparent=true;opt.fit=false;
+        const auto oldRender=view->renderExport(opt);
+        if(!oldRender.error.isEmpty()||oldRender.image.isNull()||!hasUnsavedChanges()||!saveNativeTo(file,false)||hasUnsavedChanges())
+            return fail("first save or dirty flag");
+        updateDirtyIndicator();if(isWindowModified()||!windowTitle().contains("editable-artwork.rbsb3d"))return fail("saved title");
+        // A clean project must not prompt and opening a new blank project
+        // clears filename, formatted content, undo stack and camera.
+        if(!maybeSaveChanges())return fail("clean state");startNewProject();settle();
+        if(!view->text.isEmpty()||!projectPath.isEmpty()||hasUnsavedChanges()||edit->document()->isUndoAvailable())
+            return fail("new clean document");
+        if(!openNative(file,false)){return fail("reopen");}settle();
+        const auto actual=encodeNativeProject(captureProject());
+        if(actual!=original){
+            QFile expected(path("expected-state.json"));if(expected.open(QIODevice::WriteOnly))expected.write(original);
+            QFile got(path("actual-state.json"));if(got.open(QIODevice::WriteOnly))got.write(actual);
+            return fail("reopened editable state differs");
+        }
+        if(hasUnsavedChanges()||edit->document()->isUndoAvailable()||view->fitAngles()!=pose.fitAngles||
+           view->angles()!=pose.angles||view->positionOffset()!=pose.pan||view->zoom!=pose.zoom||
+           profiles->currentIndex()!=view->geometry.profile||bevel->value()!=qRound(view->geometry.bevelWidth*1000)||
+           colourInspector->colour(ColourTarget::Front)!=view->color)
+            return fail("reopened UI or camera state");
+        const auto newRender=view->renderExport(opt);
+        if(!newRender.error.isEmpty()||newRender.image.size()!=oldRender.image.size())return fail("reopen export");
+        // The software GL renderer can differ by edge samples. The entire
+        // artwork and framing should agree, not just the bounding box.
+        qint64 different=0;const auto a=oldRender.image.convertToFormat(QImage::Format_ARGB32_Premultiplied),
+            b=newRender.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        for(int y=0;y<a.height();++y)for(int x=0;x<a.width();++x){
+            const QRgb l=a.pixel(x,y),r=b.pixel(x,y);
+            if(std::max({std::abs(qRed(l)-qRed(r)),std::abs(qGreen(l)-qGreen(r)),std::abs(qBlue(l)-qBlue(r)),std::abs(qAlpha(l)-qAlpha(r))})>16)++different;
+        }
+        if(different*1000>qint64(a.width())*a.height()*2)return fail("reopened rendered artwork differs");
+        selectInspector(0);settle();
+        if(!grab().save(path("reopened-workspace.png"))||!newRender.image.save(path("reopened-artwork.png")))return fail("reopen evidence");
+        // Camera-only edits must trigger the same unsaved protection as edits
+        // to text. Cancel must not discard and Save must update the same path.
+        view->setPanOffset({.075,-.014});updateDirtyIndicator();
+        if(!hasUnsavedChanges()||!isWindowModified()||resolveUnsavedChoice(QMessageBox::Cancel)||
+           !resolveUnsavedChoice(QMessageBox::Discard)||!hasUnsavedChanges())return fail("unsaved choices");
+        if(!resolveUnsavedChoice(QMessageBox::Save)||hasUnsavedChanges()||projectPath!=QFileInfo(file).absoluteFilePath())
+            return fail("Save choice updates current file");
+        NativeProject saved;QString error;
+        if(!readNativeProject(file,saved,error)||saved.pan!=QPointF(.075,-.014))return fail("updated file missing camera edit");
+        // Save As must make a separate file. A bad replacement must leave the
+        // active document, identity and unsaved edits exactly as they were.
+        c=edit->textCursor();c.movePosition(QTextCursor::End);edit->setTextCursor(c);edit->insertPlainText("Updated");settle();
+        const auto updated=encodeNativeProject(captureProject());
+        if(!saveNativeTo(copy,false)||hasUnsavedChanges()||projectPath!=QFileInfo(copy).absoluteFilePath()||
+           !readNativeProject(file,saved,error)||saved.text.endsWith("Updated"))return fail("Save As changed original");
+        edit->insertPlainText("!");settle();
+        const auto unsaved=encodeNativeProject(captureProject());
+        QFile bad(path("bad.rbsb3d"));if(!bad.open(QIODevice::WriteOnly)||bad.write("{broken")!=7)return fail("bad file setup");bad.close();
+        if(openNative(bad.fileName(),false)||encodeNativeProject(captureProject())!=unsaved||!hasUnsavedChanges()||
+           projectPath!=QFileInfo(copy).absoluteFilePath()||saveNativeTo(path("missing/fail.rbsb3d"),false))
+            return fail("failed open or save changed active state");
+        if(!openNative(copy,false)||encodeNativeProject(captureProject())!=updated||hasUnsavedChanges())return fail("copy reopen");
+        // A new/imported design always gets its own native path. No attempt
+        // to save to an Xara source is allowed.
+        if(saveNativeTo(path("source.x3d"),false))return fail("wrong file extension");
+        qInfo()<<"Native project workspace passed: full editable round trip, render match, safe Save and Save As, dirty choices, New, corrupted-file protection and failed writes.";
+        return true;
+    }
+    bool checkPartWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Selection QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output folder");
+        auto select=[&](int start,int end){auto c=edit->textCursor();c.setPosition(start);c.setPosition(end,QTextCursor::KeepAnchor);edit->setTextCursor(c);refreshPartControls();};
+        resize(1600,900);applyPreset(stylePresets().size()-1,2);selectInspector(6);settle();
+        const auto original=view->geometry.runs;
+        if(original.size()<2||original.front().part.depth!=18||original.back().part.depth!=4)return fail("Heritage sample depth overrides");
+        select(5,view->text.size());settle();
+        if(partDepth->value()!=4||partWidth->value()!=4||!partSettings->isEnabled())return fail("Selection displays subtitle overrides");
+        RasterOptions full;full.size={1280,720};const auto heritage=view->renderExport(full);
+        if(!heritage.error.isEmpty()||!heritage.image.save(QDir(folder).filePath("heritage-gold.png"))||
+            !grab().save(QDir(folder).filePath("heritage-selection.png")))return fail("Heritage evidence");
+        // Verify the actual UI updates only the selected subtitle.
+        partDepth->setValue(8);partWidth->setValue(7);partProfile->setCurrentIndex(3);
+        partFinish->setCurrentIndex(int(SurfaceFinish::Matte)+1);setPartProperty(PART_COLOUR,QColor("#fc4433"));settle();
+        const auto after=view->geometry.runs;
+        if(after.front().part!=original.front().part||after.back().part.depth!=8||after.back().part.width!=7||
+           after.back().part.profile!=2||after.back().part.finish!=int(SurfaceFinish::Matte)||after.back().part.colours[0]!=QColor("#fc4433")||
+           std::abs(view->geometry.depth-stylePresets().back().depth/100.f)>.00001f)return fail("Override scope");
+        const auto export2=view->renderExport(full);
+        if(!export2.error.isEmpty()||export2.image.isNull()||export2.image==heritage.image)return fail("Overrides missing from real export");
+        int redPixels=0;for(int y=0;y<export2.image.height();y+=2)for(int x=0;x<export2.image.width();x+=2){
+            auto c=export2.image.pixelColor(x,y);if(c.red()>90&&c.red()>2*c.green()&&c.red()>2*c.blue())++redPixels;
+        }
+        if(redPixels<100)return fail("Selected matte red face not rendered");
+        if(!export2.image.save(QDir(folder).filePath("independent-material.png"))||
+           !grab().save(QDir(folder).filePath("selection-workspace.png")))return fail("Styled evidence");
+        // Clear the selected properties via the same format used by the UI.
+        QTextCharFormat clear;for(int k=PART_DEPTH;k<=PART_FINISH;++k)clear.setProperty(k,-1);
+        for(int k=0;k<5;++k)clear.setProperty(PART_COLOUR+k,QColor());applyPartFormat(clear);settle();
+        if(view->geometry.runs.back().part.overridden()||view->geometry.runs.front().part!=original.front().part)return fail("Clear selected overrides");
+        select(0,0);settle();if(partSettings->isEnabled())return fail("No-selection guard");
+        setPartProperty(PART_DEPTH,100);
+        if(view->geometry.runs.front().part!=original.front().part)return fail("Unselected text changed");
+        // Main Extrude tool must follow the text selection, including the
+        // focus change from the Text page to the rail action.
+        applyPreset(stylePresets().size()-1,2);selectInspector(0);edit->setFocus();
+        select(5,view->text.size());settle();quick[1]->trigger();settle();
+        const float baseDepth=view->geometry.depth;
+        const auto originalTitle=view->geometry.runs.front().part;
+        const auto originalSubtitle=view->geometry.runs.back().part;
+        if(!edit->textCursor().hasSelection()||toolbox->currentIndex()!=1||
+           depth->value()!=4||depthMixed||!inheritDepth->isEnabled()||
+           !depthScope->text().startsWith("Selected text:"))return fail("Extrude selection scope or readout");
+        const auto beforeDepth=view->renderExport(full);
+        depth->setValue(12);settle();
+        PartStyle expectedSubtitle=originalSubtitle;expectedSubtitle.depth=12;
+        if(view->geometry.depth!=baseDepth||view->geometry.runs.front().part!=originalTitle||
+           view->geometry.runs.back().part!=expectedSubtitle||partDepth->value()!=12||
+           depthReadout->text()!="12")return fail("Main Extrude modified unselected text or other properties");
+        const auto afterDepth=view->renderExport(full);
+        if(!beforeDepth.error.isEmpty()||!afterDepth.error.isEmpty()||beforeDepth.image==afterDepth.image||
+           !afterDepth.image.save(QDir(folder).filePath("selected-extrusion.png"))||
+           !grab().save(QDir(folder).filePath("extrusion-workspace.png")))return fail("Selected extrusion render");
+        // Selection changes alone must never alter geometry or overrides.
+        select(0,1);settle();
+        if(depth->value()!=18||view->geometry.runs.front().part!=originalTitle||
+           view->geometry.runs.back().part!=expectedSubtitle)return fail("Readout changed geometry");
+        depth->setValue(27);settle();
+        auto at=[&](int index){
+            for(const auto &r:view->geometry.runs)if(index>=r.start&&index<r.start+r.length)return r.part;
+            return PartStyle{};
+        };
+        if(at(0).depth!=27||at(1)!=originalTitle||at(5)!=expectedSubtitle||
+           view->geometry.depth!=baseDepth)return fail("Single-letter Extrude scope");
+        select(0,view->text.size());settle();
+        if(!depthMixed||depthReadout->text()!="Mixed")return fail("Mixed selection readout");
+        depth->setValue(9);settle();
+        if(depthMixed||depthReadout->text()!="9"||at(0).depth!=9||at(1).depth!=9||at(5).depth!=9||
+           view->geometry.depth!=baseDepth)return fail("Mixed range depth assignment");
+        select(5,view->text.size());settle();inheritDepth->click();settle();
+        if(at(5).depth!=-1||at(0).depth!=9||depth->value()!=qRound(baseDepth*100))
+            return fail("Inherit selection depth");
+        select(0,0);settle();
+        if(inheritDepth->isEnabled()||depth->value()!=qRound(baseDepth*100)||
+           !depthScope->text().startsWith("Artwork default"))return fail("No selection scope");
+        depth->setValue(31);settle();
+        if(std::abs(view->geometry.depth-.31f)>.00001f||at(5).depth!=-1||at(0).depth!=9||
+           at(1).depth!=9||depthReadout->text()!="31")return fail("Artwork default or override preservation");
+        // Changing templates while text is selected updates the default, not
+        // the selected text's explicit depth.
+        select(0,1);settle();applyPreset(0,0);settle();
+        if(at(0).depth!=9||at(1).depth!=9||at(5).depth!=-1||
+           std::abs(view->geometry.depth-stylePresets().front().depth/100.f)>.00001f||
+           depth->value()!=9)return fail("Template applied via selection slider");
+        qInfo()<<"Selection UI, isolated geometry and material, Heritage sample, clean export, clear and no-selection guard passed.";
+        qInfo()<<"Main Extrude slider: scope survives tool switch, subtitle and single-letter isolation, mixed depth, inherit, artwork default, template isolation and live export passed.";
         return true;
     }
     bool checkTemplateWorkspace(const QString &folder){
@@ -937,6 +1272,16 @@ public:
            view->angles()!=originalAngles||view->zoom!=originalZoom||lightAzimuth->value()!=qRound(moved.azimuth)||
            lightElevation->value()!=qRound(moved.elevation)||QLineF(view->lightHandlePosition(0),q).length()>2)
             return fail("drag handle, angle sync, or orbit isolation");
+        // Shift retains the established front/rear toggle when a light handle
+        // is hit; it is a precision modifier only for artwork gestures.
+        const auto handle=view->lightHandlePosition(0);const auto movedRear=moved.direction().z()<0;
+        const auto shifted=handle+QPointF(-12,12);
+        QMouseEvent shiftPress(QEvent::MouseButtonPress,handle,QPointF(view->mapToGlobal(handle.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::ShiftModifier);
+        QMouseEvent shiftMove(QEvent::MouseMove,shifted,QPointF(view->mapToGlobal(shifted.toPoint())),Qt::NoButton,Qt::LeftButton,Qt::ShiftModifier);
+        QMouseEvent shiftRelease(QEvent::MouseButtonRelease,shifted,QPointF(view->mapToGlobal(shifted.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::ShiftModifier);
+        QApplication::sendEvent(view,&shiftPress);QApplication::sendEvent(view,&shiftMove);QApplication::sendEvent(view,&shiftRelease);settle();
+        if((view->lighting.lights[0].direction().z()<0)==movedRear||view->angles()!=originalAngles||
+           view->zoom!=originalZoom||!view->positionOffset().isNull())return fail("Shift light handle hemisphere");
         // Restore the lighting composition and verify that overlay is editor only.
         view->setLighting(rig);settle();
         RasterOptions opt;opt.size={480,270};opt.transparent=true;
@@ -1009,7 +1354,7 @@ public:
         if(!render.error.isEmpty()||!render.image.save(QDir(folder).filePath("lighting-render.png")))return fail("render screenshot");
         view->setLighting(defaultLighting());
         if(!sameLighting(view->lighting,defaultLighting()))return fail("reset default rig");
-        qInfo()<<"Lighting passed: independent enable, intensity, colour, azimuth, elevation, ambient; actual handle drag; all 3 lights across 6 finishes; export overlay excluded.";
+        qInfo()<<"Lighting passed: independent enable, intensity, colour, azimuth, elevation, ambient; actual handle drag; all 3 lights across 7 finishes; export overlay excluded.";
         return true;
     }
     bool checkBevelControls(const QString &screenshot){
@@ -1071,7 +1416,7 @@ public:
         };
         return shot(1,high)&&shot(2,ultra);
     }
-    bool checkCameraWorkspace(const QString &frontPath,const QString &turnedPath){
+    bool checkCameraWorkspace(const QString &frontPath,const QString &turnedPath,const QString &positionPath){
         auto fail=[](const QString &why){qCritical()<<"Camera workspace failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::sendPostedEvents();QApplication::processEvents();};
         resize(1920,1080);resizeDocks({dock},{300},Qt::Horizontal);selectInspector(4);settle();
@@ -1109,7 +1454,7 @@ public:
         const auto exportFront=view->renderExport(exportOptions);
         if(!exportFront.error.isEmpty())return fail(exportFront.error);
         // Exercise actual mouse orbit, not a hidden scale calculation.
-        const QPointF p(view->width()/2.,view->height()/2.),q=p+QPointF(120,0);
+        const QPointF p(view->width()/2.,view->height()/2.),q=p+QPointF(240,0);
         QMouseEvent press(QEvent::MouseButtonPress,p,QPointF(view->mapToGlobal(p.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
         QMouseEvent move(QEvent::MouseMove,q,QPointF(view->mapToGlobal(q.toPoint())),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
         QMouseEvent release(QEvent::MouseButtonRelease,q,QPointF(view->mapToGlobal(q.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
@@ -1138,6 +1483,70 @@ public:
         if(std::abs(view->zoom-1.237f)>1e-6f||view->fitAngles()!=QVector3D(0,0,0))return fail("slider rotation changed exact zoom");
         view->fit();if(view->fitAngles()!=view->angles()||view->zoom!=1.f)return fail("explicit Fit reference");
         view->reset();if(view->fitAngles()!=QVector3D(15,-25,0)||view->zoom!=1.f)return fail("reset reference");
+        auto drag=[&](QPointF delta,Qt::MouseButton button,Qt::KeyboardModifiers mods){
+            const QPointF start(view->width()/2.,view->height()/2.),end=start+delta;
+            QMouseEvent down(QEvent::MouseButtonPress,start,QPointF(view->mapToGlobal(start.toPoint())),button,button,mods);
+            QMouseEvent motion(QEvent::MouseMove,end,QPointF(view->mapToGlobal(end.toPoint())),Qt::NoButton,button,mods);
+            QMouseEvent up(QEvent::MouseButtonRelease,end,QPointF(view->mapToGlobal(end.toPoint())),button,Qt::NoButton,mods);
+            QApplication::sendEvent(view,&down);QApplication::sendEvent(view,&motion);QApplication::sendEvent(view,&up);settle();
+        };
+        auto near=[](double a,double b,double limit=.0001){return std::abs(a-b)<=limit;};
+        angleX->setValue(12.34);angleY->setValue(-23.45);angleZ->setValue(5.67);settle();
+        if(!near(view->rx,12.34)||!near(view->ry,-23.45)||!near(view->rz,5.67))return fail("exact angle input");
+        drag({40,40},Qt::LeftButton,Qt::ShiftModifier);
+        if(!near(view->rx,13.34)||!near(view->ry,-22.45)||!near(view->rz,5.67)||
+           !near(angleX->value(),13.34)||!near(angleY->value(),-22.45)||view->zoom!=1.f||
+           !view->positionOffset().isNull())return fail("fine orbit speed or rounded angles");
+        // Pan a smaller front-facing design, then measure the actual bounds
+        // of the translated pixels in both viewport and current-view export.
+        angleX->setValue(0);angleY->setValue(0);angleZ->setValue(0);
+        view->fit();zoom->setValue(70);settle();
+        exportOptions.fit=false;
+        const auto panBase=view->grabFramebuffer();
+        const auto panBaseBox=bounds(panBase,false);
+        const auto panBaseExport=view->renderExport(exportOptions);
+        RasterOptions fitOptions=exportOptions;fitOptions.fit=true;
+        const auto centeredExport=view->renderExport(fitOptions);
+        drag({60,30},Qt::MiddleButton,Qt::NoModifier);
+        const QPointF expected(60./view->width(),30./view->height());
+        if(!near(view->positionOffset().x(),expected.x())||!near(view->positionOffset().y(),expected.y())||
+           view->angles()!=QVector3D()||!near(view->zoom,.7))return fail("pan modified rotation or scale");
+        const auto panBox=bounds(view->grabFramebuffer(),false);
+        const double dpr=view->devicePixelRatioF();
+        if(!sameHeight(panBaseBox,panBox)||std::abs(panBox.width()-panBaseBox.width())>3||
+           std::abs(panBox.left()-panBaseBox.left()-60*dpr)>3||
+           std::abs(panBox.top()-panBaseBox.top()-30*dpr)>3)return fail("pan did not translate actual pixels");
+        const auto pannedExport=view->renderExport(exportOptions),fittedExport=view->renderExport(fitOptions);
+        const auto originalBox=bounds(panBaseExport.image,true),pannedBox=bounds(pannedExport.image,true);
+        if(!panBaseExport.error.isEmpty()||!pannedExport.error.isEmpty()||!centeredExport.error.isEmpty()||!fittedExport.error.isEmpty()||
+           !sameHeight(originalBox,pannedBox)||std::abs(originalBox.width()-pannedBox.width())>3||
+           std::abs(pannedBox.left()-originalBox.left()-expected.x()*exportOptions.size.width())>3||
+           std::abs(pannedBox.top()-originalBox.top()-expected.y()*exportOptions.size.height())>3||
+           bounds(centeredExport.image,true)!=bounds(fittedExport.image,true)||
+           view->positionOffset()!=expected)return fail("current-view versus fit export pan");
+        drag({40,20},Qt::LeftButton,Qt::ControlModifier|Qt::ShiftModifier);
+        const QPointF fineExpected=expected+QPointF(4./view->width(),2./view->height());
+        if(!near(view->positionOffset().x(),fineExpected.x())||!near(view->positionOffset().y(),fineExpected.y()))
+            return fail("fine Ctrl+drag pan");
+        drag({-20,10},Qt::RightButton,Qt::NoModifier);
+        const QPointF rightExpected=fineExpected+QPointF(-20./view->width(),10./view->height());
+        if(!near(view->positionOffset().x(),rightExpected.x())||!near(view->positionOffset().y(),rightExpected.y())||
+           view->angles()!=QVector3D()||!near(view->zoom,.7))return fail("right-button pan");
+        // Decimal fields preserve the exact underlying state through rotation.
+        positionX->setValue(8.25);positionY->setValue(-5.75);
+        const auto position=view->positionOffset();
+        drag({40,0},Qt::LeftButton,Qt::NoModifier);
+        if(!near(position.x(),.0825)||!near(position.y(),-.0575)||view->positionOffset()!=position||
+           !near(view->ry,10.)||!near(view->zoom,.7))return fail("precise position fields or orbit anchor");
+        angleX->setValue(12.34);angleY->setValue(-24.56);angleZ->setValue(3.21);settle();
+        if(!positionPath.isEmpty()&&!grab().save(positionPath))return fail("position evidence");
+        view->setPanOffset({});if(!view->positionOffset().isNull()||!near(view->zoom,.7)||!near(view->ry,-24.56))
+            return fail("centre changed camera");
+        view->setPanOffset({.1,.1});view->fit();if(!view->positionOffset().isNull()||!near(view->zoom,1))
+            return fail("fit retained offset");
+        view->setPanOffset({-.1,.1});view->reset();if(!view->positionOffset().isNull()||view->angles()!=QVector3D(15,-25,0))
+            return fail("reset retained position");
+        qInfo()<<"Precision camera passed: 0.025 degree fine orbit, decimal angles, middle/right/Ctrl pan, fine pan, numeric offsets, rendered translation, fit and current-view export.";
         qInfo()<<"Camera viewport pixel heights at 0° and 60°:"<<frontBox.height()<<turnedBox.height()
                <<"; widths:"<<frontBox.width()<<turnedBox.width()<<"; export heights:"<<exportFrontBox.height()<<exportTurnedBox.height()
                <<"; deliberate 125% zoom height:"<<enlarged.height();
@@ -1253,6 +1662,28 @@ public:
         if(rear<100){qCritical()<<"Rear face colour not visible"<<rear;return false;}
         qInfo()<<"Live colour rendering passed, front and rear samples:"<<gold<<rear;return true;
     }
+    bool openNative(const QString &path,bool interactive){
+        NativeProject p;QString error;
+        if(!readNativeProject(path,p,error)){
+            qWarning()<<error;
+            if(interactive)QMessageBox::warning(this,"Open project failed",error);
+            return false;
+        }
+        if(interactive&&!maybeSaveChanges())return false;
+        applyNativeState(p);setProjectIdentity(QFileInfo(path).absoluteFilePath(),false);
+        statusBar()->showMessage("Opened "+QFileInfo(path).fileName(),5000);
+        if(interactive){
+            // Files keep the requested font names, not proprietary font data.
+            const auto available=QFontDatabase::families();QSet<QString> missing;
+            auto check=[&](const QString &name){if(!name.isEmpty()&&!available.contains(name,Qt::CaseInsensitive))missing.insert(name);};
+            check(p.font.family());for(const auto &r:p.geometry.runs)check(r.family);
+            if(!missing.isEmpty()){
+                QStringList names(missing.begin(),missing.end());names.sort(Qt::CaseInsensitive);
+                QMessageBox::information(this,"Missing fonts","The project is still editable. The original font names are preserved; install the following fonts for the original appearance:\n\n"+names.join("\n"));
+            }
+        }
+        return true;
+    }
     bool loadProject(const QString &path,bool interactive){
         QFile file(path);
         if(!file.open(QIODevice::ReadOnly)){
@@ -1265,32 +1696,202 @@ public:
             if(interactive)QMessageBox::warning(this,"Unable to open Xara project",project.error);
             return false;
         }
-        edit->blockSignals(true);edit->clear();
-        auto cursor=edit->textCursor();
-        for(const auto &r:project.geometry.runs)cursor.insertText(project.text.mid(r.start,r.length),charFormat(r));
-        edit->setTextCursor(cursor);edit->blockSignals(false);
-        view->font=project.font;view->geometry=project.geometry;
-        // Clamp the imported value as well as the widget, including when the
-        // slider is already at its maximum and emits no valueChanged signal.
-        view->geometry.bevelWidth=std::clamp(project.geometry.bevelWidth,0.f,MaxBevelWidth/1000.f);
-        quality->setCurrentIndex(int(view->geometry.quality));
-        depth->setValue(qRound(project.geometry.depth*100));profiles->setCurrentIndex(project.geometry.profile);bevel->setValue(qRound(view->geometry.bevelWidth*1000));
-        view->geometry.bevelWidth=bevel->value()/1000.f;
-        spacing->setValue(qRound(project.geometry.lineSpacing));track->setValue(qRound(project.geometry.tracking));align->setCurrentIndex(int(project.geometry.align));
-        view->rx=project.rx;view->ry=project.ry;view->rz=project.rz;view->fit();
-        view->applyLook({project.face,project.side,project.side,project.face,project.background,QColor("#ffd64a"),SurfaceFinish::Classic});
-        view->setLighting(defaultLighting());
-        refreshAngles();syncColours();refreshStyleControls();syncText();
-        setWindowTitle("RBSB 3D Maker • Imported "+QFileInfo(path).fileName());
+        if(interactive&&!maybeSaveChanges())return false;
+        NativeProject p;p.text=project.text;p.font=project.font;p.geometry=project.geometry;
+        // Imported values are approximate and constrained to the same UI limits.
+        p.geometry.depth=std::clamp(qRound(p.geometry.depth*100),1,100)/100.f;
+        p.geometry.bevelWidth=std::clamp(qRound(p.geometry.bevelWidth*1000),0,MaxBevelWidth)/1000.f;
+        p.geometry.tracking=std::clamp(qRound(p.geometry.tracking),50,200);
+        p.geometry.lineSpacing=std::clamp(qRound(p.geometry.lineSpacing),50,250);
+        p.angles=p.fitAngles=QVector3D(project.rx,project.ry,project.rz);
+        p.look={project.face,project.side,project.side,project.face,project.background,QColor("#ffd64a"),SurfaceFinish::Classic};
+        applyNativeState(p);
+        // An imported source is never a native save destination.
+        setProjectIdentity(QString(),true,QFileInfo(path).completeBaseName());
         if(interactive&&!project.warnings.isEmpty())QMessageBox::information(this,"Xara import — development preview",
              "The text and supported settings are editable. These properties are approximate or unavailable:\n\n"+project.warnings.join("\n"));
         return true;
     }
+protected:
+    void closeEvent(QCloseEvent *event)override{
+        if(maybeSaveChanges())QMainWindow::closeEvent(event);else event->ignore();
+    }
 private:
+    QString projectPath,importName;
+    QByteArray savedProjectState;
+    bool importedUnsaved=false;
+    NativeProject initialProject;
+    NativeProject captureProject()const{
+        NativeProject p;p.text=view->text;p.font=view->font;p.geometry=view->geometry;
+        p.look=view->look();p.lighting=view->lighting;p.angles=view->angles();p.fitAngles=view->fitAngles();
+        p.zoom=view->zoom;p.pan=view->positionOffset();return p;
+    }
+    bool hasUnsavedChanges()const{return importedUnsaved||encodeNativeProject(captureProject())!=savedProjectState;}
+    void updateDirtyIndicator(){
+        const bool dirty=hasUnsavedChanges();if(isWindowModified()!=dirty)setWindowModified(dirty);
+    }
+    void setProjectIdentity(const QString &path,bool imported,const QString &name={}){
+        projectPath=path;importedUnsaved=imported;importName=name;
+        savedProjectState=encodeNativeProject(captureProject());
+        const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
+        setWindowTitle("RBSB 3D Maker • Development 0.3.3 — "+display+"[*]");
+        setWindowModified(imported);
+    }
+    void applyNativeState(const NativeProject &p){
+        // Validation has completed before any live state is changed.
+        // Rebuild the rich text from explicit UTF-16 offsets, preserving
+        // gaps (newlines), trailing lines, and independent character styling.
+        {
+            const QSignalBlocker block(edit);
+            edit->clear();
+            QTextCursor c=edit->textCursor();
+            TextStyleRun fallback;fallback.family=p.font.family();fallback.bold=p.font.bold();fallback.italic=p.font.italic();
+            int pos=0;
+            for(const auto &run:p.geometry.runs){
+                if(run.start>pos)c.insertText(p.text.mid(pos,run.start-pos),charFormat(fallback));
+                c.insertText(p.text.mid(run.start,run.length),charFormat(run));
+                pos=run.start+run.length;
+            }
+            if(pos<p.text.size())c.insertText(p.text.mid(pos),charFormat(fallback));
+            c.movePosition(QTextCursor::End);edit->setTextCursor(c);
+            if(p.text.isEmpty())edit->setCurrentCharFormat(charFormat(fallback));
+            edit->document()->clearUndoRedoStacks();
+        }
+        view->font=p.font;view->geometry=p.geometry;
+        // Updating widgets must not round the saved defaults or accidentally
+        // send a selection-scoped edit to the new document.
+        {
+            const QSignalBlocker a(profiles),b(bevel),c(quality),d(track),e(spacing),f(align);
+            profiles->setCurrentIndex(p.geometry.profile);bevel->setValue(qRound(p.geometry.bevelWidth*1000));
+            bevelReadout->setText(QString::number(bevel->value(),'f',1));
+            quality->setCurrentIndex(int(p.geometry.quality));track->setValue(qRound(p.geometry.tracking));
+            spacing->setValue(qRound(p.geometry.lineSpacing));align->setCurrentIndex(int(p.geometry.align));
+        }
+        view->applyLook(p.look);view->setLighting(p.lighting);syncColours();
+        view->restoreCamera(p);refreshStyleControls();syncText();refreshAngles();
+    }
+    void startNewProject(){
+        NativeProject p=initialProject;p.text.clear();p.geometry.runs.clear();
+        applyNativeState(p);setProjectIdentity(QString(),false);selectInspector(0);edit->setFocus();
+    }
+    bool saveNativeTo(const QString &path,bool interactive){
+        QString error;
+        if(!writeNativeProject(path,captureProject(),error)){
+            qWarning()<<error;
+            if(interactive)QMessageBox::warning(this,"Save project failed",error+"\nYour previous saved project has not been replaced.");
+            return false;
+        }
+        setProjectIdentity(QFileInfo(path).absoluteFilePath(),false);
+        statusBar()->showMessage("Saved "+QFileInfo(path).fileName(),5000);return true;
+    }
+    bool saveProject(bool saveAs){
+        if(!saveAs&&!projectPath.isEmpty())return saveNativeTo(projectPath,true);
+        QFileDialog dialog(this,"Save editable project",projectPath.isEmpty()?QDir::homePath():QFileInfo(projectPath).absolutePath(),
+                           "RBSB 3D Maker projects (*.rbsb3d)");
+        dialog.setAcceptMode(QFileDialog::AcceptSave);dialog.setFileMode(QFileDialog::AnyFile);dialog.setDefaultSuffix("rbsb3d");
+        const auto suggested=!projectPath.isEmpty()?QFileInfo(projectPath).fileName():
+            (importName.isEmpty()?QString("Artwork"):importName)+".rbsb3d";
+        dialog.selectFile(suggested);
+        if(dialog.exec()!=QDialog::Accepted||dialog.selectedFiles().isEmpty())return false;
+        return saveNativeTo(dialog.selectedFiles().first(),true);
+    }
+    bool resolveUnsavedChoice(QMessageBox::StandardButton answer){
+        if(answer==QMessageBox::Save)return saveProject(false);
+        return answer==QMessageBox::Discard;
+    }
+    bool maybeSaveChanges(){
+        if(!hasUnsavedChanges())return true;
+        return resolveUnsavedChoice(QMessageBox::warning(this,"Unsaved project",
+            "Save changes to the current artwork before continuing?",
+            QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save));
+    }
     QTextEdit *edit;QFontComboBox *fonts;QToolButton *bold,*italic;
-    QSpinBox *size,*track,*spacing;QSlider *depth,*bevel,*x,*y,*z,*zoom;
+    QSpinBox *size,*track,*spacing;QSlider *depth=nullptr,*bevel,*x,*y,*z,*zoom;
+    QDoubleSpinBox *angleX=nullptr,*angleY=nullptr,*angleZ=nullptr,*positionX=nullptr,*positionY=nullptr;
+    bool viewSync=false;
+    QLabel *depthScope=nullptr,*depthReadout=nullptr;
+    QPushButton *inheritDepth=nullptr;
+    bool depthMixed=false;
+    void refreshExtrusionControl(){
+        if(!depth||!depthScope||!depthReadout||!inheritDepth)return;
+        const auto cursor=edit->textCursor();
+        const int globalDepth=std::clamp(qRound(view->geometry.depth*100),1,100);
+        int shown=globalDepth;
+        bool first=true;
+        depthMixed=false;
+        if(cursor.hasSelection()){
+            for(const auto &r:view->geometry.runs){
+                if(r.start>=cursor.selectionEnd()||r.start+r.length<=cursor.selectionStart())continue;
+                const int effectiveDepth=r.part.depth>0?r.part.depth:globalDepth;
+                if(first){shown=effectiveDepth;first=false;}
+                else if(shown!=effectiveDepth)depthMixed=true;
+            }
+        }
+        auto excerpt=cursor.selectedText().replace(QChar(0x2029),' ').simplified();
+        if(excerpt.size()>80)excerpt=excerpt.left(77)+"…";
+        depthScope->setText(cursor.hasSelection()
+            ? QString("Selected text: %1%2").arg(excerpt,depthMixed?"\nMixed depths — adjust to set a common depth.":"")
+            : QString("Artwork default\nApplies to text without its own depth."));
+        const QSignalBlocker block(depth);
+        depth->setValue(shown);
+        depthReadout->setText(depthMixed?"Mixed":QString::number(shown));
+        inheritDepth->setEnabled(cursor.hasSelection());
+    }
+    void editExtrusionDepth(int value){
+        if(edit->textCursor().hasSelection()){
+            setPartProperty(PART_DEPTH,value);
+        }else{
+            view->geometry.depth=value/100.f;
+            view->rebuild();
+            refreshExtrusionControl();
+        }
+    }
     QDockWidget *dock;QToolBox *toolbox;QToolBar *commands,*typebar,*rail;
     std::vector<QAction*> quick;
+    QLabel *partHeading=nullptr;
+    QWidget *partSettings=nullptr;
+    QSpinBox *partDepth=nullptr,*partWidth=nullptr;
+    QComboBox *partProfile=nullptr,*partFinish=nullptr,*partTarget=nullptr;
+    QPushButton *partColour=nullptr;
+    bool partSync=false;
+    PartStyle selectedPart(bool *mixed=nullptr)const{
+        if(mixed)*mixed=false;
+        const auto cursor=edit->textCursor();PartStyle result;bool first=true;
+        if(!cursor.hasSelection())return result;
+        for(const auto &r:view->geometry.runs){
+            if(r.start>=cursor.selectionEnd()||r.start+r.length<=cursor.selectionStart())continue;
+            if(first){result=r.part;first=false;}else if(mixed&&r.part!=result)*mixed=true;
+        }
+        return result;
+    }
+    QColor partDisplayColour(const PartStyle &p,int i)const{
+        const auto &c=p.colours[size_t(std::clamp(i,0,4))];
+        if(c.isValid())return c;
+        const auto look=view->look();
+        const QColor defaults[]={look.front,look.sides,look.bevel,look.back,look.gradientEnd};
+        return defaults[std::clamp(i,0,4)];
+    }
+    void refreshPartControls(){
+        refreshExtrusionControl();
+        if(!partSettings||partSync)return;partSync=true;
+        const auto selection=edit->textCursor();
+        const bool has=selection.hasSelection();bool mixed=false;const auto p=selectedPart(&mixed);
+        auto excerpt=selection.selectedText().replace(QChar(0x2029),' ').simplified();
+        if(excerpt.size()>80)excerpt=excerpt.left(77)+"…";
+        partHeading->setText(!has?"No characters selected":QString("Selected: %1%2").arg(excerpt,mixed?"\nMixed settings — edits apply to the selection.":""));
+        partSettings->setEnabled(has);partDepth->setValue(std::max(0,p.depth));partWidth->setValue(p.width);
+        partProfile->setCurrentIndex(p.profile+1);partFinish->setCurrentIndex(p.finish+1);
+        const int index=std::max(0,partTarget->currentIndex());const auto c=partDisplayColour(p,index);
+        partColour->setText((!p.colours[size_t(index)].isValid()?"Inherit · ":"")+c.name().toUpper());
+        const bool dark=c.red()*.299+c.green()*.587+c.blue()*.114<130;
+        partColour->setStyleSheet(QString("background:%1;color:%2;border:1px solid palette(mid);padding:5px;border-radius:3px;").arg(c.name(),dark?"white":"black"));
+        partSync=false;
+    }
+    void applyPartFormat(const QTextCharFormat &fmt){
+        if(partSync||!edit->textCursor().hasSelection())return;
+        auto cursor=edit->textCursor();cursor.mergeCharFormat(fmt);edit->setTextCursor(cursor);syncText();
+    }
+    void setPartProperty(int key,const QVariant &value){QTextCharFormat fmt;fmt.setProperty(key,value);applyPartFormat(fmt);}
     QComboBox *lightSelector=nullptr;
     QCheckBox *lightEnabled=nullptr,*handles=nullptr;
     QPushButton *lightColour=nullptr;
@@ -1367,7 +1968,8 @@ private:
             }
             edit->blockSignals(false);
         }
-        depth->setValue(p.depth);profiles->setCurrentIndex(p.profile);bevel->setValue(p.width);
+        // Presets set defaults directly, even if text remains highlighted.
+        profiles->setCurrentIndex(p.profile);bevel->setValue(p.width);
         view->geometry.depth=p.depth/100.f;view->geometry.profile=p.profile;view->geometry.bevelWidth=p.width/1000.f;
         if(textMode==2){
             // The sample mode replaces the document layout as well as the
@@ -1409,7 +2011,8 @@ private:
             .arg(QFileInfo(path).fileName()).arg(options.size.width()).arg(options.size.height()).arg(names.value(int(rendered.quality)),aa),12000);
     }
     void selectInspector(int i){dock->show();toolbox->setCurrentIndex(i);if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
-        if(handles)view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());}
+        if(handles)view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());
+        if(i==1||i==6)refreshPartControls();}
     static QIcon toolIcon(int i){
         // Original simple line icons rather than assets from another product.
         QPixmap pix(48,48);pix.fill(Qt::transparent);QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);
@@ -1419,6 +2022,7 @@ private:
         case 1:{QPolygonF cube({QPointF(24,5),{40,14},{40,33},{24,43},{8,33},{8,14},{24,5}});p.drawPolyline(cube);p.drawLine(8,14,24,24);p.drawLine(40,14,24,24);p.drawLine(24,24,24,43);break;}
         case 2:{QPolygonF a({QPointF(5,15),{15,5},{33,5},{43,15},{43,33},{33,43},{15,43},{5,33},{5,15}});p.drawPolyline(a);p.drawRect(15,15,18,18);break;}
         case 3:{p.setBrush(QColor("#38bfd8"));p.drawEllipse(QPointF(17,18),9,9);p.setBrush(QColor("#f3b76c"));p.drawEllipse(QPointF(31,18),9,9);p.setBrush(QColor("#c9a3ed"));p.drawEllipse(QPointF(24,31),9,9);break;}
+        case 6:{p.drawRect(8,9,32,30);p.drawLine(16,6,16,42);p.drawLine(32,6,32,42);p.drawLine(4,18,43,18);p.drawLine(4,30,43,30);break;}
         case 5:{p.drawEllipse(QRectF(16,7,16,19));p.drawLine(20,27,20,34);p.drawLine(28,27,28,34);p.drawLine(20,34,28,34);p.drawLine(22,39,26,39);
             p.drawLine(24,1,24,4);p.drawLine(7,12,12,14);p.drawLine(36,14,41,12);p.drawLine(9,29,14,25);p.drawLine(34,25,39,29);break;}
         default:{p.drawEllipse(QRectF(7,7,34,34));p.drawEllipse(QRectF(18,18,12,12));p.drawLine(24,3,24,12);p.drawLine(24,36,24,45);p.drawLine(3,24,12,24);p.drawLine(36,24,45,24);break;}
@@ -1452,16 +2056,19 @@ private:
                 auto fmt=frag.charFormat();TextStyleRun r;
                 r.start=frag.position();r.length=frag.length();r.family=fmt.property(FAMILY).toString();
                 r.sizePercent=fmt.hasProperty(SIZE)?fmt.property(SIZE).toInt():100;
-                r.bold=fmt.fontWeight()>=QFont::Bold;r.italic=fmt.fontItalic();view->geometry.runs.push_back(r);
+                r.bold=fmt.fontWeight()>=QFont::Bold;r.italic=fmt.fontItalic();r.part=partFormat(fmt);view->geometry.runs.push_back(r);
             }
         }
-        view->rebuild();
+        view->rebuild();refreshPartControls();
     }
     void refreshAngles(){
-        // Signal values are connected to readouts too; view is updated from the exact imported angles afterward.
-        const float rx=view->rx,ry=view->ry,rz=view->rz,exactZoom=view->zoom;
-        x->setValue(qRound(rx));y->setValue(qRound(ry));z->setValue(qRound(rz));zoom->setValue(qRound(exactZoom*100));
-        view->rx=rx;view->ry=ry;view->rz=rz;view->zoom=exactZoom;
+        // Readout rounding must never feed back into the stored camera state.
+        if(viewSync)return;
+        viewSync=true;
+        x->setValue(qRound(view->rx));y->setValue(qRound(view->ry));z->setValue(qRound(view->rz));zoom->setValue(qRound(view->zoom*100));
+        angleX->setValue(view->rx);angleY->setValue(view->ry);angleZ->setValue(view->rz);
+        positionX->setValue(view->positionOffset().x()*100);positionY->setValue(view->positionOffset().y()*100);
+        viewSync=false;
     }
     void syncColours(){
         finishBox->setCurrentIndex(int(view->finish));
@@ -1508,18 +2115,29 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--typography-test"))return typographyTest();
     if(app.arguments().contains("--import-test"))return importTest();
     if(app.arguments().contains("--smooth-test"))return smoothTest();
+    if(app.arguments().contains("--part-test"))return partTest();
+    if(app.arguments().contains("--project-test"))return nativeProjectTest();
     Window w;
     const auto args=app.arguments();
     if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
+    if(args.contains("--open-project")){const int i=args.indexOf("--open-project");if(i+1>=args.size()||!w.openNative(args.at(i+1),false))return 4;}
+    // Desktop/file-manager association invokes the binary with a single path.
+    if(args.size()==2&&args.at(1).endsWith(".rbsb3d",Qt::CaseInsensitive)&&!w.openNative(args.at(1),true))return 4;
     w.show();
     if(args.contains("--camera-smoke")){
-        const int i=args.indexOf("--camera-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkCameraWorkspace(args.value(i+1),args.value(i+2))?0:11);});
+        const int i=args.indexOf("--camera-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkCameraWorkspace(args.value(i+1),args.value(i+2),args.value(i+3))?0:11);});
     }
     if(args.contains("--export-smoke")){
         const int i=args.indexOf("--export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkExportWorkspace(args.value(i+1))?0:10);});
     }
     if(args.contains("--lighting-smoke")){
         const int i=args.indexOf("--lighting-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkLightingWorkspace(args.value(i+1))?0:14);});
+    }
+    if(args.contains("--project-smoke")){
+        const int i=args.indexOf("--project-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkProjectWorkspace(args.value(i+1))?0:16);});
+    }
+    if(args.contains("--part-smoke")){
+        const int i=args.indexOf("--part-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkPartWorkspace(args.value(i+1))?0:15);});
     }
     if(args.contains("--template-smoke")){
         const int i=args.indexOf("--template-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTemplateWorkspace(args.value(i+1))?0:13);});

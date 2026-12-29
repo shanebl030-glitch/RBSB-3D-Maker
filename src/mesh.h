@@ -1,5 +1,7 @@
 #pragma once
 #include <QFont>
+#include <QColor>
+#include <array>
 #include <QString>
 #include <QStringList>
 #include <QVector3D>
@@ -13,11 +15,22 @@ struct Vertex {
 enum class TextAlign { Left, Center, Right };
 enum class MeshQuality { Preview, High, Ultra };
 
+// Negative values/invalid colours inherit the artwork defaults.
+struct PartStyle {
+    int depth=-1, width=-1, profile=-1, finish=-1;
+    std::array<QColor,5> colours{}; // front, sides, bevel, back, gradient end
+    bool operator==(const PartStyle &o) const {
+        return depth==o.depth&&width==o.width&&profile==o.profile&&finish==o.finish&&colours==o.colours;
+    }
+    bool operator!=(const PartStyle &o) const {return !(*this==o);}
+    bool overridden() const {return *this!=PartStyle{};}
+};
 struct TextStyleRun {
     int start = 0, length = 0;
     QString family;
     int sizePercent = 100;
     bool bold = false, italic = false;
+    PartStyle part;
 };
 struct MeshOptions {
     float depth = .22f;
@@ -29,8 +42,15 @@ struct MeshOptions {
     std::vector<TextStyleRun> runs;
     MeshQuality quality = MeshQuality::High;
 };
+struct MeshBatch {
+    size_t first=0,count=0;
+    float depth=0,effectiveBevel=0;
+    int profile=0;
+    PartStyle style;
+};
 struct MeshResult {
     std::vector<Vertex> vertices;
+    std::vector<MeshBatch> batches;
     float effectiveBevel = 0;
     MeshQuality effectiveQuality = MeshQuality::High;
     size_t outlineVertices = 0;
