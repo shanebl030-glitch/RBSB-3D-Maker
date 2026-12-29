@@ -28,6 +28,24 @@
 #include <QFile>
 #include <QSignalBlocker>
 #include <QToolBar>
+#include <QDockWidget>
+#include <QToolBox>
+#include <QToolButton>
+#include <QButtonGroup>
+#include <QMenuBar>
+#include <QMenu>
+#include <QAction>
+#include <QActionGroup>
+#include <QTabWidget>
+#include <QPixmap>
+#include <QPolygonF>
+#include <QSpinBox>
+#include <QStyleFactory>
+#include <QStyle>
+#include <QPalette>
+#include <QPainter>
+#include <QKeySequence>
+#include <QSizePolicy>
 #include <functional>
 #include <QFontComboBox>
 #include <QSlider>
@@ -55,7 +73,7 @@ public:
     bool ready=false, dirty=true;
     QString failure;
     explicit Viewport(QWidget *parent=nullptr):QOpenGLWidget(parent) {
-        setMinimumSize(420,300); setFocusPolicy(Qt::StrongFocus);
+        setMinimumSize(320,240); setFocusPolicy(Qt::StrongFocus);
     }
     ~Viewport() override {
         if(ready && context() && context()->isValid()) {
@@ -64,6 +82,7 @@ public:
     }
     void rebuild(){dirty=true;update();}
     void reset(){rx=15;ry=-25;rz=0;zoom=1;emit orientationChanged();update();}
+    void fit(){zoom=1;emit orientationChanged();update();}
 signals:
     void orientationChanged();
     void geometryChanged(float effective,int vertices);
@@ -109,18 +128,34 @@ FragColor=vec4(c,1);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         const float aspect=float(width())/float(std::max(height(),1));
         QMatrix4x4 projection,model;
-        const float half=1.43f/std::max(zoom,.1f);
-        projection.ortho(-half*std::max(aspect,1.0f),half*std::max(aspect,1.0f),
-                        -half/std::min(aspect,1.0f),half/std::min(aspect,1.0f),-8,8);
         model.rotate(rx,1,0,0);model.rotate(ry,0,1,0);model.rotate(rz,0,0,1);
         QOpenGLVertexArrayObject::Binder binding(&vao); buffer.bind();
         if(dirty) {
             auto mesh=makeTextMesh(text,font,geometry);
             count=int(mesh.vertices.size());
+            if(count){
+                auto v=mesh.vertices.front();minCorner=maxCorner=QVector3D(v.px,v.py,v.pz);
+                for(const auto &p:mesh.vertices){
+                    minCorner.setX(std::min(minCorner.x(),p.px));minCorner.setY(std::min(minCorner.y(),p.py));minCorner.setZ(std::min(minCorner.z(),p.pz));
+                    maxCorner.setX(std::max(maxCorner.x(),p.px));maxCorner.setY(std::max(maxCorner.y(),p.py));maxCorner.setZ(std::max(maxCorner.z(),p.pz));
+                }
+            }else{minCorner={-1,-1,-.5f};maxCorner={1,1,.5f};}
             buffer.allocate(mesh.vertices.data(),int(mesh.vertices.size()*sizeof(Vertex)));
             dirty=false;
             emit geometryChanged(mesh.effectiveBevel,count);
         }
+        // Fit the projected bounds, including extrusion, to the available canvas.
+        // Using eight cached AABB corners keeps mouse rotation inexpensive.
+        float loX=1e6f,hiX=-1e6f,loY=1e6f,hiY=-1e6f;
+        for(int i=0;i<8;++i){
+            auto p=model.map(QVector3D(i&1?minCorner.x():maxCorner.x(),
+                                       i&2?minCorner.y():maxCorner.y(),
+                                       i&4?minCorner.z():maxCorner.z()));
+            loX=std::min(loX,p.x());hiX=std::max(hiX,p.x());loY=std::min(loY,p.y());hiY=std::max(hiY,p.y());
+        }
+        const float centerX=(loX+hiX)*.5f,centerY=(loY+hiY)*.5f;
+        const float half=std::max(.05f,std::max((hiY-loY)*.5f,(hiX-loX)*.5f/std::max(aspect,.01f)))*1.12f/std::max(zoom,.1f);
+        projection.ortho(centerX-half*aspect,centerX+half*aspect,centerY-half,centerY+half,-8,8);
         program.bind();
         program.setUniformValue("mvp",projection*model);
         program.setUniformValue("normalMatrix",model.normalMatrix());
@@ -152,6 +187,7 @@ private:
     QOpenGLVertexArrayObject vao;
     int count=0;
     QPointF last;
+    QVector3D minCorner{-1,-1,-.5f},maxCorner{1,1,.5f};
 };
 namespace {
 constexpr int FAMILY=QTextFormat::UserProperty+1,SIZE=FAMILY+1;
@@ -167,85 +203,167 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.2.0");
-        resize(1240,800);
-        auto *root=new QWidget;auto *layout=new QVBoxLayout(root);
-        layout->setContentsMargins(16,14,16,12);layout->setSpacing(10);
-        auto *head=new QHBoxLayout;layout->addLayout(head);
-        auto *headline=new QLabel("RBSB 3D Maker");headline->setStyleSheet("font-size:22px;font-weight:700;");
-        head->addWidget(headline);head->addStretch();
-        auto *open=new QPushButton("Open Xara project…");head->addWidget(open);
-        connect(open,&QPushButton::clicked,this,[this]{
+        setWindowTitle("RBSB 3D Maker • Development 0.2.1");
+        resize(1280,800);
+        setMinimumSize(760,460);
+        setDockNestingEnabled(false);
+        setAnimated(false);
+        setTabPosition(Qt::LeftDockWidgetArea|Qt::RightDockWidgetArea,QTabWidget::North);
+        view=new Viewport;setCentralWidget(view);
+        view->background=QColor("#080a0d");
+
+        auto *file=menuBar()->addMenu("&File");
+        auto *open=file->addAction(style()->standardIcon(QStyle::SP_DialogOpenButton),"Open Xara project…");
+        open->setShortcut(QKeySequence::Open);
+        connect(open,&QAction::triggered,this,[this]{
             const auto path=QFileDialog::getOpenFileName(this,"Open Xara project",{},"Xara 3D Maker (*.x3d)");
             if(!path.isEmpty())loadProject(path,true);
         });
-        auto *work=new QHBoxLayout;layout->addLayout(work,1);
-        auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);scroll->setFixedWidth(320);
-        scroll->setFrameShape(QFrame::NoFrame);work->addWidget(scroll);
-        auto *left=new QWidget;scroll->setWidget(left);auto *panel=new QVBoxLayout(left);
-        panel->setContentsMargins(8,8,10,8);panel->setSpacing(10);
-        view=new Viewport;work->addWidget(view,1);
-        auto section=[&](const QString &name){auto *label=new QLabel(name);label->setStyleSheet("font-size:15px;font-weight:bold;");panel->addWidget(label);};
-        section("Typography");
-        edit=new QTextEdit;edit->setAcceptRichText(false);edit->setPlaceholderText("Enter text");edit->setMinimumHeight(92);edit->setMaximumHeight(110);panel->addWidget(edit);
-        fonts=new QFontComboBox;fonts->setCurrentFont(view->font);panel->addWidget(fonts);
-        auto *styles=new QHBoxLayout;panel->addLayout(styles);
-        bold=new QCheckBox("Bold");bold->setChecked(true);italic=new QCheckBox("Italic");styles->addWidget(bold);styles->addWidget(italic);styles->addStretch();
-        auto *textForm=new QFormLayout;panel->addLayout(textForm);
-        auto slider=[&](QFormLayout *form,const QString &label,int min,int max,int value){
-            auto *s=new QSlider(Qt::Horizontal);s->setRange(min,max);s->setValue(value);
-            auto *readout=new QLabel(QString::number(value));readout->setMinimumWidth(32);readout->setAlignment(Qt::AlignRight);
+        file->addSeparator();auto *quit=file->addAction("Quit");quit->setShortcut(QKeySequence::Quit);connect(quit,&QAction::triggered,this,&QWidget::close);
+        auto *viewMenu=menuBar()->addMenu("&View");
+        auto *fit=viewMenu->addAction("Fit artwork");fit->setShortcut(QKeySequence(Qt::Key_F));connect(fit,&QAction::triggered,view,&Viewport::fit);
+        auto *reset=viewMenu->addAction("Reset rotation and zoom");connect(reset,&QAction::triggered,view,&Viewport::reset);
+        viewMenu->addSeparator();
+        auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
+        connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
+        auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.2.1 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+
+        commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
+        commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
+        addToolBar(Qt::TopToolBarArea,commands);commands->addAction(open);
+        commands->addSeparator();auto *editAction=commands->addAction(toolIcon(0),"Edit text");editAction->setShortcut(QKeySequence(Qt::CTRL|Qt::Key_T));
+        connect(editAction,&QAction::triggered,this,[this]{selectInspector(0);edit->setFocus();});
+        commands->addAction(fit);commands->addAction(reset);
+        addToolBarBreak(Qt::TopToolBarArea);
+        typebar=new QToolBar("Typography");typebar->setObjectName("typographyToolbar");typebar->setMovable(false);
+        addToolBar(Qt::TopToolBarArea,typebar);
+        fonts=new QFontComboBox;fonts->setMinimumWidth(170);fonts->setMaximumWidth(230);fonts->setCurrentFont(view->font);fonts->setToolTip("Font family");
+        typebar->addWidget(fonts);
+        bold=new QToolButton;bold->setText("B");bold->setCheckable(true);bold->setChecked(true);bold->setToolTip("Bold");bold->setAccessibleName("Bold");
+        QFont bf=bold->font();bf.setBold(true);bold->setFont(bf);typebar->addWidget(bold);
+        italic=new QToolButton;italic->setText("I");italic->setCheckable(true);italic->setToolTip("Italic");italic->setAccessibleName("Italic");
+        QFont itf=italic->font();itf.setItalic(true);italic->setFont(itf);typebar->addWidget(italic);
+        typebar->addSeparator();typebar->addWidget(new QLabel("Size "));
+        size=new QSpinBox;size->setRange(10,300);size->setValue(100);size->setSuffix("%");size->setToolTip("Relative character size");typebar->addWidget(size);
+        typebar->addSeparator();typebar->addWidget(new QLabel("Align "));
+        align=new QComboBox;align->addItems({"Left","Center","Right"});align->setCurrentIndex(1);align->setToolTip("Text alignment");typebar->addWidget(align);
+        typebar->addSeparator();typebar->addWidget(new QLabel("Tracking "));
+        track=new QSpinBox;track->setRange(50,200);track->setValue(100);track->setSuffix("%");track->setToolTip("Character spacing");typebar->addWidget(track);
+        typebar->addWidget(new QLabel(" Line gap "));
+        spacing=new QSpinBox;spacing->setRange(50,250);spacing->setValue(100);spacing->setSuffix("%");spacing->setToolTip("Line spacing");typebar->addWidget(spacing);
+
+        dock=new QDockWidget("Properties",this);dock->setObjectName("propertiesDock");
+        dock->setAllowedAreas(Qt::LeftDockWidgetArea|Qt::RightDockWidgetArea);dock->setFeatures(QDockWidget::DockWidgetClosable|QDockWidget::DockWidgetMovable);
+        dock->setMinimumWidth(245);
+        toolbox=new QToolBox;toolbox->setObjectName("propertiesPages");dock->setWidget(toolbox);addDockWidget(Qt::RightDockWidgetArea,dock);
+        resizeDocks({dock},{300},Qt::Horizontal);
+        auto *toggle=dock->toggleViewAction();toggle->setText("Properties");commands->addSeparator();commands->addAction(toggle);viewMenu->addAction(toggle);
+        viewMenu->addAction(typebar->toggleViewAction());
+        rail=new QToolBar("Tool access");rail->setObjectName("toolRail");rail->setMovable(false);
+        rail->setOrientation(Qt::Vertical);rail->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);rail->setIconSize(QSize(23,23));
+        addToolBar(Qt::LeftToolBarArea,rail);viewMenu->addAction(rail->toggleViewAction());
+        auto *group=new QActionGroup(this);group->setExclusive(true);
+        const QStringList names{"Text","Extrude","Bevel","Colour","View"};
+        for(int i=0;i<names.size();++i){
+            auto *a=rail->addAction(toolIcon(i),names[i]);a->setCheckable(true);group->addAction(a);quick.push_back(a);
+            a->setToolTip(names[i]+" properties");connect(a,&QAction::triggered,this,[this,i]{selectInspector(i);});
+        }
+
+        auto page=[&](int index,const QString &title){
+            auto *scroll=new QScrollArea;scroll->setFrameShape(QFrame::NoFrame);scroll->setWidgetResizable(true);
+            auto *panel=new QWidget;auto *layout=new QVBoxLayout(panel);layout->setContentsMargins(12,14,12,12);layout->setSpacing(12);
+            scroll->setWidget(panel);toolbox->addItem(scroll,toolIcon(index),title);return layout;
+        };
+        auto slider=[&](QFormLayout *form,const QString &label,int min,int max,int val){
+            auto *s=new QSlider(Qt::Horizontal);s->setRange(min,max);s->setValue(val);
+            auto *readout=new QLabel(QString::number(val));readout->setMinimumWidth(32);readout->setAlignment(Qt::AlignRight);
             auto *row=new QHBoxLayout;row->addWidget(s,1);row->addWidget(readout);form->addRow(label,row);
             connect(s,&QSlider::valueChanged,readout,[=](int n){readout->setText(QString::number(n));});return s;
         };
-        size=slider(textForm,"Size (%)",10,300,100);
-        track=slider(textForm,"Tracking (%)",50,200,100);
-        spacing=slider(textForm,"Line gap (%)",50,250,100);
-        align=new QComboBox;align->addItems({"Left","Center","Right"});align->setCurrentIndex(1);textForm->addRow("Alignment",align);
-        auto *tip=new QLabel("Select text to style individual characters, or leave unselected to style all text.");tip->setWordWrap(true);panel->addWidget(tip);
+        auto *textPanel=page(0,"Text editing");
+        edit=new QTextEdit;edit->setAcceptRichText(false);edit->setPlaceholderText("Enter text");edit->setMinimumHeight(150);
+        textPanel->addWidget(edit,1);
+        auto *tip=new QLabel("Select characters here, then use the typography toolbar to change their style.");tip->setWordWrap(true);textPanel->addWidget(tip);
         auto initial=TextStyleRun{};initial.family=view->font.family();initial.bold=true;
         edit->textCursor().insertText(view->text,charFormat(initial));syncText();
         connect(edit,&QTextEdit::textChanged,this,[this]{syncText();});
         connect(edit,&QTextEdit::cursorPositionChanged,this,[this]{refreshStyleControls();});
         connect(fonts,&QFontComboBox::currentFontChanged,this,[this](const QFont &f){QTextCharFormat fmt;fmt.setProperty(FAMILY,f.family());fmt.setFontFamilies({f.family()});applyFormat(fmt);});
-        connect(bold,&QCheckBox::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontWeight(b?QFont::Bold:QFont::Normal);applyFormat(fmt);});
-        connect(italic,&QCheckBox::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontItalic(b);applyFormat(fmt);});
-        connect(size,&QSlider::valueChanged,this,[this](int v){QTextCharFormat fmt;fmt.setProperty(SIZE,v);fmt.setFontPointSize(std::clamp(v*.12,8.0,24.0));applyFormat(fmt);});
-        connect(track,&QSlider::valueChanged,this,[this](int v){view->geometry.tracking=v;view->rebuild();});
-        connect(spacing,&QSlider::valueChanged,this,[this](int v){view->geometry.lineSpacing=v;view->rebuild();});
+        connect(bold,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontWeight(b?QFont::Bold:QFont::Normal);applyFormat(fmt);});
+        connect(italic,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontItalic(b);applyFormat(fmt);});
+        connect(size,&QSpinBox::valueChanged,this,[this](int v){QTextCharFormat fmt;fmt.setProperty(SIZE,v);fmt.setFontPointSize(std::clamp(v*.12,8.0,24.0));applyFormat(fmt);});
+        connect(track,&QSpinBox::valueChanged,this,[this](int v){view->geometry.tracking=v;view->rebuild();});
+        connect(spacing,&QSpinBox::valueChanged,this,[this](int v){view->geometry.lineSpacing=v;view->rebuild();});
         connect(align,&QComboBox::currentIndexChanged,this,[this](int v){view->geometry.align=TextAlign(v);view->rebuild();});
-        section("Geometry");
-        auto *geo=new QFormLayout;panel->addLayout(geo);
-        depth=slider(geo,"Depth",1,100,22);
-        profiles=new QComboBox;profiles->addItems(bevelProfiles());profiles->setCurrentIndex(2);geo->addRow("Bevel profile",profiles);
-        bevel=slider(geo,"Bevel width",0,150,35);
-        view->geometry.profile=2;view->geometry.bevelWidth=.035f;
-        effective=new QLabel;effective->setWordWrap(true);panel->addWidget(effective);
+
+        auto *meshPanel=page(1,"Extrusion");
+        auto *geo=new QFormLayout;meshPanel->addLayout(geo);depth=slider(geo,"Depth",1,100,22);meshPanel->addStretch();
         connect(depth,&QSlider::valueChanged,this,[this](int v){view->geometry.depth=v/100.f;view->rebuild();});
+        auto *bevelPanel=page(2,"Bevel profile");
+        profiles=new QComboBox;profiles->addItems(bevelProfiles());profiles->setCurrentIndex(2);
+        bevelPanel->addWidget(profiles);
+        auto *bfm=new QFormLayout;bevelPanel->addLayout(bfm);bevel=slider(bfm,"Width",0,150,35);
+        view->geometry.profile=2;view->geometry.bevelWidth=.035f;
+        effective=new QLabel;effective->setWordWrap(true);bevelPanel->addWidget(effective);bevelPanel->addStretch();
         connect(profiles,&QComboBox::currentIndexChanged,this,[this](int v){view->geometry.profile=v;view->rebuild();});
         connect(bevel,&QSlider::valueChanged,this,[this](int v){view->geometry.bevelWidth=v/1000.f;view->rebuild();});
         connect(view,&Viewport::geometryChanged,this,[this](float width,int vertices){
-            if(!vertices){effective->setText("No outline to display");return;}
+            if(!vertices){effective->setText("No outline to display");statusBar()->showMessage("No geometry");return;}
             const bool limited=view->geometry.profile&&view->geometry.bevelWidth>width+.0001f;
             effective->setText(QString("Actual bevel: %1%2").arg(width,0,'f',4).arg(limited?" (limited to protect contours)":""));
             statusBar()->showMessage(QString("%1 triangles • OpenGL 3.3").arg(vertices/3));
         });
-        section("Surface colours");
-        faceButton=new QPushButton;sideButton=new QPushButton;bgButton=new QPushButton;for(auto *b:{faceButton,sideButton,bgButton})panel->addWidget(b);
-        auto connectColour=[this](QPushButton *b,QColor *c){connect(b,&QPushButton::clicked,this,[this,c]{auto selected=QColorDialog::getColor(*c,this);if(selected.isValid()){*c=selected;updateSwatches();view->update();}});};
+        auto *colourPanel=page(3,"Surface colours");
+        faceButton=new QPushButton;sideButton=new QPushButton;bgButton=new QPushButton;
+        for(auto *button:{faceButton,sideButton,bgButton})colourPanel->addWidget(button);
+        colourPanel->addStretch();
+        auto connectColour=[this](QPushButton *button,QColor *c){connect(button,&QPushButton::clicked,this,[this,c]{auto selected=QColorDialog::getColor(*c,this);if(selected.isValid()){*c=selected;updateSwatches();view->update();}});};
         connectColour(faceButton,&view->color);connectColour(sideButton,&view->flank);connectColour(bgButton,&view->background);updateSwatches();
-        section("View");
-        auto *transforms=new QFormLayout;panel->addLayout(transforms);
-        x=slider(transforms,"Tilt (X)",-180,180,15);y=slider(transforms,"Turn (Y)",-180,180,-25);z=slider(transforms,"Roll (Z)",-180,180,0);zoom=slider(transforms,"Zoom",30,400,100);
+
+        auto *viewPanel=page(4,"View settings");auto *transforms=new QFormLayout;viewPanel->addLayout(transforms);
+        x=slider(transforms,"Tilt X", -180,180,15);y=slider(transforms,"Turn Y",-180,180,-25);z=slider(transforms,"Roll Z",-180,180,0);zoom=slider(transforms,"Zoom %",30,400,100);
         connect(x,&QSlider::valueChanged,this,[this](int v){view->rx=v;view->update();});
         connect(y,&QSlider::valueChanged,this,[this](int v){view->ry=v;view->update();});
         connect(z,&QSlider::valueChanged,this,[this](int v){view->rz=v;view->update();});
         connect(zoom,&QSlider::valueChanged,this,[this](int v){view->zoom=v/100.f;view->update();});
         connect(view,&Viewport::orientationChanged,this,[this]{refreshAngles();});
-        auto *reset=new QPushButton("Reset view");panel->addWidget(reset);connect(reset,&QPushButton::clicked,view,&Viewport::reset);
-        panel->addStretch();auto *hint=new QLabel("Drag to rotate • Scroll to zoom");hint->setWordWrap(true);panel->addWidget(hint);
-        setCentralWidget(root);statusBar()->showMessage("Development preview • OpenGL 3.3");
+        auto *fitButton=new QPushButton("Fit artwork");viewPanel->addWidget(fitButton);connect(fitButton,&QPushButton::clicked,view,&Viewport::fit);
+        auto *resetButton=new QPushButton("Reset view");viewPanel->addWidget(resetButton);connect(resetButton,&QPushButton::clicked,view,&Viewport::reset);
+        viewPanel->addStretch();
+        connect(toolbox,&QToolBox::currentChanged,this,[this](int i){if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);});
+        selectInspector(2);
+        statusBar()->showMessage("Development preview • OpenGL 3.3");
+        statusBar()->addPermanentWidget(new QLabel("Drag to orbit  ·  Wheel to zoom"));
         QTimer::singleShot(600,this,[this]{if(!view->ready)statusBar()->showMessage("Graphics initialization failed: "+view->failure);});
+    }
+    static void applyTheme(bool light){
+        if(light){qApp->setPalette(qApp->style()->standardPalette());return;}
+        QPalette p;
+        p.setColor(QPalette::Window,QColor("#232831"));p.setColor(QPalette::WindowText,QColor("#ecf0f5"));
+        p.setColor(QPalette::Base,QColor("#171c23"));p.setColor(QPalette::AlternateBase,QColor("#2a313b"));
+        p.setColor(QPalette::Text,QColor("#ecf0f5"));p.setColor(QPalette::Button,QColor("#303844"));
+        p.setColor(QPalette::ButtonText,QColor("#ecf0f5"));p.setColor(QPalette::Highlight,QColor("#37b9d1"));
+        p.setColor(QPalette::HighlightedText,QColor("#101820"));p.setColor(QPalette::ToolTipBase,QColor("#e7edf4"));
+        p.setColor(QPalette::ToolTipText,QColor("#101820"));p.setColor(QPalette::PlaceholderText,QColor("#a1aab7"));
+        p.setColor(QPalette::Disabled,QPalette::Text,QColor("#828b99"));p.setColor(QPalette::Disabled,QPalette::ButtonText,QColor("#828b99"));
+        qApp->setPalette(p);
+    }
+    bool checkLayout(const QString &compact,const QString &large){
+        auto settle=[](){QApplication::processEvents();QApplication::processEvents();};
+        resize(1280,800);dock->show();selectInspector(2);settle();
+        if(dockWidgetArea(dock)!=Qt::RightDockWidgetArea||toolBarArea(rail)!=Qt::LeftToolBarArea||
+            commands->y()>=view->y()||view->width()<width()*.62||view->height()<height()*.72)return false;
+        if(!compact.isEmpty()&&!grab().save(compact))return false;
+        for(int i=0;i<int(quick.size());++i){quick[size_t(i)]->trigger();settle();if(toolbox->currentIndex()!=i||!dock->isVisible()||!quick[size_t(i)]->isChecked())return false;}
+        selectInspector(0);const auto oldText=view->text;edit->insertPlainText("!");settle();
+        if(view->text==oldText)return false;
+        edit->undo();settle();if(view->text!=oldText)return false;
+        const int before=view->width();dock->hide();settle();if(view->width()<=before)return false;
+        selectInspector(2);settle();if(!dock->isVisible()||toolbox->currentIndex()!=2)return false;
+        resize(1920,1080);settle();if(view->width()<width()*.73||view->height()<height()*.80)return false;
+        if(!large.isEmpty()&&!grab().save(large))return false;
+        qInfo()<<"Workspace layout passed: compact/large canvas, dock, rail, editing, hide/show";return true;
     }
     bool loadProject(const QString &path,bool interactive){
         QFile file(path);
@@ -275,8 +393,24 @@ public:
         return true;
     }
 private:
-    QTextEdit *edit;QFontComboBox *fonts;QCheckBox *bold,*italic;
-    QSlider *size,*track,*spacing,*depth,*bevel,*x,*y,*z,*zoom;
+    QTextEdit *edit;QFontComboBox *fonts;QToolButton *bold,*italic;
+    QSpinBox *size,*track,*spacing;QSlider *depth,*bevel,*x,*y,*z,*zoom;
+    QDockWidget *dock;QToolBox *toolbox;QToolBar *commands,*typebar,*rail;
+    std::vector<QAction*> quick;
+    void selectInspector(int i){dock->show();toolbox->setCurrentIndex(i);if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);}
+    static QIcon toolIcon(int i){
+        // Original simple line icons rather than assets from another product.
+        QPixmap pix(48,48);pix.fill(Qt::transparent);QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);
+        QPen pen(QColor("#38bfd8"),3.2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);p.setPen(pen);
+        switch(i){
+        case 0:{QFont font("Sans Serif",21,QFont::Bold);p.setFont(font);p.drawText(pix.rect(),Qt::AlignCenter,"T");break;}
+        case 1:{QPolygonF cube({QPointF(24,5),{40,14},{40,33},{24,43},{8,33},{8,14},{24,5}});p.drawPolyline(cube);p.drawLine(8,14,24,24);p.drawLine(40,14,24,24);p.drawLine(24,24,24,43);break;}
+        case 2:{QPolygonF a({QPointF(5,15),{15,5},{33,5},{43,15},{43,33},{33,43},{15,43},{5,33},{5,15}});p.drawPolyline(a);p.drawRect(15,15,18,18);break;}
+        case 3:{p.setBrush(QColor("#38bfd8"));p.drawEllipse(QPointF(17,18),9,9);p.setBrush(QColor("#f3b76c"));p.drawEllipse(QPointF(31,18),9,9);p.setBrush(QColor("#c9a3ed"));p.drawEllipse(QPointF(24,31),9,9);break;}
+        default:{p.drawEllipse(QRectF(7,7,34,34));p.drawEllipse(QRectF(18,18,12,12));p.drawLine(24,3,24,12);p.drawLine(24,36,24,45);p.drawLine(3,24,12,24);p.drawLine(36,24,45,24);break;}
+        }
+        return QIcon(pix);
+    }
     QComboBox *align,*profiles;QLabel *effective;
     QPushButton *faceButton,*sideButton,*bgButton;
     bool styleSync=false;
@@ -352,6 +486,7 @@ int main(int argc,char **argv){
     QSurfaceFormat format;format.setVersion(3,3);format.setProfile(QSurfaceFormat::CoreProfile);
     format.setDepthBufferSize(24);format.setSamples(4);QSurfaceFormat::setDefaultFormat(format);
     QApplication app(argc,argv);
+    app.setStyle(QStyleFactory::create("Fusion"));Window::applyTheme(false);
     if(app.arguments().contains("--geometry-test"))return geometryTest();
     if(app.arguments().contains("--bevel-test"))return bevelTest();
     if(app.arguments().contains("--typography-test"))return typographyTest();
@@ -360,9 +495,12 @@ int main(int argc,char **argv){
     const auto args=app.arguments();
     if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
     w.show();
+    if(args.contains("--layout-smoke")){
+        const int i=args.indexOf("--layout-smoke");QTimer::singleShot(500,&app,[&,i]{app.exit(w.checkLayout(args.value(i+1),args.value(i+2))?0:5);});
+    }
     if(args.contains("--smoke")){
         const auto idx=args.indexOf("--smoke");
-        QTimer::singleShot(1200,&app,[&]{
+        QTimer::singleShot(1200,&app,[&,idx]{
             auto *v=w.view;
             if(!v->ready){qCritical()<<v->failure;app.exit(1);return;}
             auto im=v->grabFramebuffer();
