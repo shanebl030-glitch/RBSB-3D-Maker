@@ -8,6 +8,8 @@
 #include <QString>
 #include <QStringList>
 #include <QVector3D>
+#include <QSizeF>
+#include <algorithm>
 #include <vector>
 
 struct Vertex {
@@ -33,16 +35,36 @@ struct AdvancedMaterial {
     int roughness=25, metalness=100, reflections=100, transmission=75, ior=145;
 };
 constexpr int MinSvgScale=25,MaxSvgScale=400;
+constexpr int MinSvgDimension=1,MaxSvgDimension=800,MaxSvgOffset=200,MaxSvgRotation=180;
 struct SvgSizeSettings {
     int width=100,height=100;
     bool lockOriginal=false;
+    // In fixed mode width/height specify the full unrotated dimensions
+    // in percent of the neutral artwork span (2 mesh units). Relative
+    // mode retains the schema-14 source scaling and padding behaviour.
+    bool fixedSize=false;
+    int offsetX=0,offsetY=0,rotation=0;
+    bool hasTransform()const{return fixedSize||offsetX||offsetY||rotation;}
     bool operator==(const SvgSizeSettings &o)const{
-        return width==o.width&&height==o.height&&lockOriginal==o.lockOriginal;
+        return width==o.width&&height==o.height&&lockOriginal==o.lockOriginal&&
+            fixedSize==o.fixedSize&&offsetX==o.offsetX&&offsetY==o.offsetY&&rotation==o.rotation;
     }
     bool valid()const{
-        return width>=MinSvgScale&&width<=MaxSvgScale&&height>=MinSvgScale&&height<=MaxSvgScale&&(!lockOriginal||width==height);
+        const int low=fixedSize?MinSvgDimension:MinSvgScale,high=fixedSize?MaxSvgDimension:MaxSvgScale;
+        return width>=low&&width<=high&&height>=low&&height<=high&&
+            (!lockOriginal||fixedSize||width==height)&&
+            offsetX>=-MaxSvgOffset&&offsetX<=MaxSvgOffset&&offsetY>=-MaxSvgOffset&&offsetY<=MaxSvgOffset&&
+            rotation>=-MaxSvgRotation&&rotation<=MaxSvgRotation;
     }
 };
+// Unstretched SVG width and height as percentages of the neutral span.
+// Shares the exact legacy SVG padding formula used by the contour pipeline.
+inline QSizeF svgRelativeDimensions(const SvgShape &asset,int padding){
+    if(!asset.valid())return {100,100};
+    const auto b=asset.bounds;
+    const double scale=(1.+padding/100.+.045)*100./std::max(b.width(),b.height());
+    return {b.width()*scale,b.height()*scale};
+}
 struct DesignSettings {
     DesignMode mode=DesignMode::Text;
     DesignShape shape=DesignShape::Oval;

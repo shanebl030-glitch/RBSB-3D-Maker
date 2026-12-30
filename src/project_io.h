@@ -5,7 +5,7 @@
 #include <QByteArray>
 #include <QPointF>
 
-// Schema 14 adds SVG size controls. Earlier project schemas remain readable.
+// Schema 15 adds fixed SVG dimensions, position and rotation. Earlier schemas remain readable.
 struct NativeProject {
     QString text;
     QFont font=QFont("DejaVu Sans",12,QFont::Bold);

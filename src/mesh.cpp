@@ -1094,13 +1094,27 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         rx=rx*(1+d.padding/100.)+.045;ry=ry*(1+d.padding/100.)+.045;
         Paths body;
         if(d.useCustomShape){
+            const auto &transform=d.svgSize;
+            const auto b=d.customShape.bounds;const double longest=std::max(b.width(),b.height());
             const double size=std::max(rx,ry);
-            const double sx=d.svgSize.width/100.,sy=d.svgSize.height/100.;
-            // Transform only the filled SVG contours, before cutting letters,
-            // creating the frame wall or generating bevels. Text and depth
-            // stay unchanged; scaling never stretches a finished triangle mesh.
-            const auto silhouette=customShapePaths(d.customShape,quality,size*sx,size*sy);
+            const double sx=transform.fixedSize?transform.width/100.*longest/b.width():size*transform.width/100.;
+            const double sy=transform.fixedSize?transform.height/100.*longest/b.height():size*transform.height/100.;
+            // Work in the SVG's centred local XY plane: independent
+            // dimensions, then rotation, then translation. Transform the
+            // filled contours before cuts, border offsets or bevel meshing;
+            // the original SVG bytes, lettering and extrusion stay intact.
+            auto silhouette=customShapePaths(d.customShape,quality,sx,sy);
             if(silhouette.empty())return {};
+            if(transform.rotation||transform.offsetX||transform.offsetY){
+                const double angle=transform.rotation*pi/180.;
+                const double cosA=std::cos(angle),sinA=std::sin(angle);
+                const double dx=2*units*transform.offsetX/100.,dy=2*units*transform.offsetY/100.;
+                for(auto &path:silhouette)for(auto &point:path){
+                    const double x=point.X,y=point.Y;
+                    point.X=std::llround(x*cosA-y*sinA+dx);
+                    point.Y=std::llround(x*sinA+y*cosA+dy);
+                }
+            }
             if(d.mode==DesignMode::Cutout){
                 Clipper c; c.AddPaths(silhouette,ptSubject,true);
                 for(const auto &group:inputs)if(!group.empty())c.AddPaths(group,ptClip,true);
@@ -1108,8 +1122,7 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
             }else if(d.mode==DesignMode::Border){
                 // Offset all filled contours, then subtract the original.
                 // Original holes and separate islands remain part of the frame.
-                const auto b=d.customShape.bounds;
-                const double width=2*size*std::min(b.width()*sx,b.height()*sy)/std::max(b.width(),b.height())*d.borderWidth/100.;
+                const double width=2*std::min(b.width()*sx,b.height()*sy)/longest*d.borderWidth/100.;
                 ClipperOffset co(2.,60.);co.AddPaths(silhouette,jtMiter,etClosedPolygon);
                 Paths outer;co.Execute(outer,width*units);
                 Clipper c;c.AddPaths(outer,ptSubject,true);c.AddPaths(silhouette,ptClip,true);

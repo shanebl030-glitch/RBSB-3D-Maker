@@ -388,6 +388,53 @@ int svgGeometryTest(){
     o.design.mode=DesignMode::Board;o.design.bevel=12;
     auto curved=makeTextMesh("RBSB",f,o);
     if(!valid(curved.vertices)||curved.batches[0].effectiveBevel<=0)return fail("custom SVG bevel");
+    // Fixed, unrotated dimensions are world-space dimensions, independent
+    // of auto padding and text layout. Translation/rotation must carry the
+    // original SVG holes along with the plaque, but never the lettering.
+    MeshOptions fixed=o;fixed.design.bevel=0;fixed.design.mode=DesignMode::Board;
+    fixed.design.svgSize={180,70,false,true,18,-12,90};
+    auto sameVertex=[](const Vertex &a,const Vertex &b){return a.px==b.px&&a.py==b.py&&a.pz==b.pz&&
+        a.nx==b.nx&&a.ny==b.ny&&a.nz==b.nz&&a.side==b.side;};
+    const auto close=[](float a,float b){return std::abs(a-b)<.0001f;};
+    for(auto q:{MeshQuality::Preview,MeshQuality::High,MeshQuality::Ultra}){
+        fixed.quality=q;
+        const auto m=makeTextMesh("",f,fixed);const auto b=bounds(m.vertices);
+        if(!valid(m.vertices)||!close(b.right-b.left,1.4f)||!close(b.top-b.bottom,3.6f)||
+            !close((b.left+b.right)/2,.36f)||!close((b.top+b.bottom)/2,-.24f))
+            return fail("fixed SVG rotated/translated bounds");
+        for(bool front:{true,false}){
+            if(!capCovers(m,m.batches[0],.36f,-.24f,front)||
+                capCovers(m,m.batches[0],.36f,-.24f-1.26f,front))return fail("transformed SVG through-hole");
+        }
+        auto other=fixed;other.design.padding=99;
+        const auto withText=makeTextMesh("RBSB",f,other);
+        if(!valid(withText.vertices)||withText.batches.size()!=2||withText.batches[0].count!=m.vertices.size()||
+            !std::equal(m.vertices.begin(),m.vertices.end(),withText.vertices.begin(),sameVertex))
+            return fail("fixed SVG must ignore padding and text layout");
+        other.design.svgSize={180,70,false,true,0,0,0};
+        const auto untransformed=makeTextMesh("RBSB",f,other);
+        if(!valid(untransformed.vertices)||untransformed.batches.size()!=2||untransformed.batches[1].count!=withText.batches[1].count||
+           !std::equal(withText.vertices.begin()+withText.batches[1].first,withText.vertices.end(),
+                       untransformed.vertices.begin()+untransformed.batches[1].first,sameVertex))
+            return fail("SVG transforms must not alter lettering");
+        // The text remains centred during the cutout operation; the
+        // existing off-centre SVG hole moves independently.
+        other.design.svgSize={260,120,false,true,10,5,25};
+        for(auto mode:{DesignMode::Board,DesignMode::Button,DesignMode::Cutout,DesignMode::Border}){
+            other.design.mode=mode;const auto transformed=makeTextMesh("I",f,other);
+            if(!valid(transformed.vertices)||transformed.batches.size()!=(mode==DesignMode::Cutout?1:2)||
+               (mode==DesignMode::Cutout&&capCovers(transformed,transformed.batches[0],0,0,true))||
+               (mode==DesignMode::Border&&capCovers(transformed,transformed.batches[0],.20f,.10f,true)))
+                return fail("transformed SVG design mode");
+        }
+    }
+    auto badTransform=fixed;badTransform.design.svgSize.rotation=MaxSvgRotation+1;
+    if(!makeTextMesh("I",f,badTransform).vertices.empty())return fail("invalid SVG rotation");
+    badTransform=fixed;badTransform.design.svgSize.width=MaxSvgDimension+1;
+    if(!makeTextMesh("I",f,badTransform).vertices.empty())return fail("invalid fixed SVG dimension");
+    badTransform=fixed;badTransform.design.svgSize.offsetX=MaxSvgOffset+1;
+    if(!makeTextMesh("I",f,badTransform).vertices.empty())return fail("invalid SVG offset");
+    qInfo()<<"SVG transform geometry QA passed: absolute dimensions, padding and lettering independence, rotation/translation, transformed holes and four modes at every mesh quality.";
     // Reproduce the owner's two-line design and verify the subtitle is
     // entirely supported by the stretched arrow, not just its centre.
     MeshOptions arrow;arrow.quality=MeshQuality::High;arrow.design.mode=DesignMode::Board;

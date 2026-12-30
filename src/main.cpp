@@ -1504,7 +1504,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev1.1");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev1.2");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -1574,7 +1574,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev1.1 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev1.2 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -2058,28 +2058,61 @@ public:
             checkpointHistory();auto &d=view->geometry.design;
             d.useCustomShape=false;d.customShape=SvgShape{};d.svgSize=SvgSizeSettings{};syncDesignControls();view->rebuild();checkpointHistory();
         });
-        svgSizeControls=new QGroupBox("SVG size");svgSizeControls->setObjectName("svgSizeControls");
+        svgSizeControls=new QGroupBox("SVG transform");svgSizeControls->setObjectName("svgSizeControls");
         auto *svgSizeForm=new QFormLayout(svgSizeControls);svgSizeForm->setContentsMargins(8,9,8,8);
-        auto svgScaleSpin=[&](const QString &label,const char *name,const QString &tip){
-            auto *field=new QSpinBox;field->setObjectName(name);field->setRange(MinSvgScale,MaxSvgScale);
-            field->setValue(100);field->setSingleStep(5);field->setSuffix(" %");field->setKeyboardTracking(false);
+        svgSizeReference=new QComboBox;svgSizeReference->setObjectName("svgSizeReference");
+        svgSizeReference->addItems({"Relative to SVG","Fixed artwork size"});
+        svgSizeReference->setToolTip("Relative: scale the original SVG and padding. Fixed: set actual width and height as percentages of the neutral artwork span, independent of padding.");
+        svgSizeForm->addRow("Size reference",svgSizeReference);
+        auto svgSpin=[&](const QString &label,const char *name,const QString &tip,int low,int high,int initial,const QString &suffix){
+            auto *field=new QSpinBox;field->setObjectName(name);field->setRange(low,high);
+            field->setValue(initial);field->setSingleStep(1);field->setSuffix(suffix);field->setKeyboardTracking(false);
             field->setToolTip(tip);svgSizeForm->addRow(label,field);return field;
         };
-        svgWidth=svgScaleSpin("Width (length)","svgWidth","Stretch or shrink the SVG horizontally without resizing the lettering.");
-        svgHeight=svgScaleSpin("Height","svgHeight","Stretch or shrink the SVG vertically without resizing the lettering.");
+        svgWidth=svgSpin("Width (length)","svgWidth","Stretch or shrink the SVG horizontally without resizing the lettering.",MinSvgScale,MaxSvgScale,100," %");
+        svgHeight=svgSpin("Height","svgHeight","Stretch or shrink the SVG vertically without resizing the lettering.",MinSvgScale,MaxSvgScale,100," %");
         svgLock=new QCheckBox("Lock original proportions");svgLock->setObjectName("svgLock");
-        svgLock->setToolTip("Match height to width to restore the original aspect ratio, then adjust both together.");
         svgSizeForm->addRow(svgLock);
-        svgSizeReset=new QPushButton("Reset size");svgSizeReset->setObjectName("svgSizeReset");
-        svgSizeForm->addRow(svgSizeReset);designForm->insertRow(2,svgSizeControls);
+        svgPosX=svgSpin("X offset","svgPosX","Move only the SVG left or right. Positive values move right in its local plane.",-MaxSvgOffset,MaxSvgOffset,0," %");
+        svgPosY=svgSpin("Y offset","svgPosY","Move only the SVG up or down. Positive values move up in its local plane.",-MaxSvgOffset,MaxSvgOffset,0," %");
+        svgRotation=svgSpin("Rotation","svgRotation","Rotate the SVG around its own centre, counterclockwise for positive angles. The lettering stays still.",-MaxSvgRotation,MaxSvgRotation,0,"°");
+        svgSizeReset=new QPushButton("Reset size");svgSizeReset->setObjectName("svgSizeReset");svgSizeForm->addRow(svgSizeReset);
+        svgTransformReset=new QPushButton("Reset transformations");svgTransformReset->setObjectName("svgTransformReset");
+        svgSizeForm->addRow(svgTransformReset);designForm->insertRow(2,svgSizeControls);
+        connect(svgSizeReference,&QComboBox::currentIndexChanged,this,[this](int index){
+            if(designSync)return;
+            auto &d=view->geometry.design;auto &size=d.svgSize;
+            const bool fixed=index==1;
+            if(fixed==size.fixedSize||!d.customShape.valid())return;
+            const auto dims=svgRelativeDimensions(d.customShape,d.padding);
+            // Convert the unrotated dimensions, keeping the visible shape
+            // as close as the integer controls and allowed ranges permit.
+            if(fixed){
+                size.width=qRound(std::clamp(size.width*dims.width()/100.,double(MinSvgDimension),double(MaxSvgDimension)));
+                size.height=qRound(std::clamp(size.height*dims.height()/100.,double(MinSvgDimension),double(MaxSvgDimension)));
+            }else{
+                size.width=qRound(std::clamp(size.width*100./dims.width(),double(MinSvgScale),double(MaxSvgScale)));
+                size.height=qRound(std::clamp(size.height*100./dims.height(),double(MinSvgScale),double(MaxSvgScale)));
+                if(size.width!=size.height)size.lockOriginal=false;
+            }
+            size.fixedSize=fixed;syncDesignControls();view->rebuild();queueHistoryCheckpoint();
+        });
         auto adjustSvgSize=[this](bool horizontal,int value){
             if(designSync)return;
             auto &size=view->geometry.design.svgSize;
-            if(horizontal)size.width=value;else size.height=value;
-            if(size.lockOriginal){
-                size.width=size.height=value;
-                const QSignalBlocker a(svgWidth),b(svgHeight);svgWidth->setValue(value);svgHeight->setValue(value);
-            }
+            if(size.lockOriginal&&size.fixedSize){
+                // Fixed dimensions link the current aspect ratio, not the
+                // source dimensions. Constrain both together at the limits.
+                const int old=horizontal?size.width:size.height,other=horizontal?size.height:size.width;
+                const double ratio=double(other)/old;
+                const int low=std::min(old,std::max(MinSvgDimension,int(std::ceil(MinSvgDimension/ratio))));
+                const int high=std::max(old,std::min(MaxSvgDimension,int(std::floor(MaxSvgDimension/ratio))));
+                const int target=std::clamp(value,low,high);
+                const int linked=std::clamp(qRound(target*ratio),MinSvgDimension,MaxSvgDimension);
+                if(horizontal){size.width=target;size.height=linked;}else{size.height=target;size.width=linked;}
+            }else if(size.lockOriginal)size.width=size.height=value;
+            else if(horizontal)size.width=value;else size.height=value;
+            const QSignalBlocker a(svgWidth),b(svgHeight);svgWidth->setValue(size.width);svgHeight->setValue(size.height);
             view->rebuild();queueHistoryCheckpoint();
         };
         connect(svgWidth,&QSpinBox::valueChanged,this,[adjustSvgSize](int value){adjustSvgSize(true,value);});
@@ -2087,11 +2120,27 @@ public:
         connect(svgLock,&QCheckBox::toggled,this,[this](bool lock){
             if(designSync)return;
             auto &size=view->geometry.design.svgSize;size.lockOriginal=lock;
-            if(lock){size.height=size.width;const QSignalBlocker block(svgHeight);svgHeight->setValue(size.height);}
+            if(lock&&!size.fixedSize){size.height=size.width;const QSignalBlocker block(svgHeight);svgHeight->setValue(size.height);}
             view->rebuild();queueHistoryCheckpoint();
         });
+        auto bindSvgTransform=[this](QSpinBox *field,int SvgSizeSettings::*member){
+            connect(field,&QSpinBox::valueChanged,this,[this,member](int value){
+                if(designSync)return;view->geometry.design.svgSize.*member=value;view->rebuild();queueHistoryCheckpoint();
+            });
+        };
+        bindSvgTransform(svgPosX,&SvgSizeSettings::offsetX);bindSvgTransform(svgPosY,&SvgSizeSettings::offsetY);
+        bindSvgTransform(svgRotation,&SvgSizeSettings::rotation);
         connect(svgSizeReset,&QPushButton::clicked,this,[this]{
-            auto &size=view->geometry.design.svgSize;size.width=size.height=100;
+            auto &d=view->geometry.design;auto &size=d.svgSize;
+            if(size.fixedSize){
+                const auto dims=svgRelativeDimensions(d.customShape,d.padding);
+                size.width=std::clamp(qRound(dims.width()),MinSvgDimension,MaxSvgDimension);
+                size.height=std::clamp(qRound(dims.height()),MinSvgDimension,MaxSvgDimension);
+            }else size.width=size.height=100;
+            syncDesignControls();view->rebuild();queueHistoryCheckpoint();
+        });
+        connect(svgTransformReset,&QPushButton::clicked,this,[this]{
+            view->geometry.design.svgSize=SvgSizeSettings{};
             syncDesignControls();view->rebuild();queueHistoryCheckpoint();
         });
         auto designSpin=[&](const QString &label,int low,int high,const QString &suffix){
@@ -3738,12 +3787,59 @@ public:
         const auto finalSizedState=state();const auto file=path("arrow-fitted.rbsb3d");
         if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=finalSizedState)return fail("portable sized SVG state");
         if(!sameMesh()||!sameSilhouette(render()))return fail("portable sized SVG geometry or silhouette");
+        // New fixed-size controls preserve the current dimensions when
+        // converting mode (rounded to whole percent) and ignore padding.
+        svgSizeReference->setCurrentIndex(1);settle();checkpointHistory();
+        const auto converted=view->geometry.design.svgSize;
+        const auto base=svgRelativeDimensions(arrow,view->geometry.design.padding);
+        if(!converted.fixedSize||designPadding->isEnabled()||
+           converted.width!=qRound(1.6*base.width())||converted.height!=qRound(1.5*base.height()))
+            return fail("fixed size conversion");
+        svgWidth->setValue(230);svgHeight->setValue(105);settle();checkpointHistory();
+        const auto fixedState=state();
+        const auto fixedImage=render();
+        if(fixedImage.isNull()||svgHeight->value()!=105||svgWidth->value()!=230)return fail("fixed dimensions");
+        svgLock->setChecked(true);settle();checkpointHistory();
+        svgWidth->setValue(460);settle();checkpointHistory();
+        if(svgHeight->value()!=210)return fail("fixed size aspect link");
+        svgHeight->setValue(105);settle();checkpointHistory();
+        if(svgWidth->value()!=230)return fail("fixed size reverse aspect link");
+        svgLock->setChecked(false);settle();checkpointHistory();
+        if(state()!=fixedState)return fail("fixed size aspect restoration");
+        svgPosX->setValue(-4);svgPosY->setValue(3);svgRotation->setValue(8);settle();checkpointHistory();
+        const auto transformedState=state();
+        const auto transformedImage=render();
+        const auto transformedMesh=makeTextMesh(view->text,view->font,view->geometry).vertices;
+        if(transformedState==fixedState||transformedImage.isNull()||transformedImage==fixedImage||
+           view->geometry.design.svgSize.offsetX!=-4||view->geometry.design.svgSize.offsetY!=3||
+           view->geometry.design.svgSize.rotation!=8||transformedMesh.empty())return fail("position and rotation controls");
+        // Explicitly exercise high-quality image export with the new
+        // transforms, in addition to Preview meshes in the viewport.
+        opt.meshQuality=int(MeshQuality::Ultra);const auto high=render();opt.meshQuality=0;
+        if(high.isNull()||!high.save(path("arrow-transformed.png")))return fail("transformed ultra export");
+        resize(1700,1030);settle();
+        if(!grab().save(path("svg-transform-workspace.png")))return fail("transform screenshot");
+        undoAction->trigger();settle();
+        if(state()!=fixedState||svgPosX->value()!=0||svgPosY->value()!=0||svgRotation->value()!=0)
+            return fail("undo transforms");
+        redoAction->trigger();settle();
+        if(state()!=transformedState||svgRotation->value()!=8)return fail("redo transforms");
+        const auto transformedFile=path("arrow-transformed.rbsb3d");
+        if(!saveNativeTo(transformedFile,false)||!openNative(transformedFile,false)||state()!=transformedState||
+           svgSizeReference->currentIndex()!=1||svgWidth->value()!=230||svgHeight->value()!=105||
+           svgPosX->value()!=-4||svgPosY->value()!=3||svgRotation->value()!=8||designPadding->isEnabled()||render().isNull())
+            return fail("portable fixed dimensions and transformations");
+        svgTransformReset->click();settle();checkpointHistory();
+        if(!(view->geometry.design.svgSize==SvgSizeSettings{})||!designPadding->isEnabled()||
+           svgSizeReference->currentIndex()!=0)return fail("reset transformations");
+        undoAction->trigger();settle();
+        if(state()!=transformedState)return fail("undo reset transformations");
         const auto source=path("external.svg");QFile svg(source);
         const QByteArray fixture="<svg><rect width='220' height='100' rx='12'/></svg>";
         if(!svg.open(QIODevice::WriteOnly)||svg.write(fixture)!=fixture.size())return fail("external fixture");
         svg.close();if(!loadSvgFile(source)||!QFile::remove(source))return fail("external sizing import");
         settle();
-        if(svgWidth->value()!=100||svgHeight->value()!=100||svgLock->isChecked())return fail("new asset starts at 100%");
+        if(!(view->geometry.design.svgSize==SvgSizeSettings{})||svgWidth->value()!=100||svgHeight->value()!=100||svgLock->isChecked()||svgSizeReference->currentIndex()!=0||svgRotation->value()!=0)return fail("new asset starts at original dimensions");
         svgWidth->setValue(135);svgHeight->setValue(85);settle();checkpointHistory();
         if(render().isNull())return fail("external SVG independent sizing");
         const auto resizedExternal=state();svgRemove->click();settle();
@@ -3753,6 +3849,7 @@ public:
         startNewProject();settle();
         if(!(view->geometry.design.svgSize==SvgSizeSettings{}))return fail("new project reset");
         qInfo()<<"SVG sizing workspace QA passed: exact RBSB subtitle, independent width and height, source proportions lock, reset, four modes, shape switching, portable render, library and external SVG, undo/redo.";
+        qInfo()<<"SVG transformation workspace QA passed: fixed size conversion, independent dimensions, aspect link, SVG movement and rotation, Ultra export, portable project, reset and undo/redo.";
         return true;
     }
     bool checkSvgWorkspace(const QString &folder){
@@ -4900,7 +4997,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev1.1 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev1.2 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -5323,8 +5420,9 @@ private:
     QToolButton *svgLibraryRail=nullptr;
     QLabel *svgName=nullptr;QString svgError;
     QGroupBox *svgSizeControls=nullptr;
-    QSpinBox *svgWidth=nullptr,*svgHeight=nullptr;
-    QCheckBox *svgLock=nullptr;QPushButton *svgSizeReset=nullptr;
+    QComboBox *svgSizeReference=nullptr;
+    QSpinBox *svgWidth=nullptr,*svgHeight=nullptr,*svgPosX=nullptr,*svgPosY=nullptr,*svgRotation=nullptr;
+    QCheckBox *svgLock=nullptr;QPushButton *svgSizeReset=nullptr,*svgTransformReset=nullptr;
     bool loadSvgFile(const QString &file){
         SvgShape asset;
         if(!importSvgShape(file,asset,svgError))return false;
@@ -5368,16 +5466,25 @@ private:
         designBorder->setValue(d.borderWidth);designBevel->setValue(d.bevel);designFinishBox->setCurrentIndex(d.finish);designProfile->setCurrentIndex(d.profile);
         const bool panel=d.mode!=DesignMode::Text;
         svgSizeControls->setVisible(panel&&d.useCustomShape&&d.customShape.valid());
-        svgWidth->setValue(d.svgSize.width);svgHeight->setValue(d.svgSize.height);svgLock->setChecked(d.svgSize.lockOriginal);
+        const auto &t=d.svgSize;
+        svgSizeReference->setCurrentIndex(t.fixedSize?1:0);
+        const int low=t.fixedSize?MinSvgDimension:MinSvgScale,high=t.fixedSize?MaxSvgDimension:MaxSvgScale;
+        svgWidth->setRange(low,high);svgHeight->setRange(low,high);
+        svgWidth->setValue(t.width);svgHeight->setValue(t.height);svgLock->setChecked(t.lockOriginal);
+        svgLock->setText(t.fixedSize?"Lock proportions":"Lock original proportions");
+        svgLock->setToolTip(t.fixedSize?"Preserve the current width-to-height ratio while resizing.":"Match height to width to restore the source aspect ratio, then adjust both together.");
+        svgPosX->setValue(t.offsetX);svgPosY->setValue(t.offsetY);svgRotation->setValue(t.rotation);
         for(QWidget *field:std::initializer_list<QWidget*>{designShapeBox,browseShapes,designPadding,designThickness,designBevel,designColour,designFinishBox,designProfile})
             field->setEnabled(panel);
+        designPadding->setEnabled(panel&&!(d.useCustomShape&&t.fixedSize));
+        designPadding->setToolTip(d.useCustomShape&&t.fixedSize?"Fixed artwork size ignores auto-padding. Switch to Relative to SVG to adjust padding.":"Add space around the lettering.");
         designBorder->setEnabled(d.mode==DesignMode::Border);if(resetPanelColours)resetPanelColours->setEnabled(panel);
         designColour->setText(d.colour.name().toUpper());
         designColour->setStyleSheet(QString("QPushButton { background: %1; color: %2; }").arg(d.colour.name(),d.colour.lightness()>128?"#111111":"#ffffff"));
         const QStringList hints{"Free-standing 3D text.","Flat lettering on a solid button.","Raised 3D letters on a solid plaque.",
                                 "True holes through the plaque. Letter counters may form separate islands.",
                                 "An open 3D frame surrounding free-standing letters."};
-        designHint->setText(hints.value(mode)+(d.useCustomShape&&panel?" Adjust SVG width and height to fit your lettering.":""));designSync=false;
+        designHint->setText(hints.value(mode)+(d.useCustomShape&&panel?" Resize, move or rotate the SVG independently.":""));designSync=false;
     }
     bool panelTarget()const{return objectTarget&&objectTarget->currentIndex()==1&&view->geometry.design.mode!=DesignMode::Text;}
     void refreshObjectTarget(bool preferPanel=false){
