@@ -54,6 +54,8 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project artifacts/textures/embedded-textures.rbsb3d --smoke artifacts/textures/fresh-process.png
       - name: Selection-specific textures, angle and tint isolation
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --selected-texture-smoke artifacts/selected-textures
+      - name: Selected surface colours and All scope/surfaces for colour and texture
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --surface-scope-smoke artifacts/surface-scope
       - name: Artwork-wide undo and redo with keyboard and grouped gestures
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --undo-smoke artifacts/history
       - name: 32 design shapes, cutout and border preview and export
@@ -95,6 +97,7 @@ jobs:
           QT_QPA_PLATFORM=offscreen rbsb-3d-maker --texture-test
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --texture-smoke artifacts/installed-textures
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --selected-texture-smoke artifacts/installed-selected-textures
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --surface-scope-smoke artifacts/installed-surface-scope
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --undo-smoke artifacts/installed-history
           QT_QPA_PLATFORM=offscreen rbsb-3d-maker --design-test
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --design-smoke artifacts/installed-designs

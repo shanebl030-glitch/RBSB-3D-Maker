@@ -2,6 +2,10 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
+## v0.7.0-dev5 — selected colours and All scope/surfaces
+
+Surface Colours and Surface Textures now share the same Apply to scopes: Automatic routes to the highlighted lettering or the selected object/defaults, Selected text only guards against accidental global edits, All lettering edits the shared defaults without deleting overrides, and All acts on every letter (including overrides) and any active panel/frame. Each tool also offers All in the Surface selector to edit all artwork surfaces in one operation; background remains independently scene-wide. Colour All includes the gradient end. Texture All mapping edits preserve distinct images; loading a texture applies that image to the selected surfaces, and removing it clears them. Angle and mapping controls sit higher in the textures panel. Existing project format is unchanged.
+
 ## v0.7.0-dev4 — selected lettering textures
 
 Highlight characters in the Text tool, then open Textures. Automatic scope uses selected text when highlighted and otherwise the all-lettering defaults; Selected text only prevents accidental edits without a selection. All lettering edits the inherited defaults, and Panel remains a separate object target. Each selected surface can have a separate embedded image, Angle (degrees), tile size, X/Y offset, bump, enable and optional Tint. The thumbnail rotates with the angle. Remove texture suppresses an inherited texture on those characters; Use all-lettering texture restores inheritance. Mixed-image selection transforms preserve individual images. Schema 8 stores selected assets by digest once per image and retains the previous project versions when selection textures/tint are unused. On GPU the texture pool is bounded and reused across mesh batches and export tiles.

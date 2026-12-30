@@ -191,6 +191,7 @@ public:
     }
     QColor &surface(ColourTarget target){
         switch(target){
+        case ColourTarget::All:
         case ColourTarget::Front:return color;
         case ColourTarget::Sides:return flank;
         case ColourTarget::Bevel:return edgeColour;
@@ -1318,8 +1319,8 @@ public:
         auto initial=TextStyleRun{};initial.family=view->font.family();initial.bold=true;
         edit->textCursor().insertText(view->text,charFormat(initial));syncText();
         connect(edit,&QTextEdit::textChanged,this,[this]{syncText();});
-        connect(edit,&QTextEdit::cursorPositionChanged,this,[this]{refreshStyleControls();refreshPartControls();syncTextureControls();});
-        connect(edit,&QTextEdit::selectionChanged,this,[this]{refreshPartControls();syncTextureControls();});
+        connect(edit,&QTextEdit::cursorPositionChanged,this,[this]{refreshStyleControls();refreshPartControls();syncColourControls();syncTextureControls();});
+        connect(edit,&QTextEdit::selectionChanged,this,[this]{refreshPartControls();syncColourControls();syncTextureControls();});
         connect(fonts,&QFontComboBox::currentFontChanged,this,[this](const QFont &f){QTextCharFormat fmt;fmt.setProperty(FAMILY,f.family());fmt.setFontFamilies({f.family()});applyFormat(fmt);});
         connect(bold,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontWeight(b?QFont::Bold:QFont::Normal);applyFormat(fmt);});
         connect(italic,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontItalic(b);applyFormat(fmt);});
@@ -1385,7 +1386,13 @@ public:
             else view->finish=SurfaceFinish(i);
             if(materialFinishBox){const QSignalBlocker block(materialFinishBox);materialFinishBox->setCurrentIndex(i);}
             view->update();queueHistoryCheckpoint();});
+        colourScope=new QComboBox;colourScope->addItems({"Automatic","Selected text only","All lettering","All"});
+        colourScope->setToolTip("Automatic: current object or highlighted text. All lettering: shared defaults. All: every letter and panel/frame.");
+        finishForm->addRow("Apply to",colourScope);
+        colourScopeLabel=new QLabel;colourScopeLabel->setWordWrap(true);colourScopeLabel->setTextFormat(Qt::PlainText);
+        colourPanel->addWidget(colourScopeLabel);
         colourInspector=new ColourInspector;colourPanel->addWidget(colourInspector,1);
+        connect(colourScope,&QComboBox::currentIndexChanged,this,[this]{syncColourControls();});
         syncColours();
         connect(colourInspector,&ColourInspector::colourEdited,this,[this](int target,const QColor &c){
             if(target<0||target>=int(ColourTarget::Count))return;
@@ -1588,12 +1595,13 @@ public:
         materialsPanel->addStretch();syncAdvancedMaterial();
         auto *texturesPanel=page(8,"Surface textures");
         auto *textureForm=new QFormLayout;texturesPanel->addLayout(textureForm);
-        textureScope=new QComboBox;textureScope->addItems({"Automatic","Selected text only","All lettering"});
+        textureScope=new QComboBox;textureScope->addItems({"Automatic","Selected text only","All lettering","All"});
+        textureScope->setToolTip("Automatic: current object or highlighted text. All lettering: shared defaults. All: every letter and panel/frame.");
         textureForm->addRow("Apply to",textureScope);
         textureScopeLabel=new QLabel;textureScopeLabel->setWordWrap(true);textureScopeLabel->setTextFormat(Qt::PlainText);
         texturesPanel->addWidget(textureScopeLabel);
         connect(textureScope,&QComboBox::currentIndexChanged,this,[this]{syncTextureControls();});
-        textureTarget=new QComboBox;textureTarget->addItems({"Front face","Back face","Bevel","Extrusion"});
+        textureTarget=new QComboBox;textureTarget->addItems({"Front face","Back face","Bevel","Extrusion","All"});
         textureForm->addRow("Surface",textureTarget);
         auto *textureChecks=new QHBoxLayout;
         textureEnabled=new QCheckBox("Texture");textureChecks->addWidget(textureEnabled);
@@ -1608,7 +1616,7 @@ public:
         textureRemoveButton=new QPushButton("Remove texture");texturesPanel->addWidget(textureRemoveButton);
         textureInheritButton=new QPushButton("Use all-lettering texture");texturesPanel->addWidget(textureInheritButton);
         textureInheritButton->setToolTip("Remove the selected characters’ override and restore the shared lettering texture.");
-        auto *textureOptions=new QFormLayout;texturesPanel->addLayout(textureOptions);
+        auto *textureOptions=new QFormLayout;texturesPanel->insertLayout(3,textureOptions);
         auto spin=[&](const QString &label,int min,int max,const QString &suffix){
             auto *field=new QSpinBox;field->setRange(min,max);field->setSuffix(suffix);field->setKeyboardTracking(false);textureOptions->addRow(label,field);return field;
         };
@@ -2532,6 +2540,103 @@ public:
         qInfo()<<"Selected texture QA passed: rendered pixel isolation, independent assets, exact angle, transforms, tint, disable, mixed edit, inheritance, undo/redo and embedded project reopen.";
         return true;
     }
+    bool checkSurfaceScopeWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Surface scope QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(0,2);
+        auto p=captureProject();p.text="RBSB";p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        p.geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}}};p.geometry.design=DesignSettings{};
+        p.geometry.profile=0;p.geometry.bevelWidth=0;p.geometry.tracking=125;
+        p.look.front=QColor("#e7e7eb");p.look.finish=SurfaceFinish::Classic;p.look.textures=TextureSet{};
+        p.angles={0,0,0};p.fitAngles=p.angles;p.zoom=1;p.pan={};applyNativeState(p);settle();
+        colourScope->setCurrentIndex(0);textureScope->setCurrentIndex(0);selectInspector(3);resetHistory();
+        auto *hex=colourInspector->findChild<QLineEdit*>("hexColour");
+        auto *targets=colourInspector->findChild<QComboBox*>("colourTarget");
+        if(!hex||!targets||targets->findText("All")<0||colourScope->findText("All")<0||textureScope->findText("All")<0||
+           textureTarget->findText("All")<0)return fail("scope and surface dropdowns");
+        auto select=[&](int first,int last){auto c=edit->textCursor();c.setPosition(first);c.setPosition(last,QTextCursor::KeepAnchor);
+            edit->setTextCursor(c);settle();checkpointHistory();};
+        auto paint=[&](ColourTarget target,const QString &value){colourInspector->selectTarget(target);hex->setText(value);
+            QMetaObject::invokeMethod(hex,"textEdited",Qt::DirectConnection,Q_ARG(QString,value));settle();checkpointHistory();};
+        auto partAt=[&](int pos){for(const auto &r:view->geometry.runs)if(pos>=r.start&&pos<r.start+r.length)return r.part;return PartStyle{};};
+        auto state=[&]{return encodeNativeProject(captureProject());};
+        RasterOptions opt;opt.size={960,480};opt.transparent=true;opt.antialias=false;
+        auto render=[&](const QString &name=QString()){auto r=view->renderExport(opt);
+            if(!r.error.isEmpty()||r.image.isNull()||(!name.isEmpty()&&!r.image.save(path(name))))return QImage{};return r.image;};
+        const auto base=render();if(base.isNull())return fail("baseline");
+        std::vector<QPair<int,int>> spans;int start=-1;
+        for(int x=0;x<base.width();++x){bool occupied=false;for(int y=0;y<base.height();++y)if(qAlpha(base.pixel(x,y))>0){occupied=true;break;}
+            if(occupied&&start<0)start=x;if(!occupied&&start>=0){spans.push_back({start,x});start=-1;}}
+        if(start>=0)spans.push_back({start,base.width()});if(spans.size()!=4)return fail("four glyph spans");
+        auto changes=[&](const QImage &a,const QImage &b,int index){
+            if(a.isNull()||b.isNull()||a.size()!=b.size())return -1;
+            int n=0;auto span=spans[size_t(index)];
+            for(int y=0;y<a.height();++y)for(int x=span.first;x<span.second;++x){const auto l=a.pixel(x,y),r=b.pixel(x,y);
+                if(std::abs(qRed(l)-qRed(r))+std::abs(qGreen(l)-qGreen(r))+std::abs(qBlue(l)-qBlue(r))+std::abs(qAlpha(l)-qAlpha(r))>18)++n;}
+            return n;
+        };
+        select(0,1);const auto original=state();paint(ColourTarget::Front,"#E45345");
+        const auto changed=state();const auto red=render();
+        if(red.isNull()||partAt(0).colours[0]!=QColor("#e45345")||partAt(1).colours[0].isValid()||
+           view->color!=p.look.front||changes(base,red,0)<100||changes(base,red,1)>5||
+           changes(base,red,2)>5||changes(base,red,3)>5)return fail("selected colour pixel isolation");
+        stepHistory(-1);settle();if(state()!=original)return fail("selected colour undo");
+        stepHistory(1);settle();if(state()!=changed)return fail("selected colour redo");
+        select(2,3);paint(ColourTarget::All,"#39ACA6");
+        const auto two=render("selected-colours-export.png");
+        if(changes(red,two,2)<100||changes(red,two,0)>5||changes(base,two,1)>5||changes(base,two,3)>5)return fail("second glyph pixel isolation");
+        for(const auto &c:partAt(2).colours)if(c!=QColor("#39aca6"))return fail("selected all colour surfaces");
+        if(view->background!=p.look.background||view->color!=p.look.front)return fail("selected all left scene defaults unchanged");
+        if(!grab().save(path("selected-colours-workspace.png")))return fail("colour screenshot");
+        colourScope->setCurrentIndex(1);select(0,0);colourInspector->selectTarget(ColourTarget::Front);
+        const auto noSelection=state();if(hex->isEnabled())return fail("selection-only colour disabled");
+        paint(ColourTarget::All,"#101010");if(state()!=noSelection)return fail("no selection colour safety");
+        colourInspector->selectTarget(ColourTarget::Background);if(!hex->isEnabled())return fail("background separate");
+        paint(ColourTarget::Background,"#181C26");if(view->background!=QColor("#181c26"))return fail("background scene-wide");
+        setDesignMode(DesignMode::Border,true);settle();if(!panelTarget())return fail("frame target");
+        auto oldPanel=view->geometry.design.colour;
+        select(0,1);colourScope->setCurrentIndex(1);paint(ColourTarget::Sides,"#B56323");
+        if(partAt(0).colours[1]!=QColor("#b56323")||view->geometry.design.colour!=oldPanel)return fail("explicit selection over frame target");
+        colourScope->setCurrentIndex(2);paint(ColourTarget::Front,"#446688");
+        if(view->color!=QColor("#446688")||partAt(0).colours[0]!=QColor("#e45345")||view->geometry.design.colour!=oldPanel)return fail("lettering defaults preserve overrides");
+        colourScope->setCurrentIndex(3);paint(ColourTarget::Front,"#D8B650");
+        if(view->color!=QColor("#d8b650")||view->geometry.design.colour!=QColor("#d8b650")||
+           partAt(0).colours[0].isValid()||partAt(2).colours[0].isValid()||partAt(0).colours[1]!=QColor("#b56323"))
+            return fail("All scope only clears chosen surface colour");
+        selectInspector(8);textureScope->setCurrentIndex(1);textureTarget->setCurrentIndex(TextureCount);select(0,1);
+        if(!applyTexturePreset(2))return fail("selected All surfaces texture");
+        for(int i=0;i<TextureCount;++i)if(!partAt(0).textures[size_t(i)].texture.active()||partAt(1).textures[size_t(i)].assigned||
+           view->textures[size_t(i)].active()||view->geometry.design.textures[size_t(i)].active())return fail("selected All texture surfaces isolated");
+        textureRotation->setValue(18);settle();
+        for(const auto &o:partAt(0).textures)if(o.texture.rotation!=18)return fail("selected all angle");
+        select(2,3);textureTarget->setCurrentIndex(0);if(!applyTexturePreset(3))return fail("second texture");
+        const auto originalR=partAt(0).textures[0].texture.digest,originalS=partAt(2).textures[0].texture.digest;
+        textureScope->setCurrentIndex(3);textureRotation->setValue(42);settle();
+        if(partAt(0).textures[0].texture.digest!=originalR||partAt(2).textures[0].texture.digest!=originalS||
+           partAt(0).textures[0].texture.rotation!=42||partAt(2).textures[0].texture.rotation!=42)
+            return fail("All transform preserves independent images");
+        textureTarget->setCurrentIndex(TextureCount);if(!applyTexturePreset(1))return fail("All scope and All surfaces texture");
+        for(int i=0;i<TextureCount;++i){
+            auto def=view->textures[size_t(i)],panel=view->geometry.design.textures[size_t(i)];
+            if(!def.active()||!panel.active()||def.digest!=panel.digest)return fail("All texture banks");
+            for(const auto &run:view->geometry.runs)if(!effectiveTexture(run,i).active()||effectiveTexture(run,i).digest!=def.digest)return fail("All scope includes existing overrides");
+        }
+        const auto textured=render("all-surfaces-textures.png");if(textured.isNull()||!grab().save(path("all-surfaces-workspace.png")))return fail("all texture evidence");
+        const auto old=state();settle();checkpointHistory();textureRemoveButton->click();settle();checkpointHistory();
+        if(state()==old)return fail("all texture remove no edit");
+        for(int i=0;i<TextureCount;++i){
+            if(view->textures[size_t(i)].active()||view->geometry.design.textures[size_t(i)].active())return fail("all texture defaults removed");
+            for(const auto &run:view->geometry.runs)if(effectiveTexture(run,i).active())return fail("all selected overrides removed");
+        }
+        stepHistory(-1);settle();if(state()!=old)return fail("all texture remove undo");
+        const auto file=path("all-scope.rbsb3d");if(!saveNativeTo(file,false))return fail("save");
+        startNewProject();settle();if(!openNative(file,false)||state()!=old)return fail("reopen all scope");
+        settle();
+        qInfo()<<"Surface scope QA passed: automatic selected colours, independent rendered glyph pixels, all colour surfaces, background isolation, no-selection guard, shared defaults, frame+lettering All, texture mapping preservation, All texture surfaces, undo/redo and exact project round trip.";
+        return true;
+    }
     bool checkTextureWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Texture workspace QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -2569,7 +2674,7 @@ public:
             custom.setPixelColor(x,y,QColor(r,g,b,x<24?130:255));
         }
         const auto source=path("source.png");
-        if(!custom.save(source)||textureTarget->count()!=TextureCount)return fail("custom source");
+        if(!custom.save(source)||textureTarget->count()!=TextureCount+1)return fail("custom source");
         textureTarget->setCurrentIndex(0);
         if(!loadTextureFile(source)||!view->textures[0].active()||view->textures[1].active()||
            view->textures[2].active()||view->textures[3].active())return fail("front import or isolation: "+textureError);
@@ -3498,7 +3603,7 @@ private:
         applyNativeState(entry.project);
         auto c=edit->textCursor();const int end=std::max(0,edit->document()->characterCount()-1);
         c.setPosition(std::clamp(entry.anchor,0,end));c.setPosition(std::clamp(entry.position,0,end),QTextCursor::KeepAnchor);
-        edit->setTextCursor(c);refreshStyleControls();refreshPartControls();
+        edit->setTextCursor(c);refreshStyleControls();refreshPartControls();syncColourControls();syncTextureControls();
         historyApplying=false;refreshHistoryActions();updateDirtyIndicator();
         statusBar()->showMessage(direction<0?"Undo artwork edit":"Redo artwork edit",1600);
     }
@@ -3899,22 +4004,86 @@ private:
     }
     AdvancedMaterial &editingMaterial(){return panelTarget()?view->geometry.design.advanced:view->advanced;}
     int editingFinish()const{return panelTarget()?view->geometry.design.finish:int(view->finish);}
+    // Scope is independent of the surface being edited. The existing object
+    // selector determines only Automatic; an explicit scope takes precedence.
+    enum class SurfaceScope { Automatic, Selection, LetteringDefaults, All };
+    SurfaceScope scopeOf(const QComboBox *box)const{
+        return box?SurfaceScope(box->currentIndex()):SurfaceScope::Automatic;
+    }
+    bool scopePanel(const QComboBox *box)const{return scopeOf(box)==SurfaceScope::Automatic&&panelTarget();}
+    bool scopeSelection(const QComboBox *box)const{
+        return scopeOf(box)==SurfaceScope::Selection||
+            (scopeOf(box)==SurfaceScope::Automatic&&!panelTarget()&&edit->textCursor().hasSelection());
+    }
+    bool scopeAll(const QComboBox *box)const{return scopeOf(box)==SurfaceScope::All;}
+    bool panelExists()const{return view->geometry.design.mode!=DesignMode::Text;}
+    QString scopeCaption(const QComboBox *box)const{
+        if(scopeAll(box))return panelExists()?"Applies to: All lettering and panel/frame":"Applies to: Every letter";
+        if(scopePanel(box))return "Applies to: Panel / frame";
+        if(scopeSelection(box)){
+            if(!edit->textCursor().hasSelection())return "Select text first.";
+            auto selected=edit->textCursor().selectedText().replace(QChar(0x2029),' ').simplified();
+            if(selected.size()>45)selected=selected.left(42)+"…";
+            return "Selected: "+selected;
+        }
+        return "Applies to: All lettering defaults";
+    }
+    QComboBox *colourScope=nullptr;
+    QLabel *colourScopeLabel=nullptr;
     static int panelColourIndex(ColourTarget target){
-        return target==ColourTarget::GradientEnd?4:target==ColourTarget::Background?-1:int(target);
+        return target==ColourTarget::GradientEnd?4:target==ColourTarget::Background?-1:
+            target==ColourTarget::All?0:int(target);
+    }
+    static ColourTarget colourSurface(int index){
+        return index==4?ColourTarget::GradientEnd:ColourTarget(index);
     }
     QColor editingColour(ColourTarget target){
+        if(target==ColourTarget::All)target=ColourTarget::Front;
         const int index=panelColourIndex(target);
-        return panelTarget()&&index>=0?view->geometry.design.surfaceColour(index):view->surface(target);
+        if(index<0)return view->surface(target);
+        if(scopePanel(colourScope))return view->geometry.design.surfaceColour(index);
+        if(scopeSelection(colourScope)&&edit->textCursor().hasSelection())return partDisplayColour(selectedPart(),index);
+        return view->surface(target);
+    }
+    void syncColourControls(){
+        if(!colourInspector||!colourScopeLabel)return;
+        const bool selecting=scopeSelection(colourScope),valid=!selecting||edit->textCursor().hasSelection();
+        colourScopeLabel->setText(scopeCaption(colourScope));
+        colourInspector->setSurfaceEditingEnabled(valid);
+        for(int i=0;i<int(ColourTarget::Count);++i){
+            const auto target=ColourTarget(i);
+            colourInspector->setColour(target,editingColour(target));
+        }
+    }
+    void mergeSurfaceFormat(const QTextCharFormat &fmt,bool all){
+        const auto selection=edit->textCursor();auto cursor=selection;
+        if(all)cursor.select(QTextCursor::Document);
+        if(!cursor.hasSelection())return;
+        {
+            const QSignalBlocker block(edit);
+            cursor.mergeCharFormat(fmt);edit->setTextCursor(selection);
+        }
+        syncText();
     }
     void setEditingColour(ColourTarget target,const QColor &c){
-        const int index=panelColourIndex(target);
-        if(panelTarget()&&index>=0){
-            view->geometry.design.setSurfaceColour(index,c);
-            syncDesignControls();
-            // A front-colour change also updates non-overridden derived surfaces.
-            if(index==0)for(int i=0;i<int(ColourTarget::Count);++i)
-                if(i!=int(ColourTarget::Front))colourInspector->setColour(ColourTarget(i),editingColour(ColourTarget(i)));
-        }else view->surface(target)=c;
+        if(!c.isValid())return;
+        if(target==ColourTarget::Background){view->surface(target)=c;syncColourControls();return;}
+        const bool all=scopeAll(colourScope),selecting=scopeSelection(colourScope),panel=scopePanel(colourScope);
+        if(selecting&&!edit->textCursor().hasSelection())return;
+        checkpointHistory();
+        const int first=target==ColourTarget::All?0:panelColourIndex(target);
+        const int last=target==ColourTarget::All?4:first;
+        QTextCharFormat fmt;
+        for(int i=first;i<=last;++i){
+            if(panel||(all&&panelExists()))view->geometry.design.setSurfaceColour(i,c);
+            if(!selecting&&!panel)view->surface(colourSurface(i))=c;
+            if(selecting||all)fmt.setProperty(PART_COLOUR+i,selecting?c:QColor());
+        }
+        // All writes the shared colour and clears only the affected
+        // per-character colour overrides; other material/texture settings survive.
+        if(selecting||all)mergeSurfaceFormat(fmt,all);
+        if(panel||(all&&panelExists()))syncDesignControls();
+        syncColourControls();refreshPartControls();
     }
     void syncEditingTarget(){
         refreshExtrusionControl();
@@ -3942,58 +4111,83 @@ private:
     QSpinBox *textureScale=nullptr,*textureRotation=nullptr,*textureX=nullptr,*textureY=nullptr,*textureBump=nullptr;
     bool textureSync=false;
     QString textureError;
-    SurfaceTexture &currentTexture(){auto &set=panelTarget()?view->geometry.design.textures:view->textures;return set[size_t(std::max(0,textureTarget->currentIndex()))];}
-    bool wantsTextureSelection()const{
-        return !panelTarget()&&textureScope&&(textureScope->currentIndex()==1||
-            (textureScope->currentIndex()==0&&edit->textCursor().hasSelection()));
-    }
+    int textureIndex()const{return std::clamp(textureTarget?textureTarget->currentIndex():0,0,TextureCount-1);}
+    bool allTextureSurfaces()const{return textureTarget&&textureTarget->currentIndex()==TextureCount;}
+    SurfaceTexture &currentTexture(){auto &set=scopePanel(textureScope)?view->geometry.design.textures:view->textures;return set[size_t(textureIndex())];}
+    bool wantsTextureSelection()const{return scopeSelection(textureScope);}
     SurfaceTexture effectiveTexture(const TextStyleRun &run,int index)const{
         const auto &o=run.part.textures[size_t(index)];
         return o.assigned?o.texture:view->textures[size_t(index)];
     }
     SurfaceTexture displayTexture(bool &mixed,bool &haveAny,bool &hasOverride){
-        mixed=false;haveAny=false;hasOverride=false;
-        if(!wantsTextureSelection()){const auto t=currentTexture();haveAny=!t.image.isNull();return t;}
-        const auto sel=edit->textCursor();SurfaceTexture t;bool first=true;
-        const int index=std::max(0,textureTarget->currentIndex());
-        if(sel.hasSelection())for(const auto &run:view->geometry.runs){
-            if(run.start>=sel.selectionEnd()||run.start+run.length<=sel.selectionStart())continue;
-            const auto effective=effectiveTexture(run,index);
-            haveAny|=!effective.image.isNull();hasOverride|=run.part.textures[size_t(index)].assigned;
-            if(first){t=effective;first=false;}else mixed|=t!=effective;
+        mixed=false;haveAny=false;hasOverride=false;SurfaceTexture t;bool first=true;
+        auto visit=[&](const SurfaceTexture &value){
+            haveAny|=!value.image.isNull();
+            if(first){t=value;first=false;}else{
+                mixed|=t!=value;
+                if(t.image.isNull()&&!value.image.isNull())t=value;
+            }
+        };
+        const auto sel=edit->textCursor();const bool all=scopeAll(textureScope),selecting=wantsTextureSelection();
+        const bool panel=scopePanel(textureScope);
+        const int from=allTextureSurfaces()?0:textureIndex(),to=allTextureSurfaces()?TextureCount-1:from;
+        for(int index=from;index<=to;++index){
+            if(!selecting&&!panel)visit(view->textures[size_t(index)]);
+            if(panel||(all&&panelExists()))visit(view->geometry.design.textures[size_t(index)]);
+            if(all||selecting)for(const auto &run:view->geometry.runs){
+                if(selecting&&(!sel.hasSelection()||run.start>=sel.selectionEnd()||run.start+run.length<=sel.selectionStart()))continue;
+                hasOverride|=run.part.textures[size_t(index)].assigned;visit(effectiveTexture(run,index));
+            }
         }
         return t;
     }
     void mutateTexture(const std::function<void(SurfaceTexture &)> &fn,bool requireImage=false,bool inherit=false){
         if(textureSync)return;
-        if(!wantsTextureSelection()){
-            if(inherit)return;
-            auto &t=currentTexture();if(requireImage&&t.image.isNull())return;
-            checkpointHistory();fn(t);syncTextureControls();view->update();queueHistoryCheckpoint();return;
-        }
-        const auto selection=edit->textCursor();if(!selection.hasSelection())return;
-        const int index=std::max(0,textureTarget->currentIndex());const auto runs=view->geometry.runs;
-        // Apply to the actual selected UTF-16 ranges, preserving each run's
-        // other styles and its own image when editing a mixed selection.
+        const bool all=scopeAll(textureScope),selecting=wantsTextureSelection(),panel=scopePanel(textureScope);
+        const auto selection=edit->textCursor();
+        if((selecting&&!selection.hasSelection())||(inherit&&!selecting))return;
+        const int from=allTextureSurfaces()?0:textureIndex(),to=allTextureSurfaces()?TextureCount-1:from;
+        const auto runs=view->geometry.runs;const auto oldDefaults=view->textures;
         checkpointHistory();
-        {
-            const QSignalBlocker block(edit);
-            for(const auto &run:runs){
-                const int start=std::max(run.start,selection.selectionStart()),end=std::min(run.start+run.length,selection.selectionEnd());
-                if(end<=start)continue;
-                TextureOverride o;
-                if(!inherit){
-                    o.assigned=true;o.texture=effectiveTexture(run,index);
-                    if(requireImage&&o.texture.image.isNull())continue;
-                    fn(o.texture);
-                }
-                QTextCharFormat fmt;fmt.setProperty(PART_TEXTURE+index,QVariant::fromValue(o));
-                QTextCursor cursor(edit->document());cursor.setPosition(start);cursor.setPosition(end,QTextCursor::KeepAnchor);
-                cursor.mergeCharFormat(fmt);
-            }
-            edit->setTextCursor(selection);
+        auto mutate=[&](SurfaceTexture &t){if(!requireImage||!t.image.isNull())fn(t);};
+        for(int i=from;i<=to;++i){
+            if(!selecting&&!panel)mutate(view->textures[size_t(i)]);
+            if(panel||(all&&panelExists()))mutate(view->geometry.design.textures[size_t(i)]);
         }
-        syncText();syncTextureControls();queueHistoryCheckpoint();
+        if(all||selecting){
+            // Mutate each existing override independently. All scope updates
+            // defaults too, so inherited runs follow without asset duplication.
+            // A selected-only edit materializes just the selected surface(s).
+            {
+                const QSignalBlocker block(edit);
+                for(const auto &run:runs){
+                    const int start=all?run.start:std::max(run.start,selection.selectionStart());
+                    const int end=all?run.start+run.length:std::min(run.start+run.length,selection.selectionEnd());
+                    if(end<=start)continue;
+                    QTextCharFormat fmt;bool changed=false;
+                    for(int i=from;i<=to;++i){
+                        const auto &old=run.part.textures[size_t(i)];
+                        if(all&&!old.assigned)continue;
+                        TextureOverride o;
+                        if(!inherit){
+                            o.assigned=true;o.texture=old.assigned?old.texture:oldDefaults[size_t(i)];
+                            if(requireImage&&o.texture.image.isNull())continue;
+                            fn(o.texture);
+                            // All-scope edits need no override when the new
+                            // texture and mapping exactly match the shared default.
+                            if(all&&o.texture==view->textures[size_t(i)])o=TextureOverride{};
+                        }
+                        if(o==old)continue;
+                        changed=true;fmt.setProperty(PART_TEXTURE+i,QVariant::fromValue(o));
+                    }
+                    if(changed){QTextCursor cursor(edit->document());cursor.setPosition(start);
+                        cursor.setPosition(end,QTextCursor::KeepAnchor);cursor.mergeCharFormat(fmt);}
+                }
+                edit->setTextCursor(selection);
+            }
+            syncText();
+        }else view->update();
+        syncTextureControls();queueHistoryCheckpoint();
     }
     void replaceTextureAsset(const SurfaceTexture &asset){
         mutateTexture([&](SurfaceTexture &t){
@@ -4015,13 +4209,8 @@ private:
         textureSync=true;bool mixed=false,haveAny=false,hasOverride=false;
         const auto t=displayTexture(mixed,haveAny,hasOverride);
         const bool selecting=wantsTextureSelection(),valid=!selecting||edit->textCursor().hasSelection();
-        textureScope->setEnabled(!panelTarget());
-        if(panelTarget())textureScopeLabel->setText("Applies to: Panel");
-        else if(selecting){
-            auto selected=edit->textCursor().selectedText().replace(QChar(0x2029),' ').simplified();
-            if(selected.size()>45)selected=selected.left(42)+"…";
-            textureScopeLabel->setText(!valid?"Select text first.":QString("Selected: %1%2").arg(selected,mixed?" • mixed texture settings":hasOverride?" • independent texture":" • inherits lettering"));
-        }else textureScopeLabel->setText("Applies to: All lettering defaults");
+        textureScopeLabel->setText(scopeCaption(textureScope)+(valid&&mixed?" • mixed textures":
+            valid&&selecting?(hasOverride?" • independent texture":" • inherits lettering"):""));
         textureEnabled->setChecked(t.enabled);textureEnabled->setEnabled(valid&&haveAny);
         textureTint->setChecked(t.tint);textureTint->setEnabled(valid&&haveAny);
         textureScale->setValue(t.scale);textureRotation->setValue(t.rotation);
@@ -4054,7 +4243,7 @@ private:
         materialReflections->setValue(m.reflections);materialTransmission->setValue(m.transmission);
         materialIor->setValue(m.ior/100.0);
     }
-    ColourInspector *colourInspector;
+    ColourInspector *colourInspector=nullptr;
     bool styleSync=false;
     void applyFormat(const QTextCharFormat &fmt){
         if(styleSync)return;
@@ -4093,7 +4282,7 @@ private:
                 runs.push_back(r);
             }
         }
-        view->rebuild();refreshPartControls();syncTextureControls();
+        view->rebuild();refreshPartControls();syncColourControls();syncTextureControls();
     }
     void refreshAngles(){
         // Readout rounding must never feed back into the stored camera state.
@@ -4108,9 +4297,7 @@ private:
         const QSignalBlocker blocker(finishBox);finishBox->setCurrentIndex(editingFinish());
         syncAdvancedMaterial();
         syncTextureControls();
-        for(int i=0;i<int(ColourTarget::Count);++i){
-            auto target=ColourTarget(i);colourInspector->setColour(target,editingColour(target));
-        }
+        syncColourControls();
     }
 };
 static int geometryTest(){
@@ -4167,6 +4354,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--export-smoke")){
         const int i=args.indexOf("--export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkExportWorkspace(args.value(i+1))?0:10);});
+    }
+    if(args.contains("--surface-scope-smoke")){
+        const int i=args.indexOf("--surface-scope-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSurfaceScopeWorkspace(args.value(i+1))?0:23);});
     }
     if(args.contains("--selected-texture-smoke")){
         const int i=args.indexOf("--selected-texture-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSelectedTextureWorkspace(args.value(i+1))?0:22);});

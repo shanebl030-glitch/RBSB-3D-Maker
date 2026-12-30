@@ -9,7 +9,7 @@ class QLabel;
 class SaturationValueField;
 class HueField;
 
-enum class ColourTarget { Front, Sides, Bevel, Back, Background, GradientEnd, Count };
+enum class ColourTarget { Front, Sides, Bevel, Back, Background, GradientEnd, All, Count };
 
 class ColourInspector final : public QWidget {
     Q_OBJECT
@@ -18,6 +18,7 @@ public:
     QColor colour(ColourTarget target)const;
     void setColour(ColourTarget target,const QColor &colour);
     void selectTarget(ColourTarget target);
+    void setSurfaceEditingEnabled(bool enabled);
     bool checkControls();
 signals:
     void colourEdited(int target,const QColor &colour);
@@ -31,9 +32,10 @@ private:
     std::array<QLabel*,3> channelLabels;
     std::array<QColor,int(ColourTarget::Count)> colours;
     std::array<int,int(ColourTarget::Count)> hues{};
-    bool syncing=false;
+    bool syncing=false, surfaceEditingEnabled=true;
     int active()const;
     void refresh();
     void apply(const QColor &colour,int rememberedHue=-1);
     void channelsChanged();
 };
+

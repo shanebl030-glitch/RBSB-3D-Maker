@@ -107,11 +107,11 @@ private:
     void pick(QPointF p){const auto r=fieldRect(this);if(r.width()>0)emit edited(qRound(unit((p.x()-r.left())/r.width())*maxHue));}
 };
 ColourInspector::ColourInspector(QWidget *parent):QWidget(parent){
-    colours={QColor("#37b9d1"),QColor("#278399"),QColor("#309eb5"),QColor("#37b9d1"),QColor("#080a0d"),QColor("#ffd64a")};
+    colours={QColor("#37b9d1"),QColor("#278399"),QColor("#309eb5"),QColor("#37b9d1"),QColor("#080a0d"),QColor("#ffd64a"),QColor("#37b9d1")};
     for(size_t i=0;i<colours.size();++i)hues[i]=std::max(0,colours[i].hsvHue());
     auto *root=new QVBoxLayout(this);root->setContentsMargins(0,0,0,0);root->setSpacing(9);
-    auto *targetRow=new QHBoxLayout;root->addLayout(targetRow);targetRow->addWidget(new QLabel("Apply to"));
-    targets=new QComboBox;targets->setObjectName("colourTarget");targets->addItems({"Front face","Extrusion sides","Bevel","Back face","Background","Gradient end"});targetRow->addWidget(targets,1);
+    auto *targetRow=new QHBoxLayout;root->addLayout(targetRow);targetRow->addWidget(new QLabel("Surface"));
+    targets=new QComboBox;targets->setObjectName("colourTarget");targets->addItems({"Front face","Extrusion sides","Bevel","Back face","Background","Gradient end","All"});targetRow->addWidget(targets,1);
     plane=new SaturationValueField;plane->setObjectName("svField");root->addWidget(plane);
     hueStrip=new HueField;hueStrip->setObjectName("hueStrip");root->addWidget(hueStrip);
     auto *hexRow=new QHBoxLayout;root->addLayout(hexRow);
@@ -149,26 +149,37 @@ QColor ColourInspector::colour(ColourTarget target)const{
 }
 void ColourInspector::setColour(ColourTarget target,const QColor &c){
     const int i=int(target);if(i<0||i>=int(ColourTarget::Count)||!c.isValid())return;
-    colours[size_t(i)]=c.toRgb();colours[size_t(i)].setAlpha(255);
+    auto opaque=c.toRgb();opaque.setAlpha(255);
+    if(colours[size_t(i)]==opaque)return;
+    colours[size_t(i)]=opaque;
     const int h=c.hsvHue();if(h>=0)hues[size_t(i)]=h;
     if(i==active())refresh();
 }
 void ColourInspector::selectTarget(ColourTarget target){
     const int i=int(target);if(i>=0&&i<int(ColourTarget::Count))targets->setCurrentIndex(i);
 }
+void ColourInspector::setSurfaceEditingEnabled(bool enabled){
+    if(surfaceEditingEnabled==enabled)return;
+    surfaceEditingEnabled=enabled;refresh();
+}
 void ColourInspector::apply(const QColor &c,int rememberedHue){
     if(!c.isValid())return;
     const int i=active();
+    if(!surfaceEditingEnabled&&i!=int(ColourTarget::Background))return;
     QColor opaque=c.toRgb();opaque.setAlpha(255);
     if(rememberedHue>=0)hues[size_t(i)]=std::clamp(rememberedHue,0,maxHue);
     else if(opaque.hsvHue()>=0)hues[size_t(i)]=opaque.hsvHue();
-    const bool changed=opaque!=colours[size_t(i)];
     colours[size_t(i)]=opaque;refresh();
-    if(changed)emit colourEdited(i,opaque);
+    // The representative colour may already match one item in a mixed scope.
+    // An explicit edit must still reach all the other targets.
+    emit colourEdited(i,opaque);
 }
 void ColourInspector::refresh(){
     if(syncing)return;
     syncing=true;const int i=active();const auto c=colours[size_t(i)];
+    const bool enabled=surfaceEditingEnabled||i==int(ColourTarget::Background);
+    for(QWidget *w:std::initializer_list<QWidget*>{plane,hueStrip,hex,mode})w->setEnabled(enabled);
+    for(auto *channel:channels)channel->setEnabled(enabled);
     const auto h=hues[size_t(i)];
     plane->setValues(h,c.hsvSaturation(),c.value());hueStrip->setValue(h);
     sample->setStyleSheet("background:"+c.name()+";border: 1px solid palette(mid);border-radius:4px;");
@@ -225,3 +236,4 @@ bool ColourInspector::checkControls(){
     return true;
 }
 #include "colour_inspector.moc"
+
