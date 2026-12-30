@@ -1,9 +1,10 @@
 #pragma once
 #include "style_presets.h"
+#include "background.h"
 #include <QByteArray>
 #include <QPointF>
 
-// Schema 10 adds ambient occlusion. Earlier project schemas remain readable.
+// Schema 11 adds advanced backgrounds. Earlier project schemas remain readable.
 struct NativeProject {
     QString text;
     QFont font=QFont("DejaVu Sans",12,QFont::Bold);
@@ -11,6 +12,7 @@ struct NativeProject {
     SurfaceLook look{QColor("#37b9d1"),QColor("#278399"),QColor("#309eb5"),QColor("#37b9d1"),
                      QColor("#080a0d"),QColor("#ffd64a"),SurfaceFinish::Classic};
     LightingRig lighting=defaultLighting();
+    BackgroundSettings backdrop;
     QVector3D angles{15,-25,0},fitAngles{15,-25,0};
     float zoom=1;
     QPointF pan;

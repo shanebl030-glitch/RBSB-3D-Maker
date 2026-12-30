@@ -135,3 +135,7 @@ See [development roadmap](docs/ROADMAP.md). The Xara import fixture is synthetic
 
 License decision is pending owner approval; public visibility does not grant a software license.
 
+
+### Advanced backgrounds — Stage 4D / 0.8.0-dev3
+
+Open **Background** on the left or **Background settings** in Properties. Choose Solid colour, Linear gradient, Radial gradient or Image. Set start/base and end colours, gradient angle, radial centre and radius. Seven editable studio presets offer quick presentation backdrops. Images support Fit (whole image with base-colour margins), Fill (cropped to cover), Stretch and opacity. Transparent PNG/WebP/TIFF exports omit the backdrop, regardless of editor settings. Gradients and images are sampled in full-output coordinates so splitting a large export into GPU tiles does not repeat them. Imported raster backgrounds are embedded in the project (source up to 8192 per side / 32 megapixels; stored up to 4096 per side and 12 MiB PNG, downscaled when required). Background controls share project history and the existing scene-wide base colour. The advanced options use optional schema 11; prior schemas 1–10 are readable, and default settings retain earlier compatibility. Studio presets are decorative backgrounds, not new illumination or HDR reflection environments.

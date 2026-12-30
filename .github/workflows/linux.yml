@@ -27,6 +27,8 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --smoke artifacts/preview.png
       - name: Imported Xara project visual smoke test
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-xara tests/demo-import.x3d --smoke artifacts/imported-preview.png
+      - name: Advanced backgrounds, portable images, gradients and native 8K
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --background-smoke artifacts/backgrounds
       - name: Ambient occlusion, board contact shading, alpha, reflection and native 8K
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --occlusion-smoke artifacts/occlusion
       - name: Text cursor and direct projected selection regression
@@ -106,6 +108,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --surface-scope-smoke artifacts/installed-surface-scope
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --text-cursor-smoke artifacts/installed-text-cursor
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --undo-smoke artifacts/installed-history
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --background-smoke artifacts/installed-backgrounds
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --occlusion-smoke artifacts/installed-occlusion
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --reflection-smoke artifacts/installed-reflections
           QT_QPA_PLATFORM=offscreen rbsb-3d-maker --design-test

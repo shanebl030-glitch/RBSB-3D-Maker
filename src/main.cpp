@@ -173,6 +173,7 @@ public:
     AdvancedMaterial advanced;
     TextureSet textures{};
     LightingRig lighting=defaultLighting();
+    BackgroundSettings backdrop;
     bool showLightHandles=false;
     int selectedLight=0;
     void refreshLights(){if(lightOverlay)lightOverlay->update();update();}
@@ -215,7 +216,7 @@ public:
     }
     ~Viewport() override {
         if(ready && context() && context()->isValid()) {
-            makeCurrent(); glDeleteTextures(2*TextureCount,textureIds.data()); for(const auto &t:gpuTextures)glDeleteTextures(1,&t.id); glDeleteTextures(1,&shadowTexture); glDeleteFramebuffers(1,&shadowFbo); depthProgram.removeAllShaders(); backdropProgram.removeAllShaders(); ambientOcclusion.destroy(); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
+            makeCurrent(); glDeleteTextures(2*TextureCount,textureIds.data()); for(const auto &t:gpuTextures)glDeleteTextures(1,&t.id); glDeleteTextures(1,&shadowTexture);glDeleteTextures(1,&backgroundTexture); glDeleteFramebuffers(1,&shadowFbo); depthProgram.removeAllShaders(); backdropProgram.removeAllShaders(); backgroundProgram.removeAllShaders(); ambientOcclusion.destroy(); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
         }
     }
     void rebuild(){dirty=true;update();}
@@ -292,6 +293,10 @@ public:
                 const float zoomFactor=preset||o.fit?1.f:zoom;
                 const auto style=preset?preset->look:look();
                 const auto rig=preset?preset->lighting:lighting;
+                const auto bg=preset?BackgroundSettings{}:backdrop;
+                if(!o.transparent&&!prepareBackground(bg)){
+                    r.error="Unable to allocate the background image on this graphics device.";return r;
+                }
                 if(!prepareShadowMap(exportBuffer,scene,pose,rig.shadows,4096)){
                     r.error="Unable to allocate the shadow map. Disable cast shadows or try another graphics driver.";return r;
                 }
@@ -320,7 +325,7 @@ public:
                     auto fb=allocate(o.size,requested,o.antialias);
                     if(fb){
                         r.samples=std::max(1,fb->format().samples());
-                        drawScene(exportBuffer,scene,opts,o.size,zoomFactor,o.transparent,reference,pose,style,rig,pan);
+                        drawScene(exportBuffer,scene,opts,o.size,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg);
                         r.image=fb->toImage(true);
                     }
                 }
@@ -347,7 +352,7 @@ public:
                         for(int x=0;x<o.size.width();x+=tileSize.width()){
                             const QRect tile(QPoint(x,y),tileSize);
                             if(!fb->bind()){r.image={};r.error="Unable to bind an export tile.";return r;}
-                            drawScene(exportBuffer,scene,opts,tileSize*ss,zoomFactor,o.transparent,reference,pose,style,rig,pan,o.size,tile);
+                            drawScene(exportBuffer,scene,opts,tileSize*ss,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg,o.size,tile);
                             // The shader writes premultiplied RGB and alpha.
                             // Downsample within the *same output pixel*, not
                             // across tile boundaries or in straight alpha.
@@ -488,7 +493,7 @@ uniform vec3 reflectionYAxis;
 uniform vec2 reflectionRange;
 uniform float reflectionOpacity;
 uniform float reflectionFade;
-uniform vec3 background;
+// BG_HELPER
 uniform sampler2D textureFront;
 uniform sampler2D textureBack;
 uniform sampler2D textureBevel;
@@ -738,11 +743,11 @@ if(reflectionPass){
     alpha*=reflectionOpacity*fade;
     FragColor=vec4(c*alpha,alpha);
 }else if(transparentOutput)FragColor=vec4(c*alpha,alpha);
-else FragColor=vec4(mix(background,c,alpha),1.0);
+else FragColor=vec4(mix(canvasColour(),c,alpha),1.0);
 }
 )";
         if(!program.addShaderFromSourceCode(QOpenGLShader::Vertex,vs) ||
-           !program.addShaderFromSourceCode(QOpenGLShader::Fragment,QByteArray(fs).replace("// SHADOW_HELPER",shadowGLSL).replace("// AO_HELPER",AmbientOcclusionRenderer::materialGLSL())) || !program.link()){
+           !program.addShaderFromSourceCode(QOpenGLShader::Fragment,QByteArray(fs).replace("// SHADOW_HELPER",shadowGLSL).replace("// AO_HELPER",AmbientOcclusionRenderer::materialGLSL()).replace("// BG_HELPER",backgroundGLSL())) || !program.link()){
             failure=program.log();return;
         }
         const char *depthVS=R"(#version 330 core
@@ -761,20 +766,25 @@ uniform mat4 inverseProjection;
 uniform mat4 receiverMatrix;
 uniform float receiverZ;
 uniform bool transparentOutput;
-uniform vec3 background;
+// BG_HELPER
 out vec4 FragColor;
 // SHADOW_HELPER
 void main(){
   vec3 p=(inverseProjection*vec4(ndc,0.0,1.0)).xyz;p.z=receiverZ;
   float a=shadowCoverage((receiverMatrix*vec4(p,1.0)).xyz,.0002)*shadowOpacity;
-  FragColor=transparentOutput?vec4(shadowTint*a,a):vec4(mix(background,shadowTint,a),1.0);
+  FragColor=transparentOutput?vec4(shadowTint*a,a):vec4(mix(canvasColour(),shadowTint,a),1.0);
 }
-)").replace("// SHADOW_HELPER",shadowGLSL);
+)").replace("// SHADOW_HELPER",shadowGLSL).replace("// BG_HELPER",backgroundGLSL());
         if(!depthProgram.addShaderFromSourceCode(QOpenGLShader::Vertex,depthVS)||
            !depthProgram.addShaderFromSourceCode(QOpenGLShader::Fragment,depthFS)||!depthProgram.link()||
            !backdropProgram.addShaderFromSourceCode(QOpenGLShader::Vertex,backdropVS)||
            !backdropProgram.addShaderFromSourceCode(QOpenGLShader::Fragment,backdropFS)||!backdropProgram.link()){
             failure=depthProgram.log()+backdropProgram.log();return;
+        }
+        const QByteArray bgFS=QByteArray("#version 330 core\nout vec4 FragColor;\n")+backgroundGLSL()+"\nvoid main(){FragColor=vec4(canvasColour(),1.0);}";
+        if(!backgroundProgram.addShaderFromSourceCode(QOpenGLShader::Vertex,backdropVS)||
+           !backgroundProgram.addShaderFromSourceCode(QOpenGLShader::Fragment,bgFS)||!backgroundProgram.link()){
+            failure=backgroundProgram.log();return;
         }
         QString aoError;if(!ambientOcclusion.initialize(aoError))qWarning()<<"Ambient occlusion unavailable:"<<aoError;
         if(!vao.create() || !buffer.create()){failure="Could not allocate OpenGL buffers";return;}
@@ -804,7 +814,11 @@ void main(){
             qWarning()<<"Shadow framebuffer unavailable; showing unshadowed preview";
         if(!ambientOcclusion.prepare(buffer,cached.count,cached.minCorner,cached.maxCorner,angles(),cached.version,lighting.occlusion,1024))
             qWarning()<<"Ambient occlusion buffers unavailable; showing unoccluded preview";
-        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting,panOffset);
+        auto bg=backdrop;
+        if(!prepareBackground(bg)){
+            bg.mode=BackgroundMode::Solid;qWarning()<<"Background image unavailable; using solid preview";
+        }
+        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting,panOffset,bg);
         if(textOverlay&&showTextCursor)textOverlay->update();
     }
     void resizeEvent(QResizeEvent *e) override{
@@ -1037,7 +1051,50 @@ private:
             p.setPen(QPen(QColor("#e2fbff"),2.5,Qt::SolidLine,Qt::RoundCap));p.drawLine(caret);
         }
     }
-    QOpenGLShaderProgram program,depthProgram,backdropProgram;
+    QOpenGLShaderProgram program,depthProgram,backdropProgram,backgroundProgram;
+    GLuint backgroundTexture=0;
+    QByteArray backgroundDigest;
+    bool prepareBackground(const BackgroundSettings &bg){
+        if(bg.mode!=BackgroundMode::Image||bg.image.image.isNull())return true;
+        if(backgroundTexture&&backgroundDigest==bg.image.digest)return true;
+        const auto &im=bg.image.image;GLint maxSize=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maxSize);
+        if(im.width()>maxSize||im.height()>maxSize)return false;
+        if(!backgroundTexture)glGenTextures(1,&backgroundTexture);
+        glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,backgroundTexture);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        auto pixels=im.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+        glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+        for(int i=0;i<16&&glGetError()!=GL_NO_ERROR;++i){}
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,pixels.width(),pixels.height(),0,GL_RGBA,GL_UNSIGNED_BYTE,pixels.constBits());
+        glGenerateMipmap(GL_TEXTURE_2D);
+        const bool ok=glGetError()==GL_NO_ERROR;
+        glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);
+        backgroundDigest=ok?bg.image.digest:QByteArray{};return ok;
+    }
+    void bindBackground(QOpenGLShaderProgram &shader,const BackgroundSettings &bg,const QColor &primary,QSize pixels,QSize fullOutput,QRect tile,bool transparent){
+        auto rgb=[](const QColor &c){return QVector3D(c.redF(),c.greenF(),c.blueF());};
+        const QSize full=fullOutput.isValid()?fullOutput:pixels;
+        const QRect area=tile.isValid()?tile:QRect(QPoint(),full);
+        const bool picture=!transparent&&bg.mode==BackgroundMode::Image&&bg.image.active()&&backgroundTexture&&backgroundDigest==bg.image.digest;
+        const int mode=transparent?0:bg.mode==BackgroundMode::Image&&!picture?0:int(bg.mode);
+        shader.setUniformValue("bgMode",mode);
+        shader.setUniformValue("background",rgb(primary));
+        shader.setUniformValue("bgSecondary",rgb(bg.secondary));
+        shader.setUniformValue("bgMap",QVector4D(float(area.x())/full.width(),float(area.y()+area.height())/full.height(),
+            float(area.width())/(float(pixels.width())*full.width()),-float(area.height())/(float(pixels.height())*full.height())));
+        shader.setUniformValue("bgFullSize",QVector2D(full.width(),full.height()));
+        const float radians=bg.angle*3.14159265358979323846f/180.f;
+        shader.setUniformValue("bgDirection",QVector2D(std::cos(radians),std::sin(radians)));
+        shader.setUniformValue("bgCenter",QVector2D(bg.centerX/100.f,bg.centerY/100.f));
+        shader.setUniformValue("bgRadius",bg.radius/100.f);shader.setUniformValue("bgOpacity",bg.opacity/100.f);
+        shader.setUniformValue("bgFit",int(bg.fit));
+        shader.setUniformValue("bgImageSize",QVector2D(std::max(1,bg.image.image.width()),std::max(1,bg.image.image.height())));
+        shader.setUniformValue("bgImage",7);
+        glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,picture?backgroundTexture:0);glActiveTexture(GL_TEXTURE0);
+    }
     GLuint shadowTexture=0,shadowFbo=0;
     int shadowSize=0;
     bool shadowReady=false;
@@ -1206,7 +1263,7 @@ private:
         const bool ok=target.size()==bytes;
         target.release();return ok;
     }
-    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan,QSize fullOutput={},QRect tile={}){
+    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan,const BackgroundSettings &bg,QSize fullOutput={},QRect tile={}){
         glViewport(0,0,pixels.width(),pixels.height());
         // Qt's widget compositor and screenshot capture may leave state behind.
         // Establish the same drawing state for the viewport and all offscreen exports.
@@ -1217,9 +1274,15 @@ private:
         if(transparent)glClearColor(0,0,0,0);
         else glClearColor(style.background.redF(),style.background.greenF(),style.background.blueF(),1);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-        if(scene.count<=0)return;
+        QOpenGLVertexArrayObject::Binder binding(&vao);
+        if(!transparent&&bg.mode!=BackgroundMode::Solid){
+            glDisable(GL_DEPTH_TEST);glDisableVertexAttribArray(0);glDisableVertexAttribArray(1);glDisableVertexAttribArray(2);
+            backgroundProgram.bind();bindBackground(backgroundProgram,bg,style.background,pixels,fullOutput,tile,false);
+            glDrawArrays(GL_TRIANGLES,0,3);backgroundProgram.release();glEnable(GL_DEPTH_TEST);
+        }
+        if(scene.count<=0){glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);return;}
         const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,fullOutput.isValid()?fullOutput:pixels,viewZoom,pan,rig.reflection);
-        QOpenGLVertexArrayObject::Binder binding(&vao);if(!target.bind())return;
+        if(!target.bind())return;
         const auto projection=tile.isValid()?exportTileProjection(fullOutput,tile)*frame.projection:frame.projection;
         if(shadowReady&&rig.shadows.backdrop){
             glDisable(GL_DEPTH_TEST);
@@ -1229,7 +1292,7 @@ private:
             backdropProgram.setUniformValue("receiverMatrix",receiverMatrix);
             backdropProgram.setUniformValue("receiverZ",receiverZ);
             backdropProgram.setUniformValue("transparentOutput",transparent);
-            backdropProgram.setUniformValue("background",QVector3D(style.background.redF(),style.background.greenF(),style.background.blueF()));
+            bindBackground(backdropProgram,bg,style.background,pixels,fullOutput,tile,transparent);
             glDrawArrays(GL_TRIANGLES,0,3);backdropProgram.release();glEnable(GL_DEPTH_TEST);
         }
         program.bind();
@@ -1248,7 +1311,7 @@ private:
         program.setUniformValueArray("lightEnergy",energies.data(),int(energies.size()));
         program.setUniformValue("ambient",rig.ambient);
         program.setUniformValue("transparentOutput",transparent);
-        program.setUniformValue("background",rgb(style.background));
+        bindBackground(program,bg,style.background,pixels,fullOutput,tile,transparent);
         program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
         program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
         program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
@@ -1326,7 +1389,7 @@ private:
         }
         program.setUniformValue("mvp",projection*frame.model);
         drawBatches();
-        unbindSurfaceTextures();ambientOcclusion.unbind();glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);program.release();target.release();
+        unbindSurfaceTextures();ambientOcclusion.unbind();glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);program.release();target.release();
     }
 };
 namespace {
@@ -1492,7 +1555,7 @@ public:
         }
         designButtons[0]->setChecked(true);rail->addWidget(designGroup);rail->addSeparator();
         auto *group=new QActionGroup(this);group->setExclusive(true);
-        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures","Design","Shadows","Reflection","Occlusion"};
+        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures","Design","Shadows","Reflection","Occlusion","Background"};
         for(int i=0;i<names.size();++i){
             auto *a=rail->addAction(toolIcon(i),names[i]);a->setCheckable(true);group->addAction(a);quick.push_back(a);
             a->setToolTip(names[i]+" properties");connect(a,&QAction::triggered,this,[this,i]{selectInspector(i);});
@@ -1990,6 +2053,54 @@ public:
             view->lighting.occlusion.enabled=on;refreshLighting();view->update();queueHistoryCheckpoint();
         });
         connect(resetOcclusion,&QPushButton::clicked,this,[this]{view->lighting.occlusion=AmbientOcclusionSettings{};refreshLighting();view->update();queueHistoryCheckpoint();});
+        auto *backgroundPanel=page(13,"Background settings");
+        auto *bgForm=new QFormLayout;backgroundPanel->addLayout(bgForm);
+        bgMode=new QComboBox;bgMode->addItems({"Solid colour","Linear gradient","Radial gradient","Image"});bgForm->addRow("Type",bgMode);
+        bgPreset=new QComboBox;bgPreset->addItems({"Choose a studio preset…","Midnight spotlight","Silver studio","Warm champagne","Ocean blue","Deep violet","Soft daylight","Graphite"});bgForm->addRow("Presets",bgPreset);
+        bgPrimary=new QPushButton;bgSecondary=new QPushButton;
+        bgForm->addRow("Base / start",bgPrimary);bgForm->addRow("End colour",bgSecondary);
+        bgAngle=slider(bgForm,"Angle °",0,360,90);bgCX=slider(bgForm,"Centre X %",0,100,50);
+        bgCY=slider(bgForm,"Centre Y %",0,100,50);bgRadius=slider(bgForm,"Radius %",20,200,100);
+        bgFit=new QComboBox;bgFit->addItems({"Fit (whole image)","Fill (crop to cover)","Stretch"});bgForm->addRow("Image fit",bgFit);
+        bgOpacity=slider(bgForm,"Image opacity %",0,100,100);
+        bgFile=new QLabel;bgFile->setWordWrap(true);backgroundPanel->addWidget(bgFile);
+        bgLoad=new QPushButton("Load background image…");bgRemove=new QPushButton("Remove image");
+        backgroundPanel->addWidget(bgLoad);backgroundPanel->addWidget(bgRemove);
+        auto *bgHint=new QLabel("Backgrounds are scene-wide and stay fixed while you rotate the artwork. Transparent exports omit the backdrop. Studio presets are visual backgrounds, not lighting changes.");
+        bgHint->setWordWrap(true);backgroundPanel->addWidget(bgHint);
+        auto *bgReset=new QPushButton("Reset background");backgroundPanel->addWidget(bgReset);backgroundPanel->addStretch();
+        connect(bgMode,&QComboBox::currentIndexChanged,this,[this](int i){
+            if(bgSync)return;view->backdrop.mode=BackgroundMode(i);refreshBackground();view->update();queueHistoryCheckpoint();
+        });
+        connect(bgFit,&QComboBox::currentIndexChanged,this,[this](int i){
+            if(bgSync)return;view->backdrop.fit=BackgroundFit(i);view->update();queueHistoryCheckpoint();
+        });
+        auto bindBg=[&](QSlider *control,int BackgroundSettings::*member){
+            connect(control,&QSlider::valueChanged,this,[this,member](int value){
+                if(bgSync)return;view->backdrop.*member=value;view->update();queueHistoryCheckpoint();
+            });
+        };
+        bindBg(bgAngle,&BackgroundSettings::angle);bindBg(bgCX,&BackgroundSettings::centerX);bindBg(bgCY,&BackgroundSettings::centerY);
+        bindBg(bgRadius,&BackgroundSettings::radius);bindBg(bgOpacity,&BackgroundSettings::opacity);
+        auto chooseBg=[this](bool end){
+            auto &c=end?view->backdrop.secondary:view->background;
+            const auto chosen=QColorDialog::getColor(c,this,end?"Gradient end colour":"Background base colour",QColorDialog::DontUseNativeDialog);
+            if(!chosen.isValid())return;checkpointHistory();c=chosen;refreshBackground();syncColourControls();view->update();queueHistoryCheckpoint();
+        };
+        connect(bgPrimary,&QPushButton::clicked,this,[chooseBg]{chooseBg(false);});
+        connect(bgSecondary,&QPushButton::clicked,this,[chooseBg]{chooseBg(true);});
+        connect(bgPreset,&QComboBox::activated,this,[this](int i){if(i>0){applyBackgroundPreset(i);bgPreset->setCurrentIndex(0);}});
+        connect(bgLoad,&QPushButton::clicked,this,[this]{
+            const auto path=QFileDialog::getOpenFileName(this,"Load background image",QDir::homePath(),"Raster images (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)");
+            if(!path.isEmpty()&&!loadBackgroundFile(path))QMessageBox::warning(this,"Background import",bgError);
+        });
+        connect(bgRemove,&QPushButton::clicked,this,[this]{
+            checkpointHistory();view->backdrop.image=SurfaceTexture{};refreshBackground();view->update();queueHistoryCheckpoint();
+        });
+        connect(bgReset,&QPushButton::clicked,this,[this]{
+            checkpointHistory();view->backdrop=BackgroundSettings{};view->background=initialProject.look.background;refreshBackground();syncColourControls();view->update();queueHistoryCheckpoint();
+        });
+        refreshBackground();
         refreshLighting();
         connect(toolbox,&QToolBox::currentChanged,this,[this](int i){
             if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
@@ -3302,6 +3413,91 @@ public:
         qInfo()<<"Cast shadow QA passed: controls, undo/redo, transparency, direction, softness, zero opacity, board surfaces, tile continuity and project persistence."<<"Partial alpha pixels:"<<shadowPixels<<"Surface pixels:"<<changedPixels<<"Tile differences:"<<different;
         return true;
     }
+    bool checkBackgroundWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Background QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!QDir().mkpath(folder)||!view->ready)return fail("workspace");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto p=captureProject();p.text="RBSB";p.geometry.runs.clear();TextStyleRun run;
+        run.start=0;run.length=p.text.size();run.family="DejaVu Sans";run.bold=true;p.geometry.runs.push_back(run);
+        p.geometry.design.mode=DesignMode::Text;p.geometry.quality=MeshQuality::High;
+        p.look.finish=SurfaceFinish::PolishedSilver;p.look.background=QColor("#101820");p.geometry.depth=.18f;p.geometry.bevelWidth=.018f;
+        p.angles={12,-18,3};p.fitAngles=p.angles;p.zoom=.65f;p.pan={};p.backdrop=BackgroundSettings{};p.lighting=defaultLighting();
+        applyNativeState(p);selectInspector(13);settle();resetHistory();
+        if(!bgMode->isVisible()||bgMode->currentIndex()!=0||bgAngle->isEnabled()||!quick[13]->isChecked())return fail("inspector/defaults");
+        auto state=[&]{return nativeProjectState(captureProject());};
+        RasterOptions opt;opt.size={961,541};opt.fit=false;opt.meshQuality=int(MeshQuality::High);
+        auto render=[&](const QString &name=QString(),int tile=0){
+            const auto r=view->renderExport(opt,nullptr,tile);
+            if(!r.error.isEmpty()||r.image.isNull()){qCritical()<<r.error;return QImage();}
+            if(!name.isEmpty()&&!r.image.save(path(name)))return QImage();
+            return r.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        };
+        auto delta=[](QRgb a,QRgb b){return std::max({std::abs(qRed(a)-qRed(b)),std::abs(qGreen(a)-qGreen(b)),std::abs(qBlue(a)-qBlue(b)),std::abs(qAlpha(a)-qAlpha(b))});};
+        auto significant=[&](const QImage &a,const QImage &b){
+            if(a.isNull()||a.size()!=b.size())return -1;
+            int n=0;for(int y=0;y<a.height();++y)for(int x=0;x<a.width();++x)if(delta(a.pixel(x,y),b.pixel(x,y))>8)++n;return n;
+        };
+        const auto initial=state();opt.transparent=true;const auto transparentSolid=render();opt.transparent=false;
+        if(transparentSolid.isNull())return fail("initial transparency");
+        bgMode->setCurrentIndex(1);settle();checkpointHistory();const auto gradientState=state();
+        if(gradientState==initial||!bgAngle->isEnabled())return fail("linear mode/history");
+        undoAction->trigger();settle();if(state()!=initial||bgMode->currentIndex()!=0)return fail("undo");
+        redoAction->trigger();settle();if(state()!=gradientState||bgMode->currentIndex()!=1)return fail("redo");
+        view->background=QColor("#122239");view->backdrop.secondary=QColor("#a6c4de");bgAngle->setValue(0);settle();
+        const auto linear=render("linear-gradient.png");
+        if(linear.isNull()||qGray(linear.pixel(5,5))>=qGray(linear.pixel(950,5))-70||delta(linear.pixel(5,5),linear.pixel(5,530))>3)return fail("linear horizontal");
+        bgAngle->setValue(90);settle();const auto vertical=render("vertical-gradient.png");
+        if(vertical.isNull()||qGray(vertical.pixel(5,5))>=qGray(vertical.pixel(5,530))-70||delta(vertical.pixel(5,5),vertical.pixel(950,5))>3)return fail("linear angle");
+        applyBackgroundPreset(1);settle();const auto radial=render("radial-studio.png");
+        if(radial.isNull()||qGray(radial.pixel(480,100))<=qGray(radial.pixel(4,4))+20||!bgCX->isEnabled()||bgAngle->isEnabled())return fail("radial studio");
+        bgCX->setValue(15);settle();const auto offset=render();
+        if(significant(radial,offset)<10000)return fail("radial centre");
+        // Source is deliberately diagnostic, never a shipped external asset.
+        QImage diagnostic(256,256,QImage::Format_RGBA8888);
+        for(int y=0;y<256;++y)for(int x=0;x<256;++x){
+            QColor c=y<64?QColor("#e54848"):y<192?QColor("#37b66c"):QColor("#4079e8");
+            if(x>=128)c.setAlpha(128);diagnostic.setPixelColor(x,y,c);
+        }
+        const auto input=path("diagnostic-background.png");
+        if(!diagnostic.save(input)||!loadBackgroundFile(input)||!QFile::remove(input))return fail("portable image import");
+        view->background=QColor("#101820");bgFit->setCurrentIndex(0);settle();
+        const auto fit=render("image-fit.png");
+        if(fit.isNull()||delta(fit.pixel(5,5),view->background.rgb())>3||qRed(fit.pixel(300,10))<180)return fail("fit letterbox");
+        bgFit->setCurrentIndex(1);settle();const auto fill=render("image-fill.png");
+        if(fill.isNull()||qGreen(fill.pixel(5,70))<130||qGreen(fill.pixel(5,70))<qRed(fill.pixel(5,70))+45)return fail("fill crop");
+        bgFit->setCurrentIndex(2);settle();const auto stretch=render("image-stretch.png");
+        if(stretch.isNull()||qRed(stretch.pixel(5,5))<180||qBlue(stretch.pixel(5,530))<180||qRed(stretch.pixel(950,5))>=qRed(stretch.pixel(5,5))-50)return fail("stretch/orientation/source alpha");
+        bgOpacity->setValue(0);settle();const auto zero=render();
+        if(zero.isNull()||delta(zero.pixel(5,5),view->background.rgb())>3)return fail("image opacity");
+        bgOpacity->setValue(100);settle();
+        const auto tiledA=render(QString(),173),tiledB=render(QString(),251);
+        const int tileDiff=significant(tiledA,tiledB);
+        if(tileDiff<0||tileDiff>opt.size.width()*opt.size.height()/200)return fail("image tile continuity");
+        opt.transparent=true;const auto transparentImage=render("transparent-with-image-setting.png");opt.transparent=false;
+        if(significant(transparentSolid,transparentImage)!=0)return fail("transparent exports must omit background");
+        // Combine visual presets with every existing spatial effect; the
+        // backdrop shader must sample the same canvas at shadow-free pixels.
+        const auto savedImage=state();const auto file=path("embedded-background.rbsb3d");
+        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=savedImage||bgMode->currentIndex()!=3||
+           bgFit->currentIndex()!=2||significant(stretch,render())!=0)return fail("embedded image save/reopen after source removal");
+        applyBackgroundPreset(1);bgCX->setValue(50);bgCY->setValue(45);
+        view->lighting.shadows.enabled=true;view->lighting.shadows.backdrop=true;view->lighting.shadows.opacity=40;
+        view->lighting.reflection={true,42,75,4,85};view->lighting.occlusion={true,65,10};view->update();settle();
+        const auto composite=render("studio-effects.png");
+        if(composite.isNull()||qAlpha(composite.pixel(5,5))!=255||qGray(composite.pixel(480,5))<=qGray(composite.pixel(5,5))+5)return fail("combined composition");
+        if(!grab().save(path("background-workspace.png")))return fail("workspace evidence");
+        // Native 8K gradient/image coordinates must be defined by the actual
+        // output canvas, not the smaller widget or one GPU tile.
+        view->lighting=defaultLighting();view->backdrop.mode=BackgroundMode::Image;view->backdrop.fit=BackgroundFit::Stretch;view->update();
+        RasterOptions large=opt;large.size={7680,4320};
+        const auto high=view->renderExport(large);
+        if(!high.error.isEmpty()||high.image.size()!=large.size||high.samples<4||high.tiles<2||
+           qRed(high.image.pixel(5,5))<180||qBlue(high.image.pixel(5,4310))<180||!high.image.save(path("8k-background.png")))return fail("native 8K background");
+        startNewProject();settle();if(!(view->backdrop==BackgroundSettings{})||bgMode->currentIndex()!=0)return fail("new defaults");
+        qInfo()<<"Background QA passed: colour/angle, radial centre, studio presets, fit/fill/stretch, opacity, source alpha, transparent bypass, undo/redo, embedded image, spatial effects and native 8K. Tile differences"<<tileDiff;
+        return true;
+    }
     bool checkOcclusionWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Ambient occlusion QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -4177,6 +4373,7 @@ private:
                     if(!pngs.contains(key)){pngs.insert(key);bytes+=t.png.size();}
                 }
             };
+            countTexture(p.backdrop.image);
             for(const auto *set:{&p.look.textures,&p.geometry.design.textures})for(const auto &t:*set)countTexture(t);
             for(const auto &run:p.geometry.runs)for(const auto &o:run.part.textures)if(o.assigned)countTexture(o.texture);
         }
@@ -4235,7 +4432,7 @@ private:
     }
     NativeProject captureProject()const{
         NativeProject p;p.text=view->text;p.font=view->font;p.geometry=view->geometry;
-        p.look=view->look();p.lighting=view->lighting;p.angles=view->angles();p.fitAngles=view->fitAngles();
+        p.look=view->look();p.lighting=view->lighting;p.backdrop=view->backdrop;p.angles=view->angles();p.fitAngles=view->fitAngles();
         p.zoom=view->zoom;p.pan=view->positionOffset();return p;
     }
     bool hasUnsavedChanges()const{return importedUnsaved||nativeProjectState(captureProject())!=savedProjectState;}
@@ -4280,7 +4477,7 @@ private:
             quality->setCurrentIndex(int(p.geometry.quality));track->setValue(qRound(p.geometry.tracking));
             spacing->setValue(qRound(p.geometry.lineSpacing));align->setCurrentIndex(int(p.geometry.align));
         }
-        view->applyLook(p.look);view->setLighting(p.lighting);syncDesignControls();refreshObjectTarget(wasText&&p.geometry.design.mode!=DesignMode::Text);syncEditingTarget();
+        view->backdrop=p.backdrop;view->applyLook(p.look);refreshBackground();view->setLighting(p.lighting);syncDesignControls();refreshObjectTarget(wasText&&p.geometry.design.mode!=DesignMode::Text);syncEditingTarget();
         view->restoreCamera(p);refreshStyleControls();syncText();refreshAngles();
     }
     void startNewProject(){
@@ -4428,6 +4625,48 @@ private:
     QSlider *reflectionOpacity=nullptr,*reflectionLength=nullptr,*reflectionGap=nullptr,*reflectionFade=nullptr;
     QCheckBox *occlusionEnabled=nullptr;
     QSlider *occlusionStrength=nullptr,*occlusionRadius=nullptr;
+    bool bgSync=false;
+    QComboBox *bgMode=nullptr,*bgFit=nullptr,*bgPreset=nullptr;
+    QPushButton *bgPrimary=nullptr,*bgSecondary=nullptr,*bgLoad=nullptr,*bgRemove=nullptr;
+    QSlider *bgAngle=nullptr,*bgCX=nullptr,*bgCY=nullptr,*bgRadius=nullptr,*bgOpacity=nullptr;
+    QLabel *bgFile=nullptr;
+    QString bgError;
+    void refreshBackground(){
+        if(!bgMode||bgSync)return;bgSync=true;const auto &b=view->backdrop;
+        bgMode->setCurrentIndex(int(b.mode));bgFit->setCurrentIndex(int(b.fit));
+        bgAngle->setValue(b.angle);bgCX->setValue(b.centerX);bgCY->setValue(b.centerY);bgRadius->setValue(b.radius);bgOpacity->setValue(b.opacity);
+        auto colour=[](QPushButton *button,const QColor &c){
+            button->setText(c.name().toUpper());
+            button->setStyleSheet(QString("background:%1;color:%2;border:1px solid palette(mid);padding:4px;border-radius:3px;").arg(c.name(),c.lightnessF()>.5?"#101010":"#ffffff"));
+        };
+        colour(bgPrimary,view->background);colour(bgSecondary,b.secondary);
+        const bool linear=b.mode==BackgroundMode::Linear,radial=b.mode==BackgroundMode::Radial,image=b.mode==BackgroundMode::Image;
+        bgSecondary->setEnabled(linear||radial);bgAngle->setEnabled(linear);
+        for(auto *slider:{bgCX,bgCY,bgRadius})slider->setEnabled(radial);
+        bgFit->setEnabled(image);bgOpacity->setEnabled(image);bgRemove->setEnabled(!b.image.image.isNull());
+        bgFile->setText(b.image.image.isNull()?"No background image loaded":QString("%1 · %2 × %3").arg(b.image.name).arg(b.image.image.width()).arg(b.image.image.height()));
+        bgSync=false;
+    }
+    bool loadBackgroundFile(const QString &path){
+        SurfaceTexture asset;if(!importBackgroundImage(path,asset,bgError))return false;
+        checkpointHistory();view->backdrop.image=std::move(asset);view->backdrop.mode=BackgroundMode::Image;
+        refreshBackground();view->update();queueHistoryCheckpoint();return true;
+    }
+    void applyBackgroundPreset(int i){
+        struct Preset{const char *first,*second;BackgroundMode mode;int angle,cx,cy,radius;};
+        static const Preset presets[]={
+            {"#44576e","#06090f",BackgroundMode::Radial,90,50,43,90},
+            {"#f4f5f6","#606c80",BackgroundMode::Linear,90,50,50,100},
+            {"#fff0d1","#624b3d",BackgroundMode::Radial,90,52,40,110},
+            {"#147c99","#07182e",BackgroundMode::Linear,65,50,50,100},
+            {"#704b96","#100c23",BackgroundMode::Radial,90,48,42,105},
+            {"#d3e8fa","#f9f6ed",BackgroundMode::Linear,90,50,50,100},
+            {"#52545c","#111217",BackgroundMode::Radial,90,50,45,95}};
+        if(i<1||i>int(sizeof(presets)/sizeof(*presets)))return;
+        checkpointHistory();const auto &p=presets[i-1];auto &b=view->backdrop;
+        view->background=QColor(p.first);b.secondary=QColor(p.second);b.mode=p.mode;b.angle=p.angle;
+        b.centerX=p.cx;b.centerY=p.cy;b.radius=p.radius;refreshBackground();syncColourControls();view->update();queueHistoryCheckpoint();
+    }
     bool lightSync=false;
     DirectionalLight &currentLight(){return view->lighting.lights[size_t(std::clamp(view->selectedLight,0,2))];}
     void setLightColour(const QColor &colour){
@@ -4537,7 +4776,7 @@ private:
             view->geometry.quality=MeshQuality::High;
             view->geometry.design=DesignSettings{};syncDesignControls();refreshObjectTarget();
         }
-        view->applyLook(p.look);view->setLighting(p.lighting);syncEditingTarget();
+        view->backdrop=BackgroundSettings{};view->applyLook(p.look);refreshBackground();view->setLighting(p.lighting);syncEditingTarget();
         view->rx=p.angles.x();view->ry=p.angles.y();view->rz=p.angles.z();view->fit();
         refreshStyleControls();syncText();
         statusBar()->showMessage("Template applied: "+p.name,3000);
@@ -4600,6 +4839,7 @@ private:
         case 1:{QPolygonF cube({QPointF(24,5),{40,14},{40,33},{24,43},{8,33},{8,14},{24,5}});p.drawPolyline(cube);p.drawLine(8,14,24,24);p.drawLine(40,14,24,24);p.drawLine(24,24,24,43);break;}
         case 2:{QPolygonF a({QPointF(5,15),{15,5},{33,5},{43,15},{43,33},{33,43},{15,43},{5,33},{5,15}});p.drawPolyline(a);p.drawRect(15,15,18,18);break;}
         case 3:{p.setBrush(QColor("#38bfd8"));p.drawEllipse(QPointF(17,18),9,9);p.setBrush(QColor("#f3b76c"));p.drawEllipse(QPointF(31,18),9,9);p.setBrush(QColor("#c9a3ed"));p.drawEllipse(QPointF(24,31),9,9);break;}
+        case 13:{p.drawRoundedRect(QRectF(6,7,36,34),4,4);p.drawEllipse(QPointF(30,17),5,5);p.drawPolyline(QPolygonF({QPointF(7,33),{18,20},{30,32},{36,25},{42,32}}));break;}
         case 12:{p.drawRoundedRect(QRectF(6,7,36,34),4,4);
             p.setPen(QPen(QColor("#327282"),3,Qt::SolidLine,Qt::RoundCap));
             for(int i=0;i<3;++i)p.drawArc(QRectF(11+i*5,12+i*5,26-i*5,25-i*5),180*16,90*16);
@@ -4715,7 +4955,7 @@ private:
     }
     void setEditingColour(ColourTarget target,const QColor &c){
         if(!c.isValid())return;
-        if(target==ColourTarget::Background){view->surface(target)=c;syncColourControls();return;}
+        if(target==ColourTarget::Background){view->surface(target)=c;syncColourControls();refreshBackground();return;}
         const bool all=scopeAll(colourScope),selecting=scopeSelection(colourScope),panel=scopePanel(colourScope);
         if(selecting&&!edit->textCursor().hasSelection())return;
         checkpointHistory();
@@ -4949,7 +5189,7 @@ private:
         const QSignalBlocker blocker(finishBox);finishBox->setCurrentIndex(editingFinish());
         syncAdvancedMaterial();
         syncTextureControls();
-        syncColourControls();
+        syncColourControls();refreshBackground();
     }
 };
 static int geometryTest(){
@@ -5025,7 +5265,9 @@ int main(int argc,char **argv){
     if(args.contains("--shadow-smoke")){
         const int i=args.indexOf("--shadow-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkShadowWorkspace(args.value(i+1))?0:21);});
     }
-    if(args.contains("--occlusion-smoke")){
+    if(args.contains("--background-smoke")){
+        const int i=args.indexOf("--background-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkBackgroundWorkspace(args.value(i+1))?0:27);});
+    }else if(args.contains("--occlusion-smoke")){
         const int i=args.indexOf("--occlusion-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkOcclusionWorkspace(args.value(i+1))?0:26);});
     }
     if(args.contains("--reflection-smoke")){
