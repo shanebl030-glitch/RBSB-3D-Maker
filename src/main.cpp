@@ -8,6 +8,7 @@
 #include "ambient_occlusion.h"
 #include "style_presets.h"
 #include "project_io.h"
+#include "animation_panel.h"
 #include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -75,6 +76,7 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QTimer>
+#include <QEventLoop>
 #include <QImage>
 #include <QImageReader>
 #include <QColorSpace>
@@ -316,6 +318,13 @@ public:
         return width;
     }
     QVector3D angles()const{return {rx,ry,rz};}
+    QVector3D motionOffset;
+    QVector3D renderAngles()const{
+        if(motionOffset.isNull())return angles();
+        const auto pose=angles()+motionOffset;
+        return {std::remainder(pose.x(),360.f),std::remainder(pose.y(),360.f),std::remainder(pose.z(),360.f)};
+    }
+    void setMotionOffset(QVector3D offset){motionOffset=offset;update();}
     QVector3D fitAngles()const{return fitReference;}
     void restoreCamera(const NativeProject &p){
         rx=p.angles.x();ry=p.angles.y();rz=p.angles.z();fitReference=p.fitAngles;zoom=p.zoom;panOffset=p.pan;
@@ -357,7 +366,7 @@ public:
                 if(o.meshQuality>=0&&scene.quality!=opts.quality){
                     r.error="The artwork exceeds the requested mesh detail budget. Select High or Match editor explicitly, or simplify the artwork.";return r;
                 }
-                const auto pose=preset?preset->angles:angles();
+                const auto pose=preset?preset->angles:renderAngles();
                 const auto reference=preset||o.fit?pose:fitReference;
                 const auto pan=preset||o.fit?QPointF{}:panOffset;
                 const float zoomFactor=preset||o.fit?1.f:zoom;
@@ -880,15 +889,15 @@ void main(){
             emit geometryChanged(cached.effectiveWidth,cached.count,int(cached.quality),int(cached.outlineVertices));
         }
         const qreal dpr=devicePixelRatioF();
-        if(!prepareShadowMap(buffer,cached,angles(),lighting.shadows,1024))
+        if(!prepareShadowMap(buffer,cached,renderAngles(),lighting.shadows,1024))
             qWarning()<<"Shadow framebuffer unavailable; showing unshadowed preview";
-        if(!ambientOcclusion.prepare(buffer,cached.count,cached.minCorner,cached.maxCorner,angles(),cached.version,lighting.occlusion,1024))
+        if(!ambientOcclusion.prepare(buffer,cached.count,cached.minCorner,cached.maxCorner,renderAngles(),cached.version,lighting.occlusion,1024))
             qWarning()<<"Ambient occlusion buffers unavailable; showing unoccluded preview";
         auto bg=backdrop;
         if(!prepareBackground(bg)){
             bg.mode=BackgroundMode::Solid;qWarning()<<"Background image unavailable; using solid preview";
         }
-        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting,panOffset,bg);
+        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,renderAngles(),look(),lighting,panOffset,bg);
         if(textOverlay&&showTextCursor)textOverlay->update();
     }
     void resizeEvent(QResizeEvent *e) override{
@@ -1047,7 +1056,7 @@ private:
         std::vector<ScreenCell> cells;
         if(dirty||cached.cursorCells.empty()||width()<=0||height()<=0)return cells;
         const qreal dpr=devicePixelRatioF();
-        const auto frame=makeCameraFrame(cached.minCorner,cached.maxCorner,angles(),fitReference,
+        const auto frame=makeCameraFrame(cached.minCorner,cached.maxCorner,renderAngles(),fitReference,
             QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,panOffset,lighting.reflection);
         const float face=frame.model.mapVector(QVector3D(0,0,1)).z();
         // Edge-on projected cells collapse; leave the artwork orbitable.
@@ -1494,7 +1503,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.8.0");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -1564,7 +1573,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.8.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -2202,6 +2211,28 @@ public:
             if(i==1||i==6)refreshPartControls();
         });
         connect(dock,&QDockWidget::visibilityChanged,this,[this](bool on){view->setLightHandles(on&&toolbox->currentIndex()==5&&handles->isChecked());});
+        animationPanel=new AnimationPanel;
+        animationDock=new QDockWidget("Animation timeline",this);
+        animationDock->setObjectName("animationDock");
+        animationDock->setAllowedAreas(Qt::BottomDockWidgetArea);
+        animationDock->setFeatures(QDockWidget::DockWidgetClosable);
+        animationDock->setWidget(animationPanel);
+        addDockWidget(Qt::BottomDockWidgetArea,animationDock);
+        animationDock->hide();
+        auto *animationAction=animationDock->toggleViewAction();animationAction->setText("Animation");
+        animationAction->setIcon(style()->standardIcon(QStyle::SP_MediaPlay));
+        animationAction->setToolTip("Show or hide the animation timeline");
+        auto *animationMenu=menuBar()->addMenu("&Animation");animationMenu->addAction(animationAction);
+        auto *animatePlay=animationMenu->addAction("Play preview");
+        auto *animatePause=animationMenu->addAction("Pause preview");
+        auto *animateStop=animationMenu->addAction("Stop preview");
+        connect(animatePlay,&QAction::triggered,this,[this]{animationDock->show();animationPanel->play();});
+        connect(animatePause,&QAction::triggered,this,[this]{animationPanel->pause();});
+        connect(animateStop,&QAction::triggered,this,[this]{animationPanel->stop();});
+        commands->addAction(animationAction);
+        animationPanel->settingsChanged=[this]{queueHistoryCheckpoint();};
+        animationPanel->poseChanged=[this](QVector3D offset){view->setMotionOffset(offset);};
+        connect(animationDock,&QDockWidget::visibilityChanged,this,[this](bool on){if(!on)animationPanel->stop();});
         selectInspector(2);
         statusBar()->showMessage("Development preview • OpenGL 3.3");
         statusBar()->addPermanentWidget(new QLabel("Drag to rotate · Shift: fine · Ctrl+drag: move · Wheel: zoom"));
@@ -3507,6 +3538,85 @@ public:
         qInfo()<<"Cast shadow QA passed: controls, undo/redo, transparency, direction, softness, zero opacity, board surfaces, tile continuity and project persistence."<<"Partial alpha pixels:"<<shadowPixels<<"Surface pixels:"<<changedPixels<<"Tile differences:"<<different;
         return true;
     }
+    bool checkAnimationWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Animation workspace QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        auto wait=[](int ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto state=[&]{return nativeProjectState(captureProject());};
+        if(!view->ready||!QDir().mkpath(folder)||animationDock->isVisible())return fail("graphics/default hidden timeline");
+        resize(1600,900);
+        auto p=captureProject();p.text="RBSB";p.geometry.runs.clear();TextStyleRun run;
+        run.start=0;run.length=p.text.size();run.family="DejaVu Sans";run.bold=true;
+        p.geometry.runs.push_back(run);p.geometry.quality=MeshQuality::Preview;
+        p.geometry.design.mode=DesignMode::Border;p.geometry.design.shape=DesignShape::RoundedRectangle;
+        p.geometry.design.colour=QColor("#d3a85a");p.geometry.depth=.18f;
+        p.look.front=QColor("#4d9ccb");p.look.back=QColor("#a84d37");p.look.finish=SurfaceFinish::Chrome;
+        p.angles=p.fitAngles=QVector3D(0,0,0);p.zoom=.7f;p.pan={};
+        p.lighting.reflection.enabled=true;p.lighting.shadows.enabled=true;
+        p.lighting.occlusion.enabled=true;QString error;
+        if(!makeTexturePreset(0,p.look.textures[0],error))return fail(error);
+        p.look.textures[0].enabled=true;applyNativeState(p);settle();resetHistory();
+        animationDock->show();settle();
+        auto *mode=animationPanel->findChild<QComboBox*>("animationMode");
+        auto *duration=animationPanel->findChild<QDoubleSpinBox*>("animationDuration");
+        auto *fps=animationPanel->findChild<QSpinBox*>("animationFPS");
+        auto *start=animationPanel->findChild<QSpinBox*>("animationStart");
+        auto *end=animationPanel->findChild<QSpinBox*>("animationEnd");
+        auto *speed=animationPanel->findChild<QSpinBox*>("animationSpeed");
+        auto *loop=animationPanel->findChild<QCheckBox*>("animationLoop");
+        auto *slider=animationPanel->findChild<QSlider*>("animationTimeline");
+        auto *play=animationPanel->findChild<QPushButton*>("animationPlay");
+        auto *pause=animationPanel->findChild<QPushButton*>("animationPause");
+        auto *stop=animationPanel->findChild<QPushButton*>("animationStop");
+        if(!mode||!duration||!fps||!start||!end||!speed||!loop||!slider||!play||!pause||!stop||
+           !animationDock->isVisible()||play->isEnabled()||!mode->isVisible())return fail("timeline controls");
+        RasterOptions opt;opt.size={640,360};opt.transparent=true;opt.fit=false;opt.meshQuality=0;
+        auto render=[&](){auto r=view->renderExport(opt);if(!r.error.isEmpty())qWarning()<<r.error;return r.image;};
+        const auto original=render();if(original.isNull())return fail("original frame");
+        const auto before=state();mode->setCurrentIndex(int(MotionMode::RotateY));settle();checkpointHistory();
+        const auto rotary=state();
+        if(!play->isEnabled()||slider->maximum()!=120||before==rotary)return fail("mode change");
+        stepHistory(-1);settle();if(state()!=before||mode->currentIndex()!=0)return fail("undo animation");
+        stepHistory(1);settle();if(state()!=rotary||mode->currentIndex()!=1)return fail("redo animation");
+        const auto h=history.size();const auto camera=view->angles();
+        slider->setValue(30);settle();const auto quarter=render();
+        if(quarter.isNull()||quarter==original||view->angles()!=camera||view->renderAngles()!=QVector3D(0,90,0)||
+           view->fitAngles()!=p.fitAngles||state()!=rotary||history.size()!=h)return fail("scrubbing changed design or missed pose");
+        if(!quarter.save(path("animation-quarter-turn.png")))return fail("quarter evidence");
+        slider->setValue(60);settle();const auto rear=render();
+        if(rear.isNull()||rear==quarter||rear==original||!rear.save(path("animation-rear.png")))return fail("rear render");
+        slider->setValue(30);settle();if(render()!=quarter)return fail("deterministic frame repeat");
+        slider->setValue(120);settle();if(render()!=original)return fail("360-degree loop endpoint");
+        stop->click();settle();if(animationPanel->previewing()||!view->motionOffset.isNull()||render()!=original)return fail("stop restores still");
+        // Real GUI playback on a slow software backend: elapsed time may skip
+        // frames but must advance, pause and eventually finish accurately.
+        mode->setCurrentIndex(int(MotionMode::SwingY));settle();
+        if(start->value()!=-45||end->value()!=45)return fail("swing defaults");
+        start->setValue(-30);end->setValue(70);duration->setValue(2.0);fps->setValue(24);speed->setValue(100);
+        loop->setChecked(true);settle();checkpointHistory();const auto swingState=state();
+        slider->setValue(24);settle();
+        if(view->renderAngles()!=QVector3D(0,70,0)||!grab().save(path("animation-workspace.png")))return fail("swing midpoint/workspace");
+        const auto file=path("animation-saved.rbsb3d");
+        if(!saveNativeTo(file,false)||hasUnsavedChanges())return fail("save during scrub");
+        play->click();wait(220);pause->click();settle();
+        if(animationPanel->playing()||!animationPanel->previewing()||pause->isEnabled())return fail("pause");
+        const int paused=animationPanel->frame();const auto pausedPose=view->renderAngles();
+        wait(120);if(animationPanel->frame()!=paused||view->renderAngles()!=pausedPose||state()!=swingState||hasUnsavedChanges())
+            return fail("paused playback changes project");
+        stop->click();loop->setChecked(false);duration->setValue(.25);fps->setValue(24);speed->setValue(200);
+        settle();checkpointHistory();play->click();wait(1000);settle();
+        if(animationPanel->playing()||animationPanel->frame()!=6||!animationPanel->previewing()||
+           view->renderAngles()!=QVector3D(0,-30,0))return fail("non-loop completion");
+        animationDock->hide();settle();if(animationPanel->previewing()||!view->motionOffset.isNull())return fail("hide stops preview");
+        if(!openNative(file,false))return fail("reopen motion");settle();
+        if(state()!=swingState||animationPanel->playing()||animationPanel->previewing()||!animationDock->isVisible()||
+           slider->maximum()!=48||start->value()!=-30||end->value()!=70)return fail("portable motion state");
+        startNewProject();settle();
+        if(!(animationPanel->settings()==AnimationSettings{})||!view->motionOffset.isNull())return fail("new project resets animation");
+        qInfo()<<"Animation workspace QA passed: real frame rendering with texture, lights, frame, shadow, reflection and AO; deterministic scrub, controls, undo/redo, playback, pause, stop, hide, portable save and new.";
+        return true;
+    }
     bool checkSvgWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"SVG workspace QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -4446,6 +4556,7 @@ public:
         }
         if(interactive&&!maybeSaveChanges())return false;
         applyNativeState(p);setProjectIdentity(QFileInfo(path).absoluteFilePath(),false);resetHistory();
+        if(p.animation.mode!=MotionMode::None)animationDock->show();
         statusBar()->showMessage("Opened "+QFileInfo(path).fileName(),5000);
         if(interactive){
             // Files keep the requested font names, not proprietary font data.
@@ -4540,6 +4651,8 @@ protected:
         if(maybeSaveChanges())QMainWindow::closeEvent(event);else event->ignore();
     }
 private:
+    AnimationPanel *animationPanel=nullptr;
+    QDockWidget *animationDock=nullptr;
     QString projectPath,importName;
     QByteArray savedProjectState;
     bool importedUnsaved=false;
@@ -4638,7 +4751,8 @@ private:
     NativeProject captureProject()const{
         NativeProject p;p.text=view->text;p.font=view->font;p.geometry=view->geometry;
         p.look=view->look();p.lighting=view->lighting;p.backdrop=view->backdrop;p.angles=view->angles();p.fitAngles=view->fitAngles();
-        p.zoom=view->zoom;p.pan=view->positionOffset();return p;
+        p.zoom=view->zoom;p.pan=view->positionOffset();
+        if(animationPanel)p.animation=animationPanel->settings();return p;
     }
     bool hasUnsavedChanges()const{return importedUnsaved||nativeProjectState(captureProject())!=savedProjectState;}
     void updateDirtyIndicator(){
@@ -4648,7 +4762,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.8.0 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -4683,6 +4797,7 @@ private:
             spacing->setValue(qRound(p.geometry.lineSpacing));align->setCurrentIndex(int(p.geometry.align));
         }
         view->backdrop=p.backdrop;view->applyLook(p.look);refreshBackground();view->setLighting(p.lighting);syncDesignControls();refreshObjectTarget(wasText&&p.geometry.design.mode!=DesignMode::Text);syncEditingTarget();
+        if(animationPanel)animationPanel->setSettings(p.animation);
         view->restoreCamera(p);refreshStyleControls();syncText();refreshAngles();
     }
     void startNewProject(){
@@ -4987,6 +5102,8 @@ private:
         statusBar()->showMessage("Template applied: "+p.name,3000);
     }
     void exportArtwork(){
+        // Freeze a displayed animation frame through the modal export dialogs.
+        if(animationPanel)animationPanel->pause();
         if(!view->ready){QMessageBox::warning(this,"Export image","The graphics engine is not ready.");return;}
         const qreal dpr=view->devicePixelRatioF();
         RasterExportDialog optionsDialog(this,QSize(qRound(view->width()*dpr),qRound(view->height()*dpr)),view->geometry.quality);
@@ -5464,6 +5581,7 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--design-test"))return designTest();
     if(app.arguments().contains("--svg-test"))return svgShapeTest()||svgGeometryTest();
     if(app.arguments().contains("--svg-library-test"))return svgLibraryTest();
+    if(app.arguments().contains("--animation-test"))return animationTest();
     if(app.arguments().contains("--camera-test"))return cameraMathTest();
     if(app.arguments().contains("--bevel-test"))return bevelTest();
     if(app.arguments().contains("--typography-test"))return typographyTest();
@@ -5502,6 +5620,10 @@ int main(int argc,char **argv){
     }
     if(args.contains("--shadow-smoke")){
         const int i=args.indexOf("--shadow-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkShadowWorkspace(args.value(i+1))?0:21);});
+    }
+    if(args.contains("--animation-smoke")){
+        const int i=args.indexOf("--animation-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAnimationWorkspace(args.value(i+1))?0:29);});
+        return app.exec();
     }
     if(args.contains("--svg-smoke")){
         const int i=args.indexOf("--svg-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSvgWorkspace(args.value(i+1))?0:28);});

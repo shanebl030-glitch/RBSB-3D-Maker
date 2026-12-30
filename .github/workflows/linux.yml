@@ -27,6 +27,8 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --smoke artifacts/preview.png
       - name: Imported Xara project visual smoke test
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-xara tests/demo-import.x3d --smoke artifacts/imported-preview.png
+      - name: Animation foundation, deterministic frames, playback and portable settings
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --animation-smoke artifacts/animation
       - name: SVG artwork library, custom silhouettes, compound holes, portable projects and native 8K
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --svg-smoke artifacts/svg
       - name: Advanced backgrounds, portable images, gradients and native 8K
@@ -113,6 +115,8 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --background-smoke artifacts/installed-backgrounds
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --occlusion-smoke artifacts/installed-occlusion
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --reflection-smoke artifacts/installed-reflections
+          QT_QPA_PLATFORM=offscreen rbsb-3d-maker --animation-test
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --animation-smoke artifacts/installed-animation
           QT_QPA_PLATFORM=offscreen rbsb-3d-maker --svg-test
           QT_QPA_PLATFORM=offscreen rbsb-3d-maker --svg-library-test
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --svg-smoke artifacts/installed-svg
