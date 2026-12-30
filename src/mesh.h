@@ -35,8 +35,6 @@ struct AdvancedMaterial {
 struct DesignSettings {
     DesignMode mode=DesignMode::Text;
     DesignShape shape=DesignShape::Oval;
-    SvgShape customShape;
-    bool useCustomShape=false;
     int padding=18, thickness=12, borderWidth=8, bevel=18;
     QColor colour=QColor("#395469");
     int finish=5; // Satin metal, using the append-only finish IDs.
@@ -44,6 +42,8 @@ struct DesignSettings {
     std::array<QColor,4> surfaceOverrides{}; // sides, bevel, back, gradient end
     AdvancedMaterial advanced;
     TextureSet textures{};
+    SvgShape customShape;
+    bool useCustomShape=false;
     QColor surfaceColour(int index)const{
         if(index==0)return colour;
         if(index<1||index>4)return colour;
