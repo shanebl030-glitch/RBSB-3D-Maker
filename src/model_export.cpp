@@ -119,6 +119,32 @@ void stitchTJunctions(ModelPart &p){
     }
     p.faces=std::move(result);
 }
+// The paired bevel tessellator samples contours at integer microunits.
+// A seam can have an edge just one such unit long where a zero-area
+// display triangle was omitted. Collapse only actual open micro-edges,
+// not every nearby solid vertex (which could erase a deliberate counter).
+size_t collapseMicroSeams(ModelPart &p){
+    constexpr float tol=2.1e-6f;
+    const auto edges=edgesOf(p);
+    std::vector<quint32> parent(p.vertices.size());
+    for(size_t i=0;i<parent.size();++i)parent[i]=quint32(i);
+    auto root=[&](quint32 i){while(parent[i]!=i){parent[i]=parent[parent[i]];i=parent[i];}return i;};
+    size_t collapsed=0;
+    for(const auto &e:edges)if(e.second.count==1){
+        const quint32 a=root(quint32(e.first>>32)),b=root(quint32(e.first));
+        if(a!=b&&(p.vertices[a]-p.vertices[b]).lengthSquared()<tol*tol){
+            parent[std::max(a,b)]=std::min(a,b);++collapsed;
+        }
+    }
+    if(!collapsed)return 0;
+    std::vector<ModelTriangle> faces;faces.reserve(p.faces.size());
+    for(auto t:p.faces){
+        for(auto &i:t.v)i=root(i);
+        if(t.v[0]==t.v[1]||t.v[0]==t.v[2]||t.v[1]==t.v[2])continue;
+        faces.push_back(t);
+    }
+    p.faces=std::move(faces);return collapsed;
+}
 quint32 materialIndex(ExportModel &out,const ModelMaterial &m){
     for(size_t i=0;i<out.materials.size();++i){
         const auto &v=out.materials[i];
@@ -431,7 +457,10 @@ bool prepareExportModel(const MeshResult &mesh,const MeshOptions &geometry,const
         }
         if(part.faces.empty())continue;
         stitchTJunctions(part);
-        stitchTJunctions(part);
+        for(int pass=0;pass<2;++pass){
+            if(!collapseMicroSeams(part))break;
+            stitchTJunctions(part);
+        }
         // Remove unused vertices after discarding zero-area triangles.
         std::vector<quint32> remap(part.vertices.size(),std::numeric_limits<quint32>::max());
         std::vector<QVector3D> compact;compact.reserve(part.vertices.size());
