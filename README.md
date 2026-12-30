@@ -2,6 +2,10 @@
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
+## v0.7.0-dev6 — canvas text cursor
+
+Use **Text cursor** in the top toolbar or Ctrl+E to show/hide the cursor and selection highlight in the 3D preview. Click or drag lettering, double-click a word, Shift-click or use keyboard editing/navigation; the same UTF-16 QTextDocument selection powers colour, texture and other character settings. Shaped caret cells share the actual mesh layout and front/back position, and follow rotation, camera zoom and pan. Drag empty canvas to orbit, Ctrl+drag/right/middle drag to pan, and switch the cursor off to restore ordinary artwork dragging. Editor indicators never change project/history state or enter image exports. Edge-on or hidden rear lettering on a solid board/button is not pickable; rotate toward the text. Export shortcut is now Ctrl+Shift+E. No project schema change.
+
 ## v0.7.0-dev5 — selected colours and All scope/surfaces
 
 Surface Colours and Surface Textures now share the same Apply to scopes: Automatic routes to the highlighted lettering or the selected object/defaults, Selected text only guards against accidental global edits, All lettering edits the shared defaults without deleting overrides, and All acts on every letter (including overrides) and any active panel/frame. Each tool also offers All in the Surface selector to edit all artwork surfaces in one operation; background remains independently scene-wide. Colour All includes the gradient end. Texture All mapping edits preserve distinct images; loading a texture applies that image to the selected surfaces, and removing it clears them. Angle and mapping controls sit higher in the textures panel. Existing project format is unchanged.
@@ -96,7 +100,7 @@ Rotation (left drag or the Tilt, Turn and Roll controls) keeps the orthographic 
 
 ## Image export
 
-Choose **File → Export image** (Ctrl+E), or the Export image toolbar button. Render a real offscreen image at the chosen pixel dimensions; editor controls are not included.
+Choose **File → Export image** (Ctrl+Shift+E), or the Export image toolbar button. Render a real offscreen image at the chosen pixel dimensions; editor controls are not included.
 
 - PNG, JPEG, WebP, TIFF and BMP. PNG, WebP and TIFF support transparent backgrounds; JPEG and BMP use the current canvas background.
 - Full HD, 4K, square and 8K presets, plus custom dimensions from 64 to 8192 pixels per side (33,554,432 pixels total). Large images render in bounded tiles, so the output does not need one full-size GPU framebuffer; available system and graphics memory still limit complexity.

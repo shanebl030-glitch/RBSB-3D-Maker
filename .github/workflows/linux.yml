@@ -27,6 +27,8 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --smoke artifacts/preview.png
       - name: Imported Xara project visual smoke test
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-xara tests/demo-import.x3d --smoke artifacts/imported-preview.png
+      - name: Text cursor and direct projected selection regression
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --text-cursor-smoke artifacts/text-cursor
       - name: Workspace layout and interaction smoke test
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --layout-smoke artifacts/workspace-compact.png artifacts/workspace-large.png
       - name: Interactive colour inspector and material target smoke test
@@ -98,6 +100,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --texture-smoke artifacts/installed-textures
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --selected-texture-smoke artifacts/installed-selected-textures
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --surface-scope-smoke artifacts/installed-surface-scope
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --text-cursor-smoke artifacts/installed-text-cursor
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --undo-smoke artifacts/installed-history
           QT_QPA_PLATFORM=offscreen rbsb-3d-maker --design-test
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --design-smoke artifacts/installed-designs

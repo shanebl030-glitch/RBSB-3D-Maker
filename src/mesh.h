@@ -90,9 +90,17 @@ struct MeshBatch {
     float centreZ=0;
     bool support=false;
 };
+// Logical UTF-16 grapheme cells from the same shaped layout as the mesh.
+// XY uses normalized mesh coordinates, Y up. These are editor metadata,
+// never triangles, materials, exported pixels or serialized artwork.
+struct TextCursorCell {
+    int start=0,end=0;
+    float x0=0,x1=0,top=0,bottom=0,frontZ=0,backZ=0;
+};
 struct MeshResult {
     std::vector<Vertex> vertices;
     std::vector<MeshBatch> batches;
+    std::vector<TextCursorCell> cursorCells;
     float effectiveBevel = 0;
     MeshQuality effectiveQuality = MeshQuality::High;
     size_t outlineVertices = 0;
@@ -100,7 +108,7 @@ struct MeshResult {
 };
 QStringList bevelProfiles();
 bool bevelFieldRegression();
-MeshResult makeTextMesh(const QString &text, const QFont &font, const MeshOptions &options);
+MeshResult makeTextMesh(const QString &text, const QFont &font, const MeshOptions &options,bool includeCursor=false);
 inline std::vector<Vertex> textMesh(const QString &text,const QFont &font,float depth) {
     MeshOptions options; options.depth=depth;
     return makeTextMesh(text,font,options).vertices;

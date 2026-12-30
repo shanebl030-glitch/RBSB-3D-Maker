@@ -208,6 +208,7 @@ public:
         // Default interactive artwork to the faster mesh; saved projects restore their own quality.
         geometry.quality=MeshQuality::Preview;
         setMinimumSize(320,240); setFocusPolicy(Qt::StrongFocus);
+        textOverlay=new LightOverlay(this,[this](QPainter &p){paintTextCursor(p);});textOverlay->setGeometry(rect());
         lightOverlay=new LightOverlay(this,[this](QPainter &p){paintLightHandles(p);});lightOverlay->setGeometry(rect());
     }
     ~Viewport() override {
@@ -216,6 +217,24 @@ public:
         }
     }
     void rebuild(){dirty=true;update();}
+    void setTextCursorVisible(bool on){
+        showTextCursor=on;
+        if(!on&&dragMode==DragMode::Text)endDrag();
+        if(textOverlay){textOverlay->setVisible(on);textOverlay->update();}
+        if(lightOverlay&&showLightHandles)lightOverlay->raise();
+    }
+    bool textCursorVisible()const{return showTextCursor;}
+    void setTextCursorRange(int anchor,int position){
+        textAnchor=anchor;textPosition=position;
+        if(textOverlay&&showTextCursor)textOverlay->update();
+    }
+    // Logical position projected using the same camera as the preview.
+    // Also used by the mouse/keyboard integration regression.
+    QPointF cursorScreenPosition(int pos)const{
+        const auto marker=cursorSegment(pos);
+        return marker.isNull()?QPointF(-10000,-10000):marker.center();
+    }
+    QWidget *textCursorOverlay()const{return textOverlay;}
     float appliedBevel(bool panel)const{
         float width=0;bool first=true;
         for(const auto &batch:cached.batches)if(batch.support==panel){
@@ -366,6 +385,8 @@ signals:
     void orientationChanged();
     void lightingChanged();
     void lightSelected(int index);
+    void textPositionPicked(int position,bool extend,bool word);
+    void canvasTextKey(QKeyEvent *event);
     void geometryChanged(float effective,int vertices,int effectiveQuality,int outlineVertices);
 protected:
     void initializeGL() override {
@@ -750,7 +771,7 @@ void main(){
     void paintGL() override {
         if(!ready)return;
         if(dirty){
-            if(!uploadMesh(buffer,geometry,cached,text,font))cached=SceneGeometry{};
+            if(!uploadMesh(buffer,geometry,cached,text,font,true))cached=SceneGeometry{};
             dirty=false;
             emit geometryChanged(cached.effectiveWidth,cached.count,int(cached.quality),int(cached.outlineVertices));
         }
@@ -758,9 +779,11 @@ void main(){
         if(!prepareShadowMap(buffer,cached,angles(),lighting.shadows,1024))
             qWarning()<<"Shadow framebuffer unavailable; showing unshadowed preview";
         drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting,panOffset);
+        if(textOverlay&&showTextCursor)textOverlay->update();
     }
     void resizeEvent(QResizeEvent *e) override{
         QOpenGLWidget::resizeEvent(e);
+        if(textOverlay){textOverlay->setGeometry(rect());textOverlay->update();}
         if(lightOverlay){lightOverlay->setGeometry(rect());lightOverlay->raise();}
     }
     void mousePressEvent(QMouseEvent *e) override {
@@ -781,6 +804,14 @@ void main(){
                 selectedLight=dragLight=hit;dragRear=lighting.lights[size_t(hit)].direction().z()<0;
                 dragMode=DragMode::Light;dragButton=Qt::LeftButton;
                 emit lightSelected(hit);refreshLights();e->accept();return;
+            }
+        }
+        if(e->button()==Qt::LeftButton&&showTextCursor){
+            const int hit=pickTextPosition(e->position(),false,false);
+            if(hit>=0){
+                dragMode=DragMode::Text;dragButton=Qt::LeftButton;setCursor(Qt::IBeamCursor);setFocus(Qt::MouseFocusReason);
+                emit textPositionPicked(hit,e->modifiers().testFlag(Qt::ShiftModifier),false);
+                e->accept();return;
             }
         }
         if(e->button()==Qt::LeftButton){dragMode=DragMode::Orbit;dragButton=Qt::LeftButton;e->accept();return;}
@@ -805,6 +836,9 @@ void main(){
                 lighting.lights[size_t(dragLight)].setDirection({sx,sy,sz});
                 emit lightingChanged();refreshLights();
             }
+        }else if(dragMode==DragMode::Text){
+            const int hit=pickTextPosition(e->position(),true,false);
+            if(hit>=0)emit textPositionPicked(hit,true,false);
         }else if(dragMode==DragMode::Orbit){
             const float speed=fine?.025f:.25f;
             rx=std::remainder(rx+float(delta.y())*speed,360.f);
@@ -820,15 +854,32 @@ void main(){
         if(e->button()==dragButton){endDrag();e->accept();return;}
         QOpenGLWidget::mouseReleaseEvent(e);
     }
+    void mouseDoubleClickEvent(QMouseEvent *e)override{
+        if(showTextCursor&&e->button()==Qt::LeftButton&&!e->modifiers().testFlag(Qt::ControlModifier)){
+            const int hit=pickTextPosition(e->position(),false,true);
+            if(hit>=0){endDrag();setFocus(Qt::MouseFocusReason);emit textPositionPicked(hit,false,true);e->accept();return;}
+        }
+        QOpenGLWidget::mouseDoubleClickEvent(e);
+    }
+    void keyPressEvent(QKeyEvent *e)override{
+        // The original QTextEdit remains the single source of truth for
+        // styled text, grapheme navigation, clipboard and keyboard edits.
+        if(showTextCursor&&e->key()!=Qt::Key_Tab&&e->key()!=Qt::Key_Backtab){
+            emit canvasTextKey(e);if(e->isAccepted())return;
+        }
+        QOpenGLWidget::keyPressEvent(e);
+    }
     void wheelEvent(QWheelEvent *e) override {
         zoom=std::clamp(zoom*std::pow(1.0015f,float(e->angleDelta().y())),.3f,4.f);
         emit orientationChanged();update();e->accept();
     }
 private:
-    LightOverlay *lightOverlay=nullptr;
+    LightOverlay *lightOverlay=nullptr,*textOverlay=nullptr;
+    bool showTextCursor=false;
+    int textAnchor=0,textPosition=0;
     int dragLight=-1;
     bool dragRear=false;
-    enum class DragMode { None, Orbit, Pan, Light };
+    enum class DragMode { None, Orbit, Pan, Light, Text };
     DragMode dragMode=DragMode::None;
     Qt::MouseButton dragButton=Qt::NoButton;
     QPointF panOffset; // fraction of canvas width/height, positive right/down
@@ -873,8 +924,92 @@ private:
         MeshQuality quality=MeshQuality::High;
         size_t outlineVertices=0;
         std::vector<MeshBatch> batches;
+        std::vector<TextCursorCell> cursorCells;
         QVector3D minCorner{-1,-1,-.5f},maxCorner{1,1,.5f};
     };
+    struct ScreenCell {
+        int start=0,end=0;
+        QLineF leading,trailing;
+        QPolygonF polygon;
+    };
+    std::vector<ScreenCell> projectedTextCells()const{
+        std::vector<ScreenCell> cells;
+        if(dirty||cached.cursorCells.empty()||width()<=0||height()<=0)return cells;
+        const qreal dpr=devicePixelRatioF();
+        const auto frame=makeCameraFrame(cached.minCorner,cached.maxCorner,angles(),fitReference,
+            QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,panOffset);
+        const float face=frame.model.mapVector(QVector3D(0,0,1)).z();
+        // Edge-on projected cells collapse; leave the artwork orbitable.
+        // Text on a solid board/button is not editable from its hidden rear.
+        if(std::abs(face)<.075f||(face<0&&(geometry.design.mode==DesignMode::Board||geometry.design.mode==DesignMode::Button)))return cells;
+        const auto mvp=frame.projection*frame.model;
+        auto point=[&](float x,float y,float z){
+            const auto ndc=mvp.map(QVector3D(x,y,z));
+            return QPointF((ndc.x()+1)*width()*.5,(1-ndc.y())*height()*.5);
+        };
+        cells.reserve(cached.cursorCells.size());
+        for(const auto &cell:cached.cursorCells){
+            const float z=face>=0?cell.frontZ:cell.backZ;
+            const auto lt=point(cell.x0,cell.top,z),lb=point(cell.x0,cell.bottom,z);
+            const auto rt=point(cell.x1,cell.top,z),rb=point(cell.x1,cell.bottom,z);
+            cells.push_back({cell.start,cell.end,QLineF(lt,lb),QLineF(rt,rb),QPolygonF({lt,rt,rb,lb})});
+        }
+        return cells;
+    }
+    static qreal segmentDistance(const QPointF &p,const QLineF &line){
+        const auto delta=line.p2()-line.p1();
+        const qreal len=QPointF::dotProduct(delta,delta);
+        const qreal t=len>0?std::clamp(QPointF::dotProduct(p-line.p1(),delta)/len,0.,1.):0.;
+        const QPointF gap=p-(line.p1()+t*delta);
+        return std::hypot(gap.x(),gap.y());
+    }
+    QLineF cursorSegment(int position)const{
+        const auto cells=projectedTextCells();
+        for(const auto &cell:cells)if(cell.start==position)return cell.leading;
+        for(const auto &cell:cells)if(cell.end==position)return cell.trailing;
+        for(const auto &cell:cells)if(cell.start<position&&position<cell.end)return cell.leading;
+        return {};
+    }
+    int pickTextPosition(const QPointF &point,bool clamp,bool word)const{
+        const auto cells=projectedTextCells();
+        int hit=-1;double best=std::numeric_limits<double>::infinity();
+        for(const auto &cell:cells){
+            const auto a=segmentDistance(point,cell.leading),b=segmentDistance(point,cell.trailing);
+            const bool inside=cell.polygon.containsPoint(point,Qt::OddEvenFill);
+            const qreal edge=std::min({a,b,segmentDistance(point,QLineF(cell.leading.p1(),cell.trailing.p1())),
+                segmentDistance(point,QLineF(cell.leading.p2(),cell.trailing.p2()))});
+            if(!clamp&&!inside&&edge>10.)continue;
+            // Prefer the closest interior or boundary. Midpoint distance
+            // disambiguates overlapping line cells without changing caret order.
+            const auto mid=(cell.leading.center()+cell.trailing.center())*.5;
+            const auto delta=point-mid;
+            const double score=(inside?0.:edge)+.0001*QPointF::dotProduct(delta,delta)/(1.+QPointF::dotProduct(delta,delta));
+            if(score<best){best=score;hit=word?cell.start:(a<=b?cell.start:cell.end);}
+        }
+        return hit;
+    }
+    void paintTextCursor(QPainter &p){
+        if(!showTextCursor)return;
+        const auto cells=projectedTextCells();if(cells.empty())return;
+        p.setRenderHint(QPainter::Antialiasing);
+        const int from=std::min(textAnchor,textPosition),to=std::max(textAnchor,textPosition);
+        if(from!=to){
+            // A translucent, original editor-only highlight follows the
+            // shaped front plane, while leaving the material visible.
+            p.setPen(Qt::NoPen);p.setBrush(QColor(52,178,224,76));
+            for(const auto &cell:cells)if(cell.start<to&&cell.end>from)p.drawPolygon(cell.polygon);
+            p.setPen(QPen(QColor(68,220,244,230),2,Qt::SolidLine,Qt::RoundCap));
+            for(const auto &cell:cells)if(cell.start<to&&cell.end>from)p.drawLine(cell.leading.p2(),cell.trailing.p2());
+        }
+        QLineF caret;
+        for(const auto &cell:cells)if(cell.start==textPosition){caret=cell.leading;break;}
+        if(caret.isNull())for(const auto &cell:cells)if(cell.end==textPosition){caret=cell.trailing;break;}
+        if(caret.isNull())for(const auto &cell:cells)if(cell.start<textPosition&&textPosition<cell.end){caret=cell.leading;break;}
+        if(!caret.isNull()){
+            p.setPen(QPen(QColor(9,16,23,210),5,Qt::SolidLine,Qt::RoundCap));p.drawLine(caret);
+            p.setPen(QPen(QColor("#e2fbff"),2.5,Qt::SolidLine,Qt::RoundCap));p.drawLine(caret);
+        }
+    }
     QOpenGLShaderProgram program,depthProgram,backdropProgram;
     GLuint shadowTexture=0,shadowFbo=0;
     int shadowSize=0;
@@ -1024,12 +1159,12 @@ private:
     SceneGeometry cached;
     QVector3D fitReference{15,-25,0};
     QPointF last;
-    bool uploadMesh(QOpenGLBuffer &target,const MeshOptions &options,SceneGeometry &scene,const QString &wording,const QFont &typeface){
-        const auto mesh=makeTextMesh(wording,typeface,options);
+    bool uploadMesh(QOpenGLBuffer &target,const MeshOptions &options,SceneGeometry &scene,const QString &wording,const QFont &typeface,bool includeCursor=false){
+        const auto mesh=makeTextMesh(wording,typeface,options,includeCursor);
         scene=SceneGeometry{};
         if(mesh.vertices.size()>size_t(std::numeric_limits<int>::max()/sizeof(Vertex)))return false;
         scene.count=int(mesh.vertices.size());scene.effectiveWidth=mesh.effectiveBevel;
-        scene.quality=mesh.effectiveQuality;scene.outlineVertices=mesh.outlineVertices;scene.batches=mesh.batches;
+        scene.quality=mesh.effectiveQuality;scene.outlineVertices=mesh.outlineVertices;scene.batches=mesh.batches;scene.cursorCells=mesh.cursorCells;
         if(!scene.count)return true;
         const auto first=mesh.vertices.front();scene.minCorner=scene.maxCorner=QVector3D(first.px,first.py,first.pz);
         for(const auto &p:mesh.vertices){
@@ -1197,7 +1332,7 @@ public:
         templates->setShortcut(QKeySequence("Ctrl+Shift+T"));
         connect(templates,&QAction::triggered,this,[this]{chooseTemplate();});
         auto *exportAction=file->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),"Export image…");
-        exportAction->setShortcut(QKeySequence("Ctrl+E"));
+        exportAction->setShortcut(QKeySequence("Ctrl+Shift+E"));
         connect(exportAction,&QAction::triggered,this,[this]{exportArtwork();});
         file->addSeparator();auto *quit=file->addAction("Quit");quit->setShortcut(QKeySequence::Quit);connect(quit,&QAction::triggered,this,&QWidget::close);
         auto *editMenu=menuBar()->addMenu("&Edit");
@@ -1213,6 +1348,21 @@ public:
         auto *viewMenu=menuBar()->addMenu("&View");
         auto *fit=viewMenu->addAction("Fit artwork");fit->setShortcut(QKeySequence("Ctrl+0"));connect(fit,&QAction::triggered,view,&Viewport::fit);
         auto *reset=viewMenu->addAction("Reset view");connect(reset,&QAction::triggered,view,&Viewport::reset);
+        cursorAction=viewMenu->addAction("Show / hide text cursor");
+        QPixmap cursorIcon(48,48);cursorIcon.fill(Qt::transparent);
+        {QPainter painter(&cursorIcon);painter.setRenderHint(QPainter::Antialiasing);
+         painter.setPen(QPen(QColor("#38bfd8"),3,Qt::SolidLine,Qt::RoundCap));
+         painter.drawRoundedRect(QRectF(5,11,12,26),2,2);painter.drawLine(24,6,24,42);
+         painter.drawLine(19,6,29,6);painter.drawLine(19,42,29,42);painter.drawRoundedRect(QRectF(31,11,12,26),2,2);}
+        cursorAction->setIcon(QIcon(cursorIcon));
+        cursorAction->setIconText("Text cursor");cursorAction->setCheckable(true);
+        cursorAction->setShortcut(QKeySequence("Ctrl+E"));
+        cursorAction->setToolTip("Show / hide text cursor (Ctrl+E). Click or drag lettering to select; drag empty canvas to rotate.");
+        connect(cursorAction,&QAction::toggled,this,[this](bool on){
+            view->setTextCursorVisible(on);syncCanvasCursor();
+            if(on){view->setFocus(Qt::ShortcutFocusReason);statusBar()->showMessage("Text cursor on · Click/drag letters, double-click a word · Ctrl+E hides",5000);}
+            else statusBar()->showMessage("Text cursor hidden",1800);
+        });
         viewMenu->addSeparator();
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
@@ -1224,7 +1374,7 @@ public:
         addToolBar(Qt::TopToolBarArea,commands);commands->addAction(newAction);commands->addAction(open);commands->addAction(save);commands->addSeparator();commands->addAction(templates);commands->addAction(exportAction);
         commands->addSeparator();auto *editAction=commands->addAction(toolIcon(0),"Edit text");editAction->setShortcut(QKeySequence("Ctrl+T"));
         connect(editAction,&QAction::triggered,this,[this]{selectInspector(0);edit->setFocus();});
-        commands->addAction(fit);commands->addAction(reset);
+        commands->addAction(cursorAction);commands->addAction(fit);commands->addAction(reset);
         addToolBarBreak(Qt::TopToolBarArea);
         typebar=new QToolBar("Typography");typebar->setObjectName("typographyToolbar");typebar->setMovable(false);
         addToolBar(Qt::TopToolBarArea,typebar);
@@ -1319,8 +1469,24 @@ public:
         auto initial=TextStyleRun{};initial.family=view->font.family();initial.bold=true;
         edit->textCursor().insertText(view->text,charFormat(initial));syncText();
         connect(edit,&QTextEdit::textChanged,this,[this]{syncText();});
-        connect(edit,&QTextEdit::cursorPositionChanged,this,[this]{refreshStyleControls();refreshPartControls();syncColourControls();syncTextureControls();});
-        connect(edit,&QTextEdit::selectionChanged,this,[this]{refreshPartControls();syncColourControls();syncTextureControls();});
+        connect(edit,&QTextEdit::cursorPositionChanged,this,[this]{refreshStyleControls();refreshPartControls();syncColourControls();syncTextureControls();syncCanvasCursor();});
+        connect(edit,&QTextEdit::selectionChanged,this,[this]{refreshPartControls();syncColourControls();syncTextureControls();syncCanvasCursor();});
+        connect(view,&Viewport::textPositionPicked,this,[this](int position,bool extend,bool word){
+            auto c=edit->textCursor();
+            const int end=std::max(0,edit->document()->characterCount()-1);
+            c.setPosition(std::clamp(position,0,end),extend?QTextCursor::KeepAnchor:QTextCursor::MoveAnchor);
+            if(word)c.select(QTextCursor::WordUnderCursor);
+            edit->setTextCursor(c);
+            // Selecting the artwork's lettering chooses the lettering target,
+            // including when the Frame inspector was previously active.
+            if(panelTarget())objectTarget->setCurrentIndex(0);
+            syncCanvasCursor();checkpointHistory();
+        });
+        connect(view,&Viewport::canvasTextKey,this,[this](QKeyEvent *event){
+            QKeyEvent forwarded(QEvent::KeyPress,event->key(),event->modifiers(),event->text(),event->isAutoRepeat(),event->count());
+            forwarded.setAccepted(false);QApplication::sendEvent(edit,&forwarded);event->setAccepted(forwarded.isAccepted());
+            syncCanvasCursor();
+        });
         connect(fonts,&QFontComboBox::currentFontChanged,this,[this](const QFont &f){QTextCharFormat fmt;fmt.setProperty(FAMILY,f.family());fmt.setFontFamilies({f.family()});applyFormat(fmt);});
         connect(bold,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontWeight(b?QFont::Bold:QFont::Normal);applyFormat(fmt);});
         connect(italic,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontItalic(b);applyFormat(fmt);});
@@ -2540,6 +2706,110 @@ public:
         qInfo()<<"Selected texture QA passed: rendered pixel isolation, independent assets, exact angle, transforms, tint, disable, mixed edit, inheritance, undo/redo and embedded project reopen.";
         return true;
     }
+    bool checkTextCursorWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Text cursor QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or evidence folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(0,2);
+        auto p=captureProject();p.text="RBSB\nRespect Between Solid Brothers";
+        p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        p.geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}},{5,int(p.text.size())-5,"DejaVu Serif",20,true,false,{}}};
+        p.geometry.design.mode=DesignMode::Border;p.geometry.design.shape=DesignShape::RoundedRectangle;
+        p.geometry.design.padding=18;p.geometry.design.borderWidth=8;
+        p.geometry.profile=2;p.geometry.bevelWidth=.016f;p.geometry.tracking=107;
+        p.look.textures=TextureSet{};p.angles={-13,-19,7};p.fitAngles=p.angles;p.zoom=.94f;p.pan={.025,-.015};
+        applyNativeState(p);selectInspector(3);colourScope->setCurrentIndex(0);settle();resetHistory();
+        const auto begin=p.text.indexOf("Between"),end=begin+7;
+        if(cursorAction->isChecked()||view->textCursorVisible()||begin<0)return fail("initial hidden cursor");
+        const auto state=[&]{return nativeProjectState(captureProject());};
+        const auto initial=state();
+        auto key=[&](QWidget *widget,int k,Qt::KeyboardModifiers mods,const QString &input=QString()){
+            widget->setFocus();QKeyEvent ev(QEvent::KeyPress,k,mods,input);QApplication::sendEvent(widget,&ev);settle();
+        };
+        auto toggle=[&](QWidget *widget){
+            widget->setFocus();QKeyEvent ev(QEvent::ShortcutOverride,Qt::Key_E,Qt::ControlModifier);ev.ignore();
+            QApplication::sendEvent(widget,&ev);if(!ev.isAccepted())return false;
+            key(widget,Qt::Key_E,Qt::ControlModifier);return true;
+        };
+        auto mouse=[&](QEvent::Type type,QPointF pos,Qt::MouseButton button,Qt::MouseButtons buttons,Qt::KeyboardModifiers mods=Qt::NoModifier){
+            QMouseEvent e(type,pos,QPointF(view->mapToGlobal(pos.toPoint())),button,buttons,mods);QApplication::sendEvent(view,&e);
+        };
+        auto select=[&](int a,int b){auto c=edit->textCursor();c.setPosition(a);c.setPosition(b,QTextCursor::KeepAnchor);
+            edit->setTextCursor(c);settle();checkpointHistory();};
+        auto cursorWithinView=[&](int pos){return QRectF(view->rect()).contains(view->cursorScreenPosition(pos));};
+        auto selected=[&]{return edit->textCursor().selectedText();};
+        RasterOptions opt;opt.size={960,540};opt.transparent=true;opt.fit=false;
+        const auto clean=view->renderExport(opt).image;
+        if(clean.isNull()||!toggle(edit)||!cursorAction->isChecked()||!view->textCursorVisible()||
+           !view->textCursorOverlay()->isVisible()||state()!=initial||history.size()!=1)return fail("Ctrl+E toggle without artwork change");
+        select(begin,end);if(selected()!="Between"||!cursorWithinView(begin)||!cursorWithinView(end))
+            return fail("editor selection projected on mixed-size rotated line");
+        if(!grab().save(path("editor-selection.png")))return fail("editor highlight screenshot");
+        // Perform a real mouse drag between the projected insertion boundaries.
+        select(0,0);
+        const auto from=view->cursorScreenPosition(begin),to=view->cursorScreenPosition(end);
+        if(QLineF(from,to).length()<10)return fail("subtitle projection too small");
+        const auto pose=view->angles();
+        mouse(QEvent::MouseButtonPress,from,Qt::LeftButton,Qt::LeftButton);
+        mouse(QEvent::MouseMove,to,Qt::NoButton,Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,to,Qt::LeftButton,Qt::NoButton);settle();
+        if(selected()!="Between"||view->angles()!=pose||panelTarget()||!colourScopeLabel->text().contains("Between")){
+            qInfo()<<"Picked selection:"<<selected()<<"anchor"<<edit->textCursor().anchor()<<"position"<<edit->textCursor().position()<<"expected"<<begin<<end;
+            return fail("drag exact word and selected-colour scope");
+        }
+        if(!grab().save(path("canvas-selection.png")))return fail("canvas highlight screenshot");
+        // Double-click within the word (not an edge) selects the same real
+        // QTextDocument range. Keyboard navigation must edit that same range.
+        select(0,0);const auto mid=(view->cursorScreenPosition(begin+2)+view->cursorScreenPosition(begin+3))*.5;
+        mouse(QEvent::MouseButtonDblClick,mid,Qt::LeftButton,Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,mid,Qt::LeftButton,Qt::NoButton);settle();
+        if(selected()!="Between")return fail("double-click word");
+        const auto marked=view->renderExport(opt).image;
+        if(marked.isNull()||marked.size()!=clean.size())return fail("selected export");
+        int significant=0;
+        for(int y=0;y<clean.height();++y)for(int x=0;x<clean.width();++x){
+            const auto a=clean.pixel(x,y),b=marked.pixel(x,y);
+            if(std::max({std::abs(qRed(a)-qRed(b)),std::abs(qGreen(a)-qGreen(b)),std::abs(qBlue(a)-qBlue(b)),std::abs(qAlpha(a)-qAlpha(b))})>16)++significant;
+        }
+        if(qint64(significant)*500>qint64(clean.width())*clean.height()||!marked.save(path("clean-export.png")))
+            return fail("cursor leaked into raster export");
+        if(!toggle(view)||view->textCursorVisible()||view->textCursorOverlay()->isVisible()||selected()!="Between"||
+           state()!=initial||history.size()!=1)return fail("hide preserves selection/state");
+        if(!grab().save(path("hidden-cursor.png")))return fail("hidden capture");
+        if(!toggle(view))return fail("show again");
+        // Changed camera/pan and zoom must remap the same insertion range.
+        view->rx=20;view->ry=-32;view->rz=-8;view->zoom=1.05f;view->setPanOffset({-.025,.03});settle();
+        const auto a=view->cursorScreenPosition(begin),b=view->cursorScreenPosition(end);
+        if(!cursorWithinView(begin)||!cursorWithinView(end)||a==from)return fail("updated camera projection");
+        mouse(QEvent::MouseButtonPress,a,Qt::LeftButton,Qt::LeftButton);
+        mouse(QEvent::MouseMove,b,Qt::NoButton,Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,b,Qt::LeftButton,Qt::NoButton);settle();
+        if(selected()!="Between")return fail("selection after camera movement");
+        resetHistory();
+        key(view,Qt::Key_X,Qt::NoModifier,"x");
+        const auto edited=p.text.left(begin)+"x"+p.text.mid(end);
+        if(edit->toPlainText()!=edited||view->text!=edited)return fail("canvas typing replaced selected word");
+        stepHistory(-1);settle();if(view->text!=p.text||selected()!="Between")return fail("canvas typing undo and selection restore");
+        stepHistory(1);settle();if(view->text!=edited)return fail("canvas typing redo");
+        stepHistory(-1);settle();select(end,end);
+        key(view,Qt::Key_Left,Qt::ShiftModifier);if(selected()!="n")return fail("shift arrow selection");
+        select(begin,end);selectInspector(8);settle();
+        if(!textureScopeLabel->text().contains("Between")||!view->textCursorVisible())return fail("texture inspector preserves canvas selection");
+        if(!toggle(view))return fail("final hide");
+        // When off, an ordinary left drag over text is again an orbit.
+        const auto beforeOrbit=view->angles();
+        const auto point=view->cursorScreenPosition(begin);
+        mouse(QEvent::MouseButtonPress,point,Qt::LeftButton,Qt::LeftButton);
+        mouse(QEvent::MouseMove,point+QPointF(40,16),Qt::NoButton,Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,point+QPointF(40,16),Qt::LeftButton,Qt::NoButton);settle();
+        if(view->angles()==beforeOrbit)return fail("hidden-mode drag orbit");
+        // A blank new document still supports a canvas insertion caret.
+        startNewProject();settle();if(!toggle(view)||!cursorWithinView(0))return fail("blank artwork cursor");
+        key(view,Qt::Key_A,Qt::NoModifier,"a");if(view->text!="a")return fail("blank artwork typing");
+        qInfo()<<"Text cursor QA passed: Ctrl+E, exact drag and double-click Between, mixed-size projected layout, camera/pan/zoom, typing and history, selection-aware colours/textures, hidden-mode orbit, blank document, overlay-free export significant pixels"<<significant;
+        return true;
+    }
     bool checkSurfaceScopeWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Surface scope QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -3480,6 +3750,11 @@ protected:
         if(ours&&(type==QEvent::ShortcutOverride||type==QEvent::KeyPress)){
             auto *key=static_cast<QKeyEvent*>(event);
             const auto modifiers=key->modifiers()&(Qt::ControlModifier|Qt::ShiftModifier|Qt::AltModifier|Qt::MetaModifier);
+            if(key->key()==Qt::Key_E&&modifiers==Qt::ControlModifier&&cursorAction){
+                event->accept();
+                if(type==QEvent::KeyPress&&!key->isAutoRepeat())cursorAction->toggle();
+                return true;
+            }
             int direction=0;
             if(key->key()==Qt::Key_Z&&modifiers==Qt::ControlModifier)direction=-1;
             if((key->key()==Qt::Key_Z&&modifiers==(Qt::ControlModifier|Qt::ShiftModifier))||
@@ -3524,7 +3799,7 @@ private:
         QByteArray state;
         int anchor=0,position=0;
     };
-    QAction *undoAction=nullptr,*redoAction=nullptr;
+    QAction *undoAction=nullptr,*redoAction=nullptr,*cursorAction=nullptr;
     std::vector<HistoryEntry> history;
     size_t historyIndex=0;
     bool historyReady=false,historyApplying=false,historyMouse=false,historyQueued=false;
@@ -3603,7 +3878,7 @@ private:
         applyNativeState(entry.project);
         auto c=edit->textCursor();const int end=std::max(0,edit->document()->characterCount()-1);
         c.setPosition(std::clamp(entry.anchor,0,end));c.setPosition(std::clamp(entry.position,0,end),QTextCursor::KeepAnchor);
-        edit->setTextCursor(c);refreshStyleControls();refreshPartControls();syncColourControls();syncTextureControls();
+        edit->setTextCursor(c);refreshStyleControls();refreshPartControls();syncColourControls();syncTextureControls();syncCanvasCursor();
         historyApplying=false;refreshHistoryActions();updateDirtyIndicator();
         statusBar()->showMessage(direction<0?"Undo artwork edit":"Redo artwork edit",1600);
     }
@@ -3693,7 +3968,7 @@ private:
             "Save changes to the current artwork before continuing?",
             QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save));
     }
-    QTextEdit *edit;QFontComboBox *fonts;QToolButton *bold,*italic;
+    QTextEdit *edit=nullptr;QFontComboBox *fonts;QToolButton *bold,*italic;
     QSpinBox *size,*track,*spacing;QSlider *depth=nullptr,*bevel,*x,*y,*z,*zoom;
     QDoubleSpinBox *angleX=nullptr,*angleY=nullptr,*angleZ=nullptr,*positionX=nullptr,*positionY=nullptr;
     bool viewSync=false;
@@ -4261,6 +4536,10 @@ private:
         size->setValue(fmt.hasProperty(SIZE)?fmt.property(SIZE).toInt():100);
         styleSync=false;
     }
+    void syncCanvasCursor(){
+        if(!edit||!view)return;
+        const auto cursor=edit->textCursor();view->setTextCursorRange(cursor.anchor(),cursor.position());
+    }
     void syncText(){
         view->text=edit->toPlainText();view->geometry.runs.clear();
         for(auto block=edit->document()->begin();block.isValid();block=block.next()){
@@ -4282,7 +4561,7 @@ private:
                 runs.push_back(r);
             }
         }
-        view->rebuild();refreshPartControls();syncColourControls();syncTextureControls();
+        view->rebuild();refreshPartControls();syncColourControls();syncTextureControls();syncCanvasCursor();
     }
     void refreshAngles(){
         // Readout rounding must never feed back into the stored camera state.
@@ -4354,6 +4633,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--export-smoke")){
         const int i=args.indexOf("--export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkExportWorkspace(args.value(i+1))?0:10);});
+    }
+    if(args.contains("--text-cursor-smoke")){
+        const int i=args.indexOf("--text-cursor-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTextCursorWorkspace(args.value(i+1))?0:24);});
     }
     if(args.contains("--surface-scope-smoke")){
         const int i=args.indexOf("--surface-scope-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSurfaceScopeWorkspace(args.value(i+1))?0:23);});

@@ -695,7 +695,7 @@ size_t outlineCount(const Paths &paths){
     size_t n=0;for(const auto &p:paths)n+=p.size();return n;
 }
 struct ShapedPart {PartStyle style;QPainterPath path;};
-std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOptions &options){
+std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOptions &options,std::vector<TextCursorCell> *cells){
     font.setPixelSize(180);
     font.setLetterSpacing(QFont::PercentageSpacing,options.tracking);
     QFontMetricsF fm(font);
@@ -706,6 +706,16 @@ std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOpti
     auto group=[&](const PartStyle &style)->QPainterPath&{
         for(auto &p:parts)if(p.style==style)return p.path;
         parts.push_back({style,{}});parts.back().path.setFillRule(Qt::WindingFill);return parts.back().path;
+    };
+    auto cursorDepth=[&](int pos){
+        float depth=options.depth;
+        if(pos>=0&&pos<int(styles.size())&&styles[size_t(pos)].depth>0)depth=std::clamp(styles[size_t(pos)].depth,1,100)/100.f;
+        switch(options.design.mode){
+        case DesignMode::Button:return QPair<float,float>{.003f,-.001f};
+        case DesignMode::Board:return QPair<float,float>{depth-.001f,-.001f};
+        case DesignMode::Cutout:return QPair<float,float>{0.f,-options.design.thickness/100.f};
+        default:return QPair<float,float>{depth*.5f,-depth*.5f};
+        }
     };
     qreal y=0;int lineStart=0;
     for(const auto &lineText:text.split('\n')){
@@ -733,6 +743,26 @@ std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOpti
             if(line.isValid()){
                 const qreal width=line.naturalTextWidth();
                 qreal anchor=options.align==TextAlign::Left?0:options.align==TextAlign::Right?-width:-width/2;
+                if(cells){
+                    // QTextLayout supplies grapheme-safe caret positions,
+                    // including tracking, mixed fonts and bidirectional runs.
+                    for(int begin=0;begin<int(lineText.size());){
+                        const int end=std::clamp(layout.nextCursorPosition(begin),begin+1,int(lineText.size()));
+                        const auto lead=line.cursorToX(begin,QTextLine::Leading);
+                        const auto trail=line.cursorToX(begin,QTextLine::Trailing);
+                        qreal finish=trail;
+                        if(std::abs(finish-lead)<.001)finish=line.cursorToX(end,QTextLine::Leading);
+                        QFont cellFont=font;
+                        for(const auto &range:ranges)if(begin>=range.start&&begin<range.start+range.length){
+                            cellFont=range.format.font();break;
+                        }
+                        const QFontMetricsF metrics(cellFont);
+                        const auto depth=cursorDepth(lineStart+begin);
+                        cells->push_back({lineStart+begin,lineStart+end,float(anchor+lead),float(anchor+finish),
+                            float(y+line.ascent()-metrics.ascent()),float(y+line.ascent()+metrics.descent()),depth.first,depth.second});
+                        begin=end;
+                    }
+                }
                 // Layout is shaped once for each complete line. Extract ranges
                 // from that layout rather than independently typesetting letters.
                 // Shared ligature glyphs belong to the first logical range.
@@ -761,6 +791,9 @@ std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOpti
                     append(layout.glyphRuns(begin,end-begin),style,begin);begin=end;
                 }
             }
+        }else if(cells){
+            const auto depth=cursorDepth(lineStart);
+            cells->push_back({lineStart,lineStart,0,0,float(y),float(y+fm.height()),depth.first,depth.second});
         }
         y+=fm.lineSpacing()*options.lineSpacing/100;
         lineStart+=int(lineText.size())+1;
@@ -958,17 +991,17 @@ static bool designDifference(const Path &outer,const Paths &holes,Paths &result)
     if(!holes.empty())c.AddPaths(holes,ptClip,true);
     return c.Execute(ctDifference,result,pftNonZero,pftNonZero)&&!result.empty();
 }
-MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions &o){
+MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions &o,bool includeCursor){
     MeshResult result;
     const auto &d=o.design;
     const bool panel=d.mode!=DesignMode::Text;
-    if((text.trimmed().isEmpty()&&!panel)||text.size()>2000||!std::isfinite(o.depth)||o.depth<=0||o.depth>3||
+    if((text.trimmed().isEmpty()&&!panel&&!includeCursor)||text.size()>2000||!std::isfinite(o.depth)||o.depth<=0||o.depth>3||
        !std::isfinite(o.bevelWidth)||o.bevelWidth<0||!std::isfinite(o.tracking)||o.tracking<50||o.tracking>200||
        !std::isfinite(o.lineSpacing)||o.lineSpacing<50||o.lineSpacing>250||o.profile<0||o.profile>=bevelProfiles().size()||
        int(d.mode)<0||int(d.mode)>4||int(d.shape)<0||int(d.shape)>=int(DesignShape::Count)||d.padding<5||d.padding>100||
        d.thickness<2||d.thickness>100||d.borderWidth<2||d.borderWidth>40||d.bevel<0||d.bevel>36||d.profile<0||d.profile>=bevelProfiles().size()||
        !d.colour.isValid()||d.finish<0||d.finish>11)return result;
-    const auto parts=shapedText(text,font,o);
+    const auto parts=shapedText(text,font,o,includeCursor?&result.cursorCells:nullptr);
     QRectF bounds;bool anyBevel=panel&&d.bevel>0&&d.profile>0;
     for(const auto &p:parts){
         if(p.path.isEmpty())continue;
@@ -977,10 +1010,24 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         float width=p.style.width>=0?p.style.width/1000.f:o.bevelWidth;
         anyBevel=anyBevel||(profile>0&&width>0);
     }
-    if(bounds.isEmpty()){
-        if(!panel)return result;
-        bounds=QRectF(0,0,2,1);
+    const bool noInk=bounds.isEmpty();
+    if(noInk){
+        if(!panel){
+            // Blank text still needs a usable insertion point. It must not
+            // affect the fallback camera or create any exported geometry.
+            QFont blank=font;blank.setPixelSize(180);
+            const QFontMetricsF metrics(blank);
+            bounds=QRectF(-metrics.height(),0,2*metrics.height(),metrics.height());
+        }else bounds=QRectF(0,0,2,1);
     }
+    const double cursorScale=2/std::max(bounds.width(),bounds.height());
+    for(auto &cell:result.cursorCells){
+        cell.x0=float((cell.x0-bounds.center().x())*cursorScale);
+        cell.x1=float((cell.x1-bounds.center().x())*cursorScale);
+        cell.top=float((bounds.center().y()-cell.top)*cursorScale);
+        cell.bottom=float((bounds.center().y()-cell.bottom)*cursorScale);
+    }
+    if(noInk&&!panel)return result;
     auto quality=MeshQuality(std::clamp(int(o.quality),0,2));
     std::vector<Paths> inputs;
     const size_t budget=anyBevel?24000:100000;
