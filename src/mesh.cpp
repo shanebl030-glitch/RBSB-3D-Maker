@@ -670,14 +670,15 @@ void flattenCubic(Path &out,QPointF a,QPointF b,QPointF c,QPointF d,double toler
     flattenCubic(out,a,ab,abc,mid,toleranceSquared,depth+1);
     flattenCubic(out,mid,bcd,cd,d,toleranceSquared,depth+1);
 }
-Paths flattenPath(const QPainterPath &path,const QRectF &bounds,MeshQuality quality){
+Paths flattenPath(const QPainterPath &path,const QRectF &bounds,MeshQuality quality,size_t limit=0){
+    size_t flushed=0;
     const double scale=2/std::max(bounds.width(),bounds.height());
     const double tolerance=curveTolerance(quality);
     auto normalized=[&](const QPainterPath::Element &e){return QPointF((e.x-bounds.center().x())*scale,(bounds.center().y()-e.y)*scale);};
     Paths result;Path current;QPointF previous;
     auto flush=[&](){
         if(current.size()>1&&current.front()==current.back())current.pop_back();
-        if(current.size()>=3)result.push_back(std::move(current));
+        if(current.size()>=3){flushed+=current.size();result.push_back(std::move(current));}
         current.clear();
     };
     for(int i=0;i<path.elementCount();++i){
@@ -688,6 +689,7 @@ Paths flattenPath(const QPainterPath &path,const QRectF &bounds,MeshQuality qual
             auto a=normalized(e),b=normalized(path.elementAt(i+1)),end=normalized(path.elementAt(i+2));
             flattenCubic(current,previous,a,b,end,tolerance*tolerance);previous=end;i+=2;
         }
+        if(limit&&flushed+current.size()>limit)return {};
     }
     flush();return result;
 }
@@ -695,7 +697,7 @@ size_t outlineCount(const Paths &paths){
     size_t n=0;for(const auto &p:paths)n+=p.size();return n;
 }
 struct ShapedPart {PartStyle style;QPainterPath path;};
-std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOptions &options){
+std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOptions &options,std::vector<TextCursorCell> *cells){
     font.setPixelSize(180);
     font.setLetterSpacing(QFont::PercentageSpacing,options.tracking);
     QFontMetricsF fm(font);
@@ -706,6 +708,16 @@ std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOpti
     auto group=[&](const PartStyle &style)->QPainterPath&{
         for(auto &p:parts)if(p.style==style)return p.path;
         parts.push_back({style,{}});parts.back().path.setFillRule(Qt::WindingFill);return parts.back().path;
+    };
+    auto cursorDepth=[&](int pos){
+        float depth=options.depth;
+        if(pos>=0&&pos<int(styles.size())&&styles[size_t(pos)].depth>0)depth=std::clamp(styles[size_t(pos)].depth,1,100)/100.f;
+        switch(options.design.mode){
+        case DesignMode::Button:return QPair<float,float>{.003f,-.001f};
+        case DesignMode::Board:return QPair<float,float>{depth-.001f,-.001f};
+        case DesignMode::Cutout:return QPair<float,float>{0.f,-options.design.thickness/100.f};
+        default:return QPair<float,float>{depth*.5f,-depth*.5f};
+        }
     };
     qreal y=0;int lineStart=0;
     for(const auto &lineText:text.split('\n')){
@@ -733,6 +745,26 @@ std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOpti
             if(line.isValid()){
                 const qreal width=line.naturalTextWidth();
                 qreal anchor=options.align==TextAlign::Left?0:options.align==TextAlign::Right?-width:-width/2;
+                if(cells){
+                    // QTextLayout supplies grapheme-safe caret positions,
+                    // including tracking, mixed fonts and bidirectional runs.
+                    for(int begin=0;begin<int(lineText.size());){
+                        const int end=std::clamp(layout.nextCursorPosition(begin),begin+1,int(lineText.size()));
+                        const auto lead=line.cursorToX(begin,QTextLine::Leading);
+                        const auto trail=line.cursorToX(begin,QTextLine::Trailing);
+                        qreal finish=trail;
+                        if(std::abs(finish-lead)<.001)finish=line.cursorToX(end,QTextLine::Leading);
+                        QFont cellFont=font;
+                        for(const auto &range:ranges)if(begin>=range.start&&begin<range.start+range.length){
+                            cellFont=range.format.font();break;
+                        }
+                        const QFontMetricsF metrics(cellFont);
+                        const auto depth=cursorDepth(lineStart+begin);
+                        cells->push_back({lineStart+begin,lineStart+end,float(anchor+lead),float(anchor+finish),
+                            float(y+line.ascent()-metrics.ascent()),float(y+line.ascent()+metrics.descent()),depth.first,depth.second});
+                        begin=end;
+                    }
+                }
                 // Layout is shaped once for each complete line. Extract ranges
                 // from that layout rather than independently typesetting letters.
                 // Shared ligature glyphs belong to the first logical range.
@@ -761,6 +793,9 @@ std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOpti
                     append(layout.glyphRuns(begin,end-begin),style,begin);begin=end;
                 }
             }
+        }else if(cells){
+            const auto depth=cursorDepth(lineStart);
+            cells->push_back({lineStart,lineStart,0,0,float(y),float(y+fm.height()),depth.first,depth.second});
         }
         y+=fm.lineSpacing()*options.lineSpacing/100;
         lineStart+=int(lineText.size())+1;
@@ -844,13 +879,161 @@ static MeshResult buildPart(const Paths &input,const MeshOptions &o,MeshQuality 
     }
     result.effectiveBevel=w;return result;
 }
-MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions &o){
+// Original closed outlines for plaque and frame designs, in the same
+// model coordinates as the shaped text. All contours are CCW.
+QStringList designShapeNames(){
+    return {"Oval","Rounded rectangle","Rectangle","Circle","Square","Capsule",
+            "Chamfered rectangle","Inset corners","Diamond","Triangle","Inverted triangle",
+            "Pentagon","Hexagon","Heptagon","Octagon","Nonagon","Decagon","Dodecagon",
+            "Trapezoid","Inverted trapezoid","Parallelogram","Shield","Arch","Heart",
+            "4-point star","5-point star","6-point star","8-point star","Cross","Gear",
+            "Scalloped","Ticket"};
+}
+static Path designOutline(DesignShape shape,double rx,double ry,MeshQuality quality){
+    Path p;
+    const int quarter=quality==MeshQuality::Preview?24:quality==MeshQuality::High?48:192;
+    auto polygon=[&](std::initializer_list<QPointF> points){
+        for(auto v:points)appendPoint(p,{v.x()*rx,v.y()*ry});
+    };
+    auto radial=[&](int n,double start,double inner=1.0){
+        // Polygon or alternating inner/outer star radius. Normalize the
+        // silhouette on both axes, without moving its editable centre.
+        std::vector<QPointF> points;double mx=0,my=0;
+        for(int i=0;i<n;++i){
+            const double a=start+2*pi*i/n,r=i%2?inner:1;
+            const QPointF v(r*std::cos(a),r*std::sin(a));points.push_back(v);
+            mx=std::max(mx,std::abs(v.x()));my=std::max(my,std::abs(v.y()));
+        }
+        for(auto v:points)appendPoint(p,{rx*v.x()/mx,ry*v.y()/my});
+    };
+    switch(shape){
+    case DesignShape::Rectangle:
+    case DesignShape::Square:
+        if(shape==DesignShape::Square)rx=ry=std::max(rx,ry);
+        polygon({{1,1},{-1,1},{-1,-1},{1,-1}});break;
+    case DesignShape::RoundedRectangle:
+    case DesignShape::Capsule:{
+        const double radius=(shape==DesignShape::Capsule?1.0:.24)*std::min(rx,ry);
+        const QPointF centres[]={{rx-radius,ry-radius},{-rx+radius,ry-radius},
+                                  {-rx+radius,-ry+radius},{rx-radius,-ry+radius}};
+        for(int corner=0;corner<4;++corner)for(int i=0;i<=quarter;++i){
+            const double a=(corner+i/double(quarter))*pi/2;
+            appendPoint(p,centres[corner]+QPointF(radius*std::cos(a),radius*std::sin(a)));
+        }
+        break;}
+    case DesignShape::ChamferedRectangle:
+        polygon({{1,.65},{.75,1},{-.75,1},{-1,.65},{-1,-.65},{-.75,-1},{.75,-1},{1,-.65}});break;
+    case DesignShape::InsetCorners:
+        polygon({{1,.68},{.77,.68},{.77,1},{-.77,1},{-.77,.68},{-1,.68},{-1,-.68},{-.77,-.68},{-.77,-1},{.77,-1},{.77,-.68},{1,-.68}});break;
+    case DesignShape::Diamond:polygon({{1,0},{0,1},{-1,0},{0,-1}});break;
+    case DesignShape::Triangle:polygon({{0,1},{-1,-1},{1,-1}});break;
+    case DesignShape::InvertedTriangle:polygon({{1,1},{-1,1},{0,-1}});break;
+    case DesignShape::Pentagon:radial(5,pi/2);break;
+    case DesignShape::Hexagon:radial(6,0);break;
+    case DesignShape::Heptagon:radial(7,pi/2);break;
+    case DesignShape::Octagon:radial(8,pi/8);break;
+    case DesignShape::Nonagon:radial(9,pi/2);break;
+    case DesignShape::Decagon:radial(10,pi/10);break;
+    case DesignShape::Dodecagon:radial(12,pi/12);break;
+    case DesignShape::Trapezoid:polygon({{.62,1},{-.62,1},{-1,-1},{1,-1}});break;
+    case DesignShape::InvertedTrapezoid:polygon({{1,1},{-1,1},{-.62,-1},{.62,-1}});break;
+    case DesignShape::Parallelogram:polygon({{1,1},{-.56,1},{-1,-1},{.56,-1}});break;
+    case DesignShape::Shield:
+        polygon({{1,.92},{.56,.86},{0,1},{-.56,.86},{-1,.92},{-.94,-.25},{-.65,-.65},{0,-1},{.65,-.65},{.94,-.25}});break;
+    case DesignShape::Arch:
+        for(int i=0;i<=2*quarter;++i){const double a=pi*i/(2*quarter);appendPoint(p,{rx*std::cos(a),ry*(.12+.88*std::sin(a))});}
+        appendPoint(p,{-rx,-ry});appendPoint(p,{rx,-ry});break;
+    case DesignShape::Heart:{
+        // Smooth original Bézier silhouette with a shallow central cleft,
+        // sampled with the same quality levels as other curved shapes.
+        QPainterPath outline;outline.moveTo(0,.43);
+        outline.cubicTo(.42,1.20,1.20,1.13,.96,.21);
+        outline.cubicTo(.79,-.46,.30,-.78,0,-1);
+        outline.cubicTo(-.30,-.78,-.79,-.46,-.96,.21);
+        outline.cubicTo(-1.20,1.13,-.42,1.20,0,.43);
+        const auto b=outline.boundingRect();
+        for(int i=0;i<quarter*4;++i){auto v=outline.pointAtPercent(i/double(quarter*4));appendPoint(p,{v.x()*rx/std::max(std::abs(b.left()),std::abs(b.right())),v.y()*ry/std::max(std::abs(b.top()),std::abs(b.bottom()))});}
+        break;}
+    case DesignShape::Star4:radial(8,0,.49);break;
+    case DesignShape::Star5:radial(10,pi/2,.57);break;
+    case DesignShape::Star6:radial(12,pi/2,.63);break;
+    case DesignShape::Star8:radial(16,0,.70);break;
+    case DesignShape::Cross:
+        polygon({{.40,1},{-.40,1},{-.40,.40},{-1,.40},{-1,-.40},{-.40,-.40},{-.40,-1},{.40,-1},{.40,-.40},{1,-.40},{1,.40},{.40,.40}});break;
+    case DesignShape::Gear:
+        for(int i=0;i<48;++i){const double a=2*pi*i/48,r=i%4==0||i%4==3?.82:1;appendPoint(p,{rx*r*std::cos(a),ry*r*std::sin(a)});}break;
+    case DesignShape::Scalloped:
+        for(int i=0;i<quarter*4;++i){const double a=2*pi*i/(quarter*4),r=.92+.08*std::cos(12*a);appendPoint(p,{rx*r*std::cos(a),ry*r*std::sin(a)});}break;
+    case DesignShape::Ticket:
+        appendPoint(p,{rx,ry});appendPoint(p,{-rx,ry});appendPoint(p,{-rx,.27*ry});
+        for(int i=1;i<=2*quarter;++i){const double a=pi*i/(2*quarter);appendPoint(p,{rx*(-1+.19*std::sin(a)),ry*.27*std::cos(a)});}
+        appendPoint(p,{-rx,-ry});appendPoint(p,{rx,-ry});appendPoint(p,{rx,-.27*ry});
+        for(int i=1;i<=2*quarter;++i){const double a=pi*i/(2*quarter);appendPoint(p,{rx*(1-.19*std::sin(a)),-ry*.27*std::cos(a)});}
+        break;
+    case DesignShape::Circle:
+    case DesignShape::Oval:
+        if(shape==DesignShape::Circle)rx=ry=std::max(rx,ry);
+        for(int i=0;i<quarter*4;++i){const double a=2*pi*i/(quarter*4);appendPoint(p,{rx*std::cos(a),ry*std::sin(a)});}
+        break;
+    default:return {};
+    }
+    if(p.size()>1&&p.front()==p.back())p.pop_back();
+    if(!Orientation(p))ReversePath(p);
+    return p;
+}
+QPolygonF designShapePreview(DesignShape shape){
+    QPolygonF polygon;
+    const double ry=shape==DesignShape::Square||shape==DesignShape::Circle?1.0:.70;
+    for(const auto &v:designOutline(shape,1,ry,MeshQuality::Preview))polygon<<QPointF(v.X/units,-v.Y/units);
+    return polygon;
+}
+static bool designDifference(const Path &outer,const Paths &holes,Paths &result){
+    Clipper c;
+    if(!c.AddPath(outer,ptSubject,true))return false;
+    if(!holes.empty())c.AddPaths(holes,ptClip,true);
+    return c.Execute(ctDifference,result,pftNonZero,pftNonZero)&&!result.empty();
+}
+// Canonicalise each SVG object's fill independently, then union the
+// silhouettes. Applying even/odd globally would erase overlapping objects.
+static Paths customShapePaths(const SvgShape &asset,MeshQuality quality,double scale){
+    if(!asset.valid()||!std::isfinite(scale)||scale<=0)return {};
+    constexpr size_t budget=24000;
+    Clipper merged;size_t count=0;bool filled=false;
+    for(const auto &path:asset.paths){
+        auto raw=flattenPath(path,asset.bounds,quality,budget);
+        if(raw.empty())return {};
+        count+=outlineCount(raw);if(count>budget)return {};
+        Clipper object;Paths canonical;object.AddPaths(raw,ptSubject,true);
+        const auto fill=path.fillRule()==Qt::OddEvenFill?pftEvenOdd:pftNonZero;
+        if(!object.Execute(ctUnion,canonical,fill,fill))return {};
+        if(!canonical.empty()){merged.AddPaths(canonical,ptSubject,true);filled=true;}
+    }
+    Paths result;
+    if(!filled||!merged.Execute(ctUnion,result,pftNonZero,pftNonZero)||outlineCount(result)>budget)return {};
+    for(auto &path:result)for(auto &point:path){
+        point.X=std::llround(point.X*scale);point.Y=std::llround(point.Y*scale);
+    }
+    return result;
+}
+bool usableSvgShape(const SvgShape &asset){
+    // Reject excessive or empty boolean geometry before changing the editor
+    // or opening an embedded asset. Check both preview and export detail.
+    for(auto quality:{MeshQuality::Preview,MeshQuality::High,MeshQuality::Ultra})
+        if(customShapePaths(asset,quality,1.).empty())return false;
+    return true;
+}
+MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions &o,bool includeCursor){
     MeshResult result;
-    if(text.trimmed().isEmpty()||text.size()>2000||!std::isfinite(o.depth)||o.depth<=0||o.depth>3||
+    const auto &d=o.design;
+    const bool panel=d.mode!=DesignMode::Text;
+    if((text.trimmed().isEmpty()&&!panel&&!includeCursor)||text.size()>2000||!std::isfinite(o.depth)||o.depth<=0||o.depth>3||
        !std::isfinite(o.bevelWidth)||o.bevelWidth<0||!std::isfinite(o.tracking)||o.tracking<50||o.tracking>200||
-       !std::isfinite(o.lineSpacing)||o.lineSpacing<50||o.lineSpacing>250||o.profile<0||o.profile>=bevelProfiles().size())return result;
-    const auto parts=shapedText(text,font,o);
-    QRectF bounds;bool anyBevel=false;
+       !std::isfinite(o.lineSpacing)||o.lineSpacing<50||o.lineSpacing>250||o.profile<0||o.profile>=bevelProfiles().size()||
+       int(d.mode)<0||int(d.mode)>4||int(d.shape)<0||int(d.shape)>=int(DesignShape::Count)||d.padding<5||d.padding>100||
+       d.thickness<2||d.thickness>100||d.borderWidth<2||d.borderWidth>40||d.bevel<0||d.bevel>36||d.profile<0||d.profile>=bevelProfiles().size()||
+       !d.colour.isValid()||d.finish<0||d.finish>11||(d.useCustomShape&&!d.customShape.valid()))return result;
+    const auto parts=shapedText(text,font,o,includeCursor?&result.cursorCells:nullptr);
+    QRectF bounds;bool anyBevel=panel&&d.bevel>0&&d.profile>0;
     for(const auto &p:parts){
         if(p.path.isEmpty())continue;
         bounds=bounds.united(p.path.boundingRect());
@@ -858,7 +1041,24 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         float width=p.style.width>=0?p.style.width/1000.f:o.bevelWidth;
         anyBevel=anyBevel||(profile>0&&width>0);
     }
-    if(bounds.isEmpty())return result;
+    const bool noInk=bounds.isEmpty();
+    if(noInk){
+        if(!panel){
+            // Blank text still needs a usable insertion point. It must not
+            // affect the fallback camera or create any exported geometry.
+            QFont blank=font;blank.setPixelSize(180);
+            const QFontMetricsF metrics(blank);
+            bounds=QRectF(-metrics.height(),0,2*metrics.height(),metrics.height());
+        }else bounds=QRectF(0,0,2,1);
+    }
+    const double cursorScale=2/std::max(bounds.width(),bounds.height());
+    for(auto &cell:result.cursorCells){
+        cell.x0=float((cell.x0-bounds.center().x())*cursorScale);
+        cell.x1=float((cell.x1-bounds.center().x())*cursorScale);
+        cell.top=float((bounds.center().y()-cell.top)*cursorScale);
+        cell.bottom=float((bounds.center().y()-cell.bottom)*cursorScale);
+    }
+    if(noInk&&!panel)return result;
     auto quality=MeshQuality(std::clamp(int(o.quality),0,2));
     std::vector<Paths> inputs;
     const size_t budget=anyBevel?24000:100000;
@@ -869,21 +1069,115 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         quality=MeshQuality(int(quality)-1);
     }
     result.effectiveQuality=quality;bool first=true;
+    auto append=[&](MeshResult mesh,const MeshOptions &options,const PartStyle &style,float z,bool support){
+        if(mesh.vertices.empty()||result.vertices.size()+mesh.vertices.size()>8000000)return false;
+        for(auto &v:mesh.vertices)v.pz+=z;
+        result.batches.push_back({result.vertices.size(),mesh.vertices.size(),options.depth,mesh.effectiveBevel,
+                                  options.profile,style,z,support});
+        result.vertices.insert(result.vertices.end(),mesh.vertices.begin(),mesh.vertices.end());
+        result.outlineVertices+=mesh.outlineVertices;result.bevelBands+=mesh.bevelBands;result.pairedBevelBands+=mesh.pairedBevelBands;
+        result.effectiveBevel=first?mesh.effectiveBevel:std::min(result.effectiveBevel,mesh.effectiveBevel);first=false;
+        return true;
+    };
+    if(panel){
+        const double scale=1/std::max(bounds.width(),bounds.height());
+        double rx=std::max(.075,bounds.width()*scale),ry=std::max(.075,bounds.height()*scale);
+        if(!d.useCustomShape&&(d.shape==DesignShape::Circle||d.shape==DesignShape::Square))rx=ry=std::max(rx,ry);
+        if(!d.useCustomShape&&(d.shape==DesignShape::Oval||d.shape==DesignShape::Circle)){
+            // Fit the actual glyph contours rather than blindly clipping
+            // the corners of a multiline rectangular text layout.
+            double factor=1;
+            for(const auto &group:inputs)for(const auto &path:group)for(const auto &v:path)
+                factor=std::max(factor,std::hypot(v.X/(units*rx),v.Y/(units*ry)));
+            rx*=factor;ry*=factor;
+        }
+        rx=rx*(1+d.padding/100.)+.045;ry=ry*(1+d.padding/100.)+.045;
+        Paths body;
+        if(d.useCustomShape){
+            const double size=std::max(rx,ry);
+            const auto silhouette=customShapePaths(d.customShape,quality,size);
+            if(silhouette.empty())return {};
+            if(d.mode==DesignMode::Cutout){
+                Clipper c; c.AddPaths(silhouette,ptSubject,true);
+                for(const auto &group:inputs)if(!group.empty())c.AddPaths(group,ptClip,true);
+                if(!c.Execute(ctDifference,body,pftNonZero,pftNonZero)||body.empty())return {};
+            }else if(d.mode==DesignMode::Border){
+                // Offset all filled contours, then subtract the original.
+                // Original holes and separate islands remain part of the frame.
+                const auto b=d.customShape.bounds;
+                const double width=2*size*std::min(b.width(),b.height())/std::max(b.width(),b.height())*d.borderWidth/100.;
+                ClipperOffset co(2.,60.);co.AddPaths(silhouette,jtMiter,etClosedPolygon);
+                Paths outer;co.Execute(outer,width*units);
+                Clipper c;c.AddPaths(outer,ptSubject,true);c.AddPaths(silhouette,ptClip,true);
+                if(!c.Execute(ctDifference,body,pftNonZero,pftNonZero)||body.empty())return {};
+            }else body=silhouette;
+        }else{
+        if(d.shape==DesignShape::Square)rx=ry=std::max(rx,ry);
+        Path inner=designOutline(d.shape,rx,ry,quality);
+        if(int(d.shape)>=4){
+            // A filled rectangle is a conservative envelope for every
+            // glyph and its bevel, even when a concave notch lies between
+            // contour vertices. Fit it before the actual glyph boolean.
+            const auto envelope=designOutline(DesignShape::Rectangle,rx,ry,quality);
+            auto enclosed=[&]{
+                Clipper c;Paths outside;
+                return c.AddPath(envelope,ptSubject,true)&&c.AddPath(inner,ptClip,true)&&
+                       c.Execute(ctDifference,outside,pftNonZero,pftNonZero)&&outside.empty();
+            };
+            for(int attempts=0;attempts<16&&!enclosed();++attempts){
+                rx*=1.12;ry*=1.12;inner=designOutline(d.shape,rx,ry,quality);
+            }
+            if(!enclosed())return {};
+        }
+        // Verify actual containment before cutting holes. The additional
+        // margin protects text corners and the panel's rounded bevel.
+        auto contains=[&]{
+            for(const auto &group:inputs)for(const auto &path:group)for(const auto &v:path)
+                if(PointInPolygon(v,inner)!=1)return false;
+            return true;
+        };
+        for(int attempts=0;attempts<5&&!contains();++attempts){
+            rx*=1.15;ry*=1.15;inner=designOutline(d.shape,rx,ry,quality);
+        }
+        if(!contains())return {};
+        if(d.mode==DesignMode::Cutout){
+            // The complete text outline is a boolean subtraction, including
+            // true counters (the centre islands of O, B, etc.).
+            Clipper glyphs;bool have=false;Paths cut;
+            for(const auto &group:inputs)if(!group.empty()){glyphs.AddPaths(group,ptSubject,true);have=true;}
+            if(have&&!glyphs.Execute(ctUnion,cut,pftNonZero,pftNonZero))return {};
+            if(!designDifference(inner,cut,body))return {};
+        }else if(d.mode==DesignMode::Border){
+            const double width=2*std::min(rx,ry)*d.borderWidth/100.;
+            if(int(d.shape)<4){
+                if(!designDifference(designOutline(d.shape,rx+width,ry+width,quality),Paths{inner},body))return {};
+            }else{
+                // True outward offset rather than scaling: concave arms,
+                // notches and sloped edges retain a continuous frame wall.
+                ClipperOffset co(2.0,60.0);co.AddPath(inner,jtMiter,etClosedPolygon);
+                Paths outer;co.Execute(outer,width*units);
+                if(outer.size()!=1||!designDifference(outer.front(),Paths{inner},body)||topology(body)!=std::make_pair(1,1))return {};
+            }
+        }else body={inner};
+        }
+        MeshOptions support;support.depth=d.thickness/100.f;support.profile=d.bevel?d.profile:0;
+        support.bevelWidth=d.bevel/1000.f;
+        // Board and button front surfaces sit at z=0. A free-standing
+        // border shares the original text's midplane.
+        const float z=d.mode==DesignMode::Border?0.f:-support.depth*.5f;
+        if(!append(buildPart(body,support,quality),support,{},z,true))return {};
+    }
+    if(d.mode==DesignMode::Cutout)return result;
     for(size_t i=0;i<parts.size();++i){
         if(inputs[i].empty())continue;
         const auto &style=parts[i].style;
         MeshOptions part;part.depth=style.depth>0?std::clamp(style.depth,1,100)/100.f:o.depth;
         part.profile=style.profile>=0?std::clamp(style.profile,0,int(bevelProfiles().size())-1):o.profile;
         part.bevelWidth=style.width>=0?std::clamp(style.width,0,36)/1000.f:o.bevelWidth;
-        auto mesh=buildPart(inputs[i],part,quality);
-        if(mesh.vertices.empty())return {};
-        // Preserve a common centred XY layout but independently extrude around
-        // the same midplane; shader uniforms are assigned per draw batch.
-        if(result.vertices.size()+mesh.vertices.size()>8000000)return {};
-        result.batches.push_back({result.vertices.size(),mesh.vertices.size(),part.depth,mesh.effectiveBevel,part.profile,style});
-        result.vertices.insert(result.vertices.end(),mesh.vertices.begin(),mesh.vertices.end());
-        result.outlineVertices+=mesh.outlineVertices;result.bevelBands+=mesh.bevelBands;result.pairedBevelBands+=mesh.pairedBevelBands;
-        result.effectiveBevel=first?mesh.effectiveBevel:std::min(result.effectiveBevel,mesh.effectiveBevel);first=false;
+        if(d.mode==DesignMode::Button){part.depth=.004f;part.profile=0;part.bevelWidth=0;}
+        const float z=(d.mode==DesignMode::Button||d.mode==DesignMode::Board)?part.depth*.5f-.001f:0.f;
+        if(!append(buildPart(inputs[i],part,quality),part,style,z,false))return {};
     }
     return result;
 }
+

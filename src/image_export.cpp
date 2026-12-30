@@ -93,12 +93,13 @@ RasterExportDialog::RasterExportDialog(QWidget *parent,QSize viewport,MeshQualit
     const QStringList names{"Preview","High","Ultra"};
     mesh->addItem("Match editor ("+names.value(int(current)) +")",-1);
     mesh->addItem("High (smooth)",int(MeshQuality::High));mesh->addItem("Ultra (close-up)",int(MeshQuality::Ultra));
+    mesh->setCurrentIndex(2); // Export detail is deliberately independent of the fast viewport.
     form->addRow("Mesh quality",mesh);
     transparent=new QCheckBox("Transparent background");transparent->setObjectName("exportTransparent");
     transparent->setToolTip("For PNG, WebP and TIFF. Other formats use the current canvas background.");
     form->addRow("Background",transparent);
     antialias=new QCheckBox("Smooth image edges");antialias->setChecked(true);
-    antialias->setToolTip("Multisample antialiasing uses up to 4 samples, reduced for very large images or limited graphics hardware.");
+    antialias->setToolTip("Smooths edges at every resolution. Large exports use tiled 2×2 supersampling with up to 4× hardware MSAA; smoothing never silently switches off.");
     form->addRow("Anti-aliasing",antialias);
     encoderQuality=new QSpinBox;encoderQuality->setObjectName("exportEncodingQuality");encoderQuality->setRange(1,100);
     encoderQuality->setValue(95);encoderQuality->setSuffix("%");
@@ -137,6 +138,7 @@ void RasterExportDialog::refresh(){
     buttons->button(QDialogButtonBox::Save)->setEnabled(valid&&supported);
 }
 bool RasterExportDialog::checkControls(){
+    if(options().meshQuality!=int(MeshQuality::Ultra)||!options().antialias)return false;
     auto choose=[this](const QString &ext){
         for(int i=0;i<formats.size();++i)if(formats[i].extension==ext){format->setCurrentIndex(i);return true;}return false;
     };
@@ -152,3 +154,4 @@ bool RasterExportDialog::checkControls(){
     for(int i=0;i<preset->count();++i)if(preset->itemData(i).toSize()==QSize(3840,2160)){preset->setCurrentIndex(i);break;}
     return options().size==QSize(3840,2160)&&options().transparent&&buttons->button(QDialogButtonBox::Save)->isEnabled();
 }
+

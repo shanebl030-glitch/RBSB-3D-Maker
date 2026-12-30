@@ -18,9 +18,6 @@ class QLabel;
 // Finish IDs are append-only because native projects store them.
 enum class SurfaceFinish { Classic, StudioMetal, Gradient, Iridescent, Gloss, SatinMetal, Matte,
                            PolishedGold, PolishedSilver, Chrome, BrushedMetal, Glass };
-struct AdvancedMaterial {
-    int roughness=25, metalness=100, reflections=100, transmission=75, ior=145;
-};
 struct SurfaceLook {
     QColor front, sides, bevel, back, background, gradientEnd;
     SurfaceFinish finish=SurfaceFinish::Classic;

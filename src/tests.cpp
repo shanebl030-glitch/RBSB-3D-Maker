@@ -1,5 +1,6 @@
 #include "tests.h"
 #include "mesh.h"
+#include "svg_library.h"
 #include "xara_import.h"
 #include <QBuffer>
 #include <QDebug>
@@ -107,6 +108,11 @@ int importTest(){
                     QByteArray("<Xara3D><Text><Char>55296</Char></Text></Xara3D>"),
                     QByteArray("<Xara3D><Text><Char>65</Char></Text></Xara3D><Other/>")}){
         if(parse(bad).ok)return fail("Malformed or unsafe import accepted");
+    }
+    for(const auto &tag:{QByteArray("Button"),QByteArray("Board"),QByteArray("BoardWithHoles"),QByteArray("Border")}){
+        const auto imported=parse("<Xara3D><"+tag+">True</"+tag+"><Text><Char>65</Char></Text></Xara3D>");
+        if(!imported.ok||imported.geometry.design.mode==DesignMode::Text||!valid(makeTextMesh(imported.text,imported.font,imported.geometry).vertices))
+            return fail("approximate imported design mode");
     }
     if(parse(QByteArray(16*1024*1024+1,'x')).ok)return fail("Oversized import accepted");
     qInfo()<<"Xara import: text, styles, colours, geometry, warnings, Unicode and malformed-input rejection passed";return 0;
@@ -236,5 +242,176 @@ int partTest(){
         const auto mesh=makeTextMesh(word,font,o);if(!valid(mesh.vertices))return fail("Styled Unicode mesh");
     }
     qInfo()<<"Independent parts: depth, profile, bevel width, material assignment, shared layout, reset and Unicode passed.";
+    return 0;
+}
+
+namespace {
+bool capCovers(const MeshResult &mesh,const MeshBatch &batch,float x,float y,bool front){
+    const auto cross=[&](const Vertex &a,const Vertex &b){
+        return (a.px-x)*(b.py-y)-(a.py-y)*(b.px-x);
+    };
+    for(size_t i=batch.first;i+2<batch.first+batch.count;i+=3){
+        const auto &a=mesh.vertices[i],&b=mesh.vertices[i+1],&c=mesh.vertices[i+2];
+        if(a.side!=0||b.side!=0||c.side!=0||(front?a.nz<.99f:a.nz>-.99f))continue;
+        const float u=cross(a,b),v=cross(b,c),w=cross(c,a);
+        if((u>=-1e-8f&&v>=-1e-8f&&w>=-1e-8f)||(u<=1e-8f&&v<=1e-8f&&w<=1e-8f))return true;
+    }
+    return false;
+}
+}
+int designTest(){
+    QFont f("DejaVu Sans",12,QFont::Bold);
+    MeshOptions o;o.quality=MeshQuality::Preview;o.design.bevel=0;o.design.thickness=18;
+    if(designShapeNames().size()!=int(DesignShape::Count))return fail("shape name count");
+    for(int shape=0;shape<int(DesignShape::Count);++shape)for(int mode=0;mode<5;++mode){
+        o.design.shape=DesignShape(shape);o.design.mode=DesignMode(mode);
+        const auto mesh=makeTextMesh("I",f,o);
+        const size_t expected=mode==0||mode==3?1:2;
+        if(!valid(mesh.vertices)||mesh.batches.size()!=expected){
+            qCritical()<<"Design shape/mode mesh failed"<<shape<<mode;return 1;
+        }
+        if(mesh.batches.front().support!=(mode!=0))return fail("design batch roles");
+        if(mode==0)continue;
+        const auto &body=mesh.batches.front();
+        const bool solid=mode==1||mode==2;
+        if(capCovers(mesh,body,0,0,true)!=solid||capCovers(mesh,body,0,0,false)!=solid){
+            qCritical()<<"Design front/rear coverage failed"<<shape<<mode;return 1;
+        }
+        bool wall=false;for(size_t i=body.first;i<body.first+body.count;++i)wall=wall||mesh.vertices[i].side==1;
+        if(!wall||std::abs(body.depth-.18f)>.00001f)return fail("panel depth and walls");
+        if(expected==2){
+            const auto &letters=mesh.batches[1];
+            if(letters.support||!capCovers(mesh,letters,0,0,true))return fail("letter batch");
+            if(mode==1&&std::abs(letters.depth-.004f)>.00001f)return fail("flat button lettering");
+            if(mode==2&&(letters.centreZ+letters.depth*.5f<.2f||letters.centreZ-letters.depth*.5f>0))
+                return fail("raised lettering sits on board");
+        }
+    }
+    // Verify different outlines and robust multiline fit under bevel,
+    // including concave shapes and high frame-width settings.
+    std::set<QString> outlines;
+    for(int shape=0;shape<int(DesignShape::Count);++shape){
+        const auto preview=designShapePreview(DesignShape(shape));QString key;
+        for(const auto &p:preview)key+=QString::number(p.x(),'f',5)+","+QString::number(p.y(),'f',5)+";";
+        if(preview.size()<3||!outlines.insert(key).second)return fail("unique shape outlines");
+        o.design.shape=DesignShape(shape);o.design.padding=5;o.design.borderWidth=2;
+        o.design.bevel=18;o.design.profile=2;o.profile=0;o.bevelWidth=0;
+        for(auto mode:{DesignMode::Board,DesignMode::Cutout,DesignMode::Border}){
+            o.design.mode=mode;const auto mesh=makeTextMesh("RBSB\nOO",f,o);
+            if(!valid(mesh.vertices)||mesh.batches.empty()||!mesh.batches[0].support){
+                qCritical()<<"Multiline bevelled shape failed"<<shape<<int(mode);return 1;
+            }
+            if(mode==DesignMode::Border&&capCovers(mesh,mesh.batches[0],0,0,true))return fail("open frame centre");
+            // Blank shapes must still create a real extruded support.
+            if(!valid(makeTextMesh("",f,o).vertices))return fail("blank expanded shape");
+        }
+        o.design.borderWidth=40;o.design.mode=DesignMode::Border;
+        if(!valid(makeTextMesh("RBSB",f,o).vertices)){qCritical()<<"Wide frame failed"<<shape;return 1;}
+    }
+    o.design=DesignSettings{};o.design.bevel=0;o.design.thickness=18;
+    o.design.mode=DesignMode::Text;
+    const auto glyph=makeTextMesh("O",f,o);
+    o.design.mode=DesignMode::Cutout;
+    const auto cut=makeTextMesh("O",f,o);
+    if(!valid(cut.vertices)||!capCovers(cut,cut.batches[0],0,0,true)||!capCovers(cut,cut.batches[0],0,0,false))
+        return fail("cutout preserves enclosed counter island");
+    bool tested=false;
+    for(size_t i=0;i+2<glyph.vertices.size();i+=3){
+        const auto &a=glyph.vertices[i],&b=glyph.vertices[i+1],&c=glyph.vertices[i+2];
+        if(a.side!=0||a.nz<.99f)continue;
+        const float x=(a.px+b.px+c.px)/3,y=(a.py+b.py+c.py)/3;
+        if(capCovers(cut,cut.batches[0],x,y,true)||capCovers(cut,cut.batches[0],x,y,false))
+            return fail("glyph stroke not removed on both caps");
+        tested=true;
+    }
+    if(!tested)return fail("cutout stroke fixture");
+    for(int mode=1;mode<=4;++mode){
+        o.design.mode=DesignMode(mode);o.design.shape=DesignShape::Oval;o.design.bevel=18;
+        o.profile=2;o.bevelWidth=.02f;
+        const auto mesh=makeTextMesh("RBSB\nDesign",f,o);
+        if(!valid(mesh.vertices)||mesh.batches.empty()||!mesh.batches.front().support||
+           mesh.batches.front().effectiveBevel<=0)return fail("bevelled multiline design");
+        const auto blank=makeTextMesh("",f,o);
+        if(!valid(blank.vertices)||blank.batches.size()!=1||!blank.batches[0].support)return fail("blank design shape");
+    }
+    o.design.mode=DesignMode::Board;o.design.shape=DesignShape::RoundedRectangle;o.profile=2;o.bevelWidth=.02f;
+    for(int profile:{0,1,5,12,33}){
+        o.design.profile=profile;const auto mesh=makeTextMesh("RBSB",f,o);
+        if(!valid(mesh.vertices)||mesh.batches.size()!=2||mesh.batches[0].profile!=profile||mesh.batches[1].profile!=2||
+           (profile==0&&mesh.batches[0].effectiveBevel!=0))return fail("independent panel bevel profile");
+    }
+    o.design.profile=999;if(!makeTextMesh("I",f,o).vertices.empty())return fail("invalid panel profile");o.design.profile=2;
+    o.design.padding=0;if(!makeTextMesh("I",f,o).vertices.empty())return fail("invalid design settings");
+    qInfo()<<"Design geometry passed:" << int(DesignShape::Count)*5 << "shape/mode combinations, unique outlines, thin/wide frames, true front/back holes, enclosed counters, panel walls, flat and raised depth, bevelled multiline and blank shapes.";
+    return 0;
+}
+
+
+int svgGeometryTest(){
+    QFont f("DejaVu Sans",12,QFont::Bold);MeshOptions o;o.design.mode=DesignMode::Board;
+    o.design.useCustomShape=true;o.design.bevel=0;o.design.padding=20;o.design.thickness=18;
+    QString error;const QByteArray fixture=R"SVG(<svg><path fill-rule="evenodd" d="M0 0 H200 V100 H0 Z M15 35 H45 V65 H15 Z"/><rect x="180" y="0" width="20" height="100"/></svg>)SVG";
+    if(!parseSvgShape(fixture,"fixture.svg",o.design.customShape,error)||!usableSvgShape(o.design.customShape))return fail("SVG fixture");
+    for(auto q:{MeshQuality::Preview,MeshQuality::High,MeshQuality::Ultra}){
+        o.quality=q;auto m=makeTextMesh("",f,o);
+        if(!valid(m.vertices)||m.batches.size()!=1||!m.batches[0].support)return fail("SVG board mesh");
+        float x=0,y=0;for(const auto &v:m.vertices){x=std::max(x,std::abs(v.px));y=std::max(y,std::abs(v.py));}
+        if(std::abs(x/y-2.f)>.0001f)return fail("SVG aspect ratio");
+        for(bool front:{true,false}){
+            if(!capCovers(m,m.batches[0],0,0,front)||capCovers(m,m.batches[0],-.7f*x,0,front)||
+               !capCovers(m,m.batches[0],.9f*x,0,front))return fail("SVG filled geometry, overlap and through-hole");
+        }
+    }
+    for(auto mode:{DesignMode::Button,DesignMode::Board,DesignMode::Cutout,DesignMode::Border}){
+        o.design.mode=mode;o.quality=MeshQuality::High;
+        const auto m=makeTextMesh("I",f,o);
+        if(!valid(m.vertices)||m.batches.size()!=(mode==DesignMode::Cutout?1:2)||
+           (mode==DesignMode::Border&&capCovers(m,m.batches[0],0,0,true))||
+           (mode==DesignMode::Cutout&&capCovers(m,m.batches[0],0,0,true)))return fail("custom SVG design mode");
+    }
+    o.design.mode=DesignMode::Board;o.design.bevel=12;
+    auto curved=makeTextMesh("RBSB",f,o);
+    if(!valid(curved.vertices)||curved.batches[0].effectiveBevel<=0)return fail("custom SVG bevel");
+    qInfo()<<"SVG geometry QA passed: all mesh qualities, aspect, overlap union, through-hole, four modes and bevel.";
+    return 0;
+}
+
+int svgLibraryTest(){
+    const auto &catalog=svgArtworkLibrary();const auto categories=svgArtworkCategories();
+    if(catalog.size()!=24||categories.size()!=4)return fail("SVG library catalog count");
+    std::set<QString> names,groups;std::set<QByteArray> digests;
+    QFont font("DejaVu Sans",12,QFont::Bold);
+    MeshOptions o;o.design.useCustomShape=true;o.design.bevel=12;o.design.padding=65;o.design.thickness=18;
+    o.profile=2;o.bevelWidth=.015;
+    int meshes=0;
+    for(int i=0;i<catalog.size();++i){
+        const auto &entry=catalog[i];QString error;
+        if(!categories.contains(entry.category)||!names.insert(entry.name).second||
+           !loadSvgArtwork(i,o.design.customShape,error)||!usableSvgShape(o.design.customShape)||
+           !digests.insert(o.design.customShape.digest).second){
+            qCritical()<<"Invalid or duplicated library entry"<<entry.name<<error;return 1;
+        }
+        groups.insert(entry.category);
+        for(auto mode:{DesignMode::Button,DesignMode::Board,DesignMode::Cutout,DesignMode::Border}){
+            o.design.mode=mode;o.quality=MeshQuality::Preview;
+            const auto mesh=makeTextMesh("RBSB",font,o);
+            if(!valid(mesh.vertices)||mesh.batches.size()!=(mode==DesignMode::Cutout?1:2)||!mesh.batches.front().support){
+                qCritical()<<"SVG library artwork/mode failed"<<entry.name<<int(mode);return 1;
+            }
+            ++meshes;
+        }
+        // Open rings must remain genuinely open on both faces. Each
+        // library shape is also exercised at the higher export quality.
+        o.design.mode=DesignMode::Board;o.quality=MeshQuality::High;
+        const auto blank=makeTextMesh("",font,o);
+        if(!valid(blank.vertices)||blank.batches.size()!=1||!blank.batches[0].support||
+           (entry.category=="Open frames"&&(capCovers(blank,blank.batches[0],0,0,true)||capCovers(blank,blank.batches[0],0,0,false)))){
+            qCritical()<<"SVG library blank/export or hole failed"<<entry.name;return 1;
+        }
+        ++meshes;
+    }
+    SvgShape bad;QString error;
+    if(int(groups.size())!=categories.size()||loadSvgArtwork(-1,bad,error)||loadSvgArtwork(catalog.size(),bad,error))return fail("SVG library categories/index validation");
+    qInfo()<<"SVG library QA passed:"<<catalog.size()<<"unique original SVGs,"<<meshes<<"bevelled mesh cases and true open-frame holes.";
     return 0;
 }

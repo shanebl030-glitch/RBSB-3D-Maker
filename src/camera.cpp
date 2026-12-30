@@ -26,13 +26,27 @@ Bounds projectedBounds(QVector3D low,QVector3D high,const QMatrix4x4 &rotation){
 }
 }
 CameraFrame makeCameraFrame(QVector3D minCorner,QVector3D maxCorner,
-                            QVector3D angles,QVector3D fitAngles,QSize pixels,float zoom,QPointF pan){
+                            QVector3D angles,QVector3D fitAngles,QSize pixels,float zoom,QPointF pan,const ReflectionSettings &reflection){
     const float width=float(std::max(1,pixels.width())),height=float(std::max(1,pixels.height()));
     const float aspect=width/height;
     CameraFrame frame;
     frame.model=rotation(angles);
-    const auto reference=projectedBounds(minCorner,maxCorner,rotation(fitAngles));
-    const auto current=projectedBounds(minCorner,maxCorner,frame.model);
+    auto reference=projectedBounds(minCorner,maxCorner,rotation(fitAngles));
+    auto current=projectedBounds(minCorner,maxCorner,frame.model);
+    // Mirror the posed artwork in camera space; its Y extent is compressed
+    // independently of the actual mesh. Both fit and current bounds include
+    // the reflection, but the scale uses the last explicit fit orientation.
+    if(reflection.enabled){
+        const float length=reflection.length/100.f,gap=reflection.gap/100.f;
+        const float span=std::max(current.high.y()-current.low.y(),.001f);
+        frame.reflectionLowY=current.low.y();frame.reflectionSpan=span;
+        QMatrix4x4 mirror;
+        mirror.translate(0,current.low.y()*(1+length)-gap*span,0);
+        mirror.scale(1,-length,1);
+        frame.reflectionModel=mirror*frame.model;
+        current.low.setY(current.low.y()-span*(length+gap));
+        reference.low.setY(reference.low.y()-std::max(reference.high.y()-reference.low.y(),.001f)*(length+gap));
+    }
     // Reference extents are recalculated for document/viewport changes,
     // never from the current orbit. No auto-zoom during rotation.
     frame.halfHeight=std::max(.05f,std::max((reference.high.y()-reference.low.y())*.5f,
@@ -46,6 +60,14 @@ CameraFrame makeCameraFrame(QVector3D minCorner,QVector3D maxCorner,
     frame.projection.ortho(cx-frame.halfHeight*aspect,cx+frame.halfHeight*aspect,
         cy-frame.halfHeight,cy+frame.halfHeight,-current.high.z()-.05f,-current.low.z()+.05f);
     return frame;
+}
+QMatrix4x4 exportTileProjection(QSize output,QRect tile){
+    QMatrix4x4 crop;
+    const double w=output.width(),h=output.height(),tw=tile.width(),th=tile.height();
+    crop(0,0)=float(w/tw);crop(1,1)=float(h/th);
+    crop(0,3)=float((w-2.*tile.x()-tw)/tw);
+    crop(1,3)=float((2.*tile.y()+th-h)/th);
+    return crop;
 }
 int cameraMathTest(){
     auto fail=[](const char *reason){qCritical()<<"Camera regression:"<<reason;return 1;};
@@ -85,6 +107,40 @@ int cameraMathTest(){
     const auto fixed=makeCameraFrame(lo,hi,side,ref,wide,1);
     const auto refitted=makeCameraFrame(lo,hi,side,side,wide,1);
     if(refitted.pixelsPerUnit<=fixed.pixelsPerUnit*1.05f)return fail("explicit fit did not reframe skinny side");
-    qInfo()<<"Camera math passed: orbit scale, aspect, pivot, depth, zoom, pan and explicit fit";
+    // Verify adjacent tiles use the same global pixel grid, including
+    // overscan past the right/bottom edge of a partially filled tile.
+    const QSize output(7680,4320);
+    for(const auto tile:{QRect(0,0,1024,1024),QRect(3072,2048,1024,1024),QRect(7168,4096,1024,1024)}){
+        const auto crop=exportTileProjection(output,tile);
+        auto ndc=[&](double x,double y){return QVector3D(float(2*x/output.width()-1),float(1-2*y/output.height()),.25f);};
+        const auto a=crop.map(ndc(tile.x(),tile.y())),b=crop.map(ndc(tile.x()+tile.width(),tile.y()+tile.height()));
+        const auto middle=crop.map(ndc(tile.x()+tile.width()*.5,tile.y()+tile.height()*.5));
+        if((a-QVector3D(-1,1,.25f)).length()>1e-5f||(b-QVector3D(1,-1,.25f)).length()>1e-5f||
+           (middle-QVector3D(0,0,.25f)).length()>1e-5f)return fail("tiled export projection");
+    }
+    ReflectionSettings reflection;reflection.enabled=true;reflection.length=54;reflection.gap=8;
+    const auto original=makeCameraFrame(lo,hi,ref,ref,wide,1);
+    const auto mirrored=makeCameraFrame(lo,hi,ref,ref,wide,1,{},reflection);
+    const auto mirrorTop=mirrored.reflectionModel.map(lo);
+    const auto mirrorBottom=mirrored.reflectionModel.map(hi);
+    const float height=hi.y()-lo.y();
+    if(std::abs(mirrorTop.y()-(lo.y()-.08f*height))>1e-5f||
+       std::abs(mirrorTop.y()-mirrorBottom.y()-.54f*height)>1e-5f||
+       mirrored.halfHeight<original.halfHeight)return fail("reflection gap, length or composition");
+    for(const auto pose:{QVector3D(10,-30,7),QVector3D(-5,40,20),QVector3D(0,90,0)}){
+        const auto a=makeCameraFrame(lo,hi,pose,ref,wide,1,{},reflection);
+        if(std::abs(a.pixelsPerUnit-mirrored.pixelsPerUnit)>1e-5f)return fail("reflection changed fixed orbit scale");
+        const auto b=makeCameraFrame(lo,hi,pose,pose,wide,1,{},reflection);
+        for(int i=0;i<8;++i){
+            QVector3D corner(i&1?lo.x():hi.x(),i&2?lo.y():hi.y(),i&4?lo.z():hi.z());
+            for(auto m:{b.model,b.reflectionModel}){
+                const auto v=b.projection.map(m.map(corner));
+                if(std::abs(v.x())>1.00001f||std::abs(v.y())>1.00001f||std::abs(v.z())>1.00001f)
+                    return fail("fit reflection clipped corner");
+            }
+        }
+    }
+    qInfo()<<"Camera math passed: orbit scale, aspect, pivot, depth, zoom, pan, reflection composition and explicit fit";
     return 0;
 }
+

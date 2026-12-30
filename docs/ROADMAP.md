@@ -32,6 +32,48 @@ Add original procedural textures and bounded raster image imports, independently
 
 Add shared artwork-wide Undo/Redo across text and geometry, colour/material/texture editing, lighting, templates and camera; Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, contextual text menu, bounded session history, grouped drags and saved-state dirty tracking. Test keyboard focus, exact state restoration, branch invalidation, embedded assets, New/Open boundaries and the installed package. History persistence and autosave/recovery are separate future work.
 
+## Owner-requested design modes (v0.6.0-dev1, Stage 3D)
+
+Five original left-rail design choices: free text, flat button lettering, raised board lettering, true letter-shaped through-holes, and open frame. Four original outline shapes, independent panel/bevel/frame dimensions and materials, retained editable text and textures, native schema-4 persistence (migrate schemas 1–3), undo/redo, shared preview/export mesh. Automated shape/mode, both cap holes, counter topology, mode selector, independent settings, alpha export, persistence and package QA. Do not copy third-party UI/icons or bundled shape assets. Physical GPU acceptance and owner review remain required.
+
+## Owner feedback (v0.6.0-dev2)
+
+Add a shared Properties target selector for Lettering and Panel / Frame. Expose independent extrusion, complete bevel profile/width, front/back/bevel/side/gradient colours, independent advanced material controls, and four panel texture slots. Preserve scene-wide background/lighting, text selection and older design geometry. Schema 5 retains both texture banks and migrates schema 4 exactly in editable appearance settings. Test both targets, non-mutating target navigation, actual dual-bank exports, Undo/Redo and portable save/reopen.
+
 ## QA policy
 
 Develop in feature branches and draft pull requests; CI is evidence, not a substitute for physical GPU acceptance. No merging release candidates or publishing production packages without owner approval. Track defects and distinguish implemented, tested, and pending features. Do not redistribute proprietary Xara assets.
+
+
+## Owner feedback (v0.6.0-dev3)
+
+- Expand the design library to 32 original shape presets with a searchable visual gallery. All four panel/frame modes share the real mesh generator; new concave shapes fit the padded text envelope and borders use an outward offset. Ship only after geometry, UI, persistence, export and installed package QA.
+- Shape IDs are append-only. The four established shapes continue saving in schema 5; new shapes require schema 6. SVG/custom shape import and independent shape rotation are future work.
+
+## Owner feedback (v0.6.0-dev4)
+
+- Fix 8K exports: previous version deliberately disabled AA above its MSAA memory budget and defaulted to the editor's fast mesh. Exports now default to Ultra and use tiled, bounded supersampling with optional hardware MSAA; no silent AA downgrade. Double Ultra curved panel detail and verify real native 8K chrome lettering/frame coverage, premultiplied alpha, tile seams, file dimensions and actual one-to-one edge crops. Retain fast interactive Preview by default.
+
+
+## Stage 4B — v0.8.0-dev1 (floor reflection)
+
+Continue the lighting/effects stage after the approved dev6 direct text cursor workflow. Add an original dedicated floor reflection inspector: enable, strength, relative length/gap and distance fade. Use the actual lit/textured mesh with per-character and panel materials, depth-resolved premultiplied compositing, fixed-reference camera composition and shared global tiled export projection. Persist non-default reflection settings in schema 9 and retain schemas 1–8; verify selection cursor projection, transparent and opaque outputs, exact state restoration, shadow coexistence, 8K AA and installed package. This is a planar view-aligned mirror effect rather than physical ray tracing or rough-surface blur. No merge or production publication without owner approval.
+
+Next: ambient occlusion and background/environment options, then custom SVG shapes and animation. The owner may reprioritise any feature.
+
+
+## Stage 4C — v0.8.0-dev2 (ambient occlusion)
+
+Owner physically tested and approved the dev1 reflection workflow on 30 December 2026. Add independent depth/normal-based contact shading, with strength, radius, preview map caching and a bounded full-artwork projection for tile-invariant raster exports. Reuse AO in the mirrored artwork; preserve alpha and the separate directional shadow source. Schema 10 saves changed settings without forcing migration of ordinary projects. Validate localized board contact darkening, unaffected remote board pixels, alpha, zero strength, radius, shadow/reflection coexistence, undo/redo, selected texture compatibility and native 8K/installed output. This is screen-space contact shading, not ray-traced global illumination. The next milestone is advanced backgrounds/environment options.
+
+## Stage 4D — v0.8.0-dev3 (advanced backgrounds)
+
+Owner tested dev2 and approved moving forward. Scene-wide solid, linear and radial gradients, seven curated studio backdrops, gradient angle/centre/radius, embedded raster background images, fit/fill/stretch and opacity. Evaluate a single full-output coordinate system in preview, shadows, glass composition and tiled export; keep transparency independent. Background image imports are bounded to 4096 pixels per side and 12 MiB embedded PNG, using source dimensions up to 8192 and 32 megapixels. Schema 11 persists non-default advanced settings while unchanged projects retain their previous schema. Validate preview/editor controls, portable save/reopen, undo/redo, image alpha, old project defaults, seamless tiles and native 8K through both source and installed package smoke tests. These backdrops do not change the lighting environment or studio reflection maps. Next: custom shape tooling, then animation.
+
+## Stage 5A — v0.8.0-dev4 (custom vector shapes)
+
+Add bounded, offline filled SVG silhouette import, preserving source aspect, compound-path fill rules and holes, disconnected contours and unioned overlaps. Support all four existing panel modes and their independent bevel, extrusion, material and texture settings, shared high-resolution export, undo/redo and portable schema 12. Keep built-in shape IDs and older project schemas unchanged. Use source geometry, not an SVG renderer, and reject unsupported active/content-dependent geometry. No automatic glyph containment for arbitrary custom outlines; padding and text sizing remain editable. Test parser security, transforms, cap topology, aspect, all modes, export and source-free reopen in both source and installed builds. Next milestone: animation foundation.
+
+## Stage 5A follow-up — v0.8.0-dev5 (SVG artwork library)
+
+Owner requested built-in artwork so users can use the SVG design workflow without providing their own assets. Bundle 24 original vector designs, including eight previously supplied test silhouettes, with searchable visual tiles and four categories. Add a direct left-rail shortcut and Design settings button; retain external SVG import and the 32 established built-in parametric shape presets. Reuse the same bounded SVG parser, mesh and schema-12 embedded source (no new project version or catalogue-ID dependency). Verify all catalog entries across four modes, quality, open-frame cap topology, search/category/cancel/apply, portable saves, external replacement and undo/redo in source and installed packages. The catalogue is built-in/read-only; personal SVGs are imported per project. Next: animation foundation.

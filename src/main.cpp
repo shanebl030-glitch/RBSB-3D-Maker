@@ -1,12 +1,18 @@
 #include "mesh.h"
+#include "svg_library.h"
 #include "xara_import.h"
 #include "tests.h"
 #include "colour_inspector.h"
 #include "image_export.h"
 #include "camera.h"
+#include "ambient_occlusion.h"
 #include "style_presets.h"
 #include "project_io.h"
 #include <QApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QListWidget>
+#include <QIcon>
 #include <QMainWindow>
 #include <QOpenGLWidget>
 #include <QOpenGLFunctions_3_3_Core>
@@ -18,6 +24,7 @@
 #include <QSurfaceFormat>
 #include <QMatrix4x4>
 #include <QVector4D>
+#include <QVector2D>
 #include <QMouseEvent>
 #include <QKeyEvent>
 #include <QEvent>
@@ -39,6 +46,7 @@
 #include <QProgressDialog>
 #include <QMessageBox>
 #include <QFile>
+#include <QBuffer>
 #include <QSignalBlocker>
 #include <QToolBar>
 #include <QDockWidget>
@@ -80,14 +88,136 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <limits>
 #include <new>
 
+// Both the compact picker and the visual gallery reference the same
+// append-only shape IDs and model outline generator.
+static QIcon shapeIcon(DesignShape shape,const QPalette &palette,QSize size){
+    QPixmap pix(size);pix.fill(Qt::transparent);QPainter painter(&pix);painter.setRenderHint(QPainter::Antialiasing);
+    const auto polygon=designShapePreview(shape);const auto rect=polygon.boundingRect();
+    if(rect.isEmpty())return QIcon(pix);
+    const qreal scale=std::min((size.width()-8)/rect.width(),(size.height()-8)/rect.height());
+    painter.translate(size.width()/2.,size.height()/2.);painter.scale(scale,scale);painter.translate(-rect.center());
+    QPen pen(palette.color(QPalette::Highlight));pen.setCosmetic(true);pen.setWidthF(1.5);
+    QColor fill=palette.color(QPalette::Highlight);fill.setAlpha(75);
+    painter.setPen(pen);painter.setBrush(fill);painter.drawPolygon(polygon);painter.end();
+    return QIcon(pix);
+}
+static QIcon svgShapeIcon(const SvgShape &asset,const QPalette &palette,QSize size){
+    QPixmap pix(size);pix.fill(Qt::transparent);
+    if(!asset.valid())return QIcon(pix);
+    QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);
+    const auto b=asset.bounds;const qreal scale=std::min((size.width()-6)/b.width(),(size.height()-6)/b.height());
+    p.translate(size.width()/2.,size.height()/2.);p.scale(scale,scale);p.translate(-b.center());
+    p.setPen(Qt::NoPen);p.setBrush(palette.color(QPalette::Highlight));
+    for(const auto &path:asset.paths)p.drawPath(path);
+    p.end();return QIcon(pix);
+}
+class ShapeGallery final:public QDialog{
+public:
+    ShapeGallery(QWidget *parent,DesignShape selected):QDialog(parent){
+        setObjectName("shapeGallery");setWindowTitle("Choose design shape");resize(790,760);
+        auto *layout=new QVBoxLayout(this);
+        search=new QLineEdit;search->setPlaceholderText("Search shapes…");search->setClearButtonEnabled(true);
+        search->setObjectName("shapeSearch");layout->addWidget(search);
+        shapes=new QListWidget;shapes->setObjectName("shapeTiles");shapes->setViewMode(QListView::IconMode);
+        shapes->setMovement(QListView::Static);shapes->setResizeMode(QListView::Adjust);shapes->setWrapping(true);
+        shapes->setIconSize(QSize(92,60));shapes->setGridSize(QSize(145,94));shapes->setWordWrap(true);
+        layout->addWidget(shapes,1);
+        const auto names=designShapeNames();
+        for(int i=0;i<names.size();++i){
+            auto *item=new QListWidgetItem(shapeIcon(DesignShape(i),palette(),QSize(92,60)),names[i],shapes);
+            item->setData(Qt::UserRole,i);item->setTextAlignment(Qt::AlignHCenter);item->setFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable);
+        }
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        auto *ok=buttons->button(QDialogButtonBox::Ok);ok->setText("Apply shape");layout->addWidget(buttons);
+        auto refresh=[this,ok]{ok->setEnabled(shapes->currentItem()&&!shapes->currentItem()->isHidden());};
+        connect(shapes,&QListWidget::currentItemChanged,this,[refresh]{refresh();});
+        connect(search,&QLineEdit::textChanged,this,[this,refresh](const QString &query){
+            for(int i=0;i<shapes->count();++i){auto *item=shapes->item(i);item->setHidden(!item->text().contains(query.trimmed(),Qt::CaseInsensitive));}
+            if(!shapes->currentItem()||shapes->currentItem()->isHidden()){
+                shapes->setCurrentItem(nullptr);
+                for(int i=0;i<shapes->count();++i)if(!shapes->item(i)->isHidden()){shapes->setCurrentRow(i);break;}
+            }
+            refresh();
+        });
+        connect(buttons,&QDialogButtonBox::accepted,this,&QDialog::accept);
+        connect(buttons,&QDialogButtonBox::rejected,this,&QDialog::reject);
+        connect(shapes,&QListWidget::itemDoubleClicked,this,[this](QListWidgetItem *item){if(item&&!item->isHidden())accept();});
+        shapes->setCurrentRow(int(selected));refresh();
+    }
+    int selected()const{return shapes->currentItem()&&!shapes->currentItem()->isHidden()?shapes->currentItem()->data(Qt::UserRole).toInt():-1;}
+private:
+    QLineEdit *search=nullptr;QListWidget *shapes=nullptr;
+};
+
+// Offline SVG artwork library. These previews come from the same source
+// vectors we apply to the real mesh, including compound-path openings.
+class SvgArtworkGallery final:public QDialog{
+public:
+    SvgArtworkGallery(QWidget *parent,const SvgShape &current):QDialog(parent){
+        setObjectName("svgArtworkGallery");setWindowTitle("SVG artwork library");resize(880,680);
+        auto *layout=new QVBoxLayout(this);
+        auto *filters=new QHBoxLayout;
+        category=new QComboBox;category->setObjectName("svgLibraryCategory");category->addItem("All artwork");category->addItems(svgArtworkCategories());
+        search=new QLineEdit;search->setObjectName("svgLibrarySearch");search->setPlaceholderText("Search artwork…");search->setClearButtonEnabled(true);
+        filters->addWidget(category);filters->addWidget(search,1);layout->addLayout(filters);
+        tiles=new QListWidget;tiles->setObjectName("svgLibraryTiles");tiles->setViewMode(QListView::IconMode);
+        tiles->setMovement(QListView::Static);tiles->setResizeMode(QListView::Adjust);tiles->setWrapping(true);
+        tiles->setWordWrap(true);tiles->setUniformItemSizes(true);tiles->setIconSize(QSize(118,72));tiles->setGridSize(QSize(164,112));
+        layout->addWidget(tiles,1);
+        count=new QLabel;count->setObjectName("svgLibraryCount");layout->addWidget(count);
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        auto *ok=buttons->button(QDialogButtonBox::Ok);ok->setText("Use artwork");ok->setObjectName("svgLibraryApply");
+        layout->addWidget(buttons);
+        const auto &catalog=svgArtworkLibrary();int selectedRow=0;
+        for(int i=0;i<catalog.size();++i){
+            SvgShape asset;QString error;
+            if(!loadSvgArtwork(i,asset,error))continue;
+            auto *item=new QListWidgetItem(svgShapeIcon(asset,palette(),QSize(118,72)),catalog[i].name,tiles);
+            item->setData(Qt::UserRole,i);item->setData(Qt::UserRole+1,catalog[i].category);
+            item->setToolTip(catalog[i].name+" — "+catalog[i].category+(catalog[i].category=="Open frames"?"\nUse Board for the original open silhouette.":""));
+            item->setTextAlignment(Qt::AlignHCenter);item->setFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable);
+            if(current.valid()&&current.digest==asset.digest)selectedRow=tiles->count()-1;
+        }
+        auto selectionChanged=[this,ok]{ok->setEnabled(selected()>=0);};
+        auto updateFilter=[this,selectionChanged]{
+            int visible=0;QListWidgetItem *first=nullptr;const QString query=search->text().trimmed();
+            for(int i=0;i<tiles->count();++i){
+                auto *item=tiles->item(i);const auto group=item->data(Qt::UserRole+1).toString();
+                const bool match=(category->currentIndex()==0||group==category->currentText())&&
+                    (item->text().contains(query,Qt::CaseInsensitive)||group.contains(query,Qt::CaseInsensitive));
+                item->setHidden(!match);
+                if(match){++visible;if(!first)first=item;}
+            }
+            if(!tiles->currentItem()||tiles->currentItem()->isHidden())tiles->setCurrentItem(first);
+            count->setText(visible?QString("%1 artwork%2").arg(visible).arg(visible==1?"":"s"):"No matching artwork");
+            selectionChanged();
+        };
+        connect(category,&QComboBox::currentIndexChanged,this,[updateFilter]{updateFilter();});
+        connect(search,&QLineEdit::textChanged,this,[updateFilter]{updateFilter();});
+        connect(tiles,&QListWidget::currentItemChanged,this,[selectionChanged]{selectionChanged();});
+        connect(buttons,&QDialogButtonBox::accepted,this,[this]{if(selected()>=0)accept();});
+        connect(buttons,&QDialogButtonBox::rejected,this,&QDialog::reject);
+        connect(tiles,&QListWidget::itemDoubleClicked,this,[this](QListWidgetItem *item){if(item&&!item->isHidden())accept();});
+        if(tiles->count())tiles->setCurrentRow(selectedRow);
+        updateFilter();
+    }
+    int selected()const{
+        auto *item=tiles->currentItem();return item&&!item->isHidden()?item->data(Qt::UserRole).toInt():-1;
+    }
+private:
+    QComboBox *category=nullptr;QLineEdit *search=nullptr;QListWidget *tiles=nullptr;QLabel *count=nullptr;
+};
+
 struct RasterRenderResult{
     QImage image;
     QString error;
-    int samples=0;
+    int samples=0; // effective subpixel samples (spatial supersampling × hardware MSAA)
+    int tiles=1;
     MeshQuality quality=MeshQuality::High;
 };
 class LightOverlay final : public QWidget {
@@ -113,6 +243,7 @@ public:
     AdvancedMaterial advanced;
     TextureSet textures{};
     LightingRig lighting=defaultLighting();
+    BackgroundSettings backdrop;
     bool showLightHandles=false;
     int selectedLight=0;
     void refreshLights(){if(lightOverlay)lightOverlay->update();update();}
@@ -133,6 +264,7 @@ public:
     }
     QColor &surface(ColourTarget target){
         switch(target){
+        case ColourTarget::All:
         case ColourTarget::Front:return color;
         case ColourTarget::Sides:return flank;
         case ColourTarget::Bevel:return edgeColour;
@@ -149,14 +281,40 @@ public:
         // Default interactive artwork to the faster mesh; saved projects restore their own quality.
         geometry.quality=MeshQuality::Preview;
         setMinimumSize(320,240); setFocusPolicy(Qt::StrongFocus);
+        textOverlay=new LightOverlay(this,[this](QPainter &p){paintTextCursor(p);});textOverlay->setGeometry(rect());
         lightOverlay=new LightOverlay(this,[this](QPainter &p){paintLightHandles(p);});lightOverlay->setGeometry(rect());
     }
     ~Viewport() override {
         if(ready && context() && context()->isValid()) {
-            makeCurrent(); glDeleteTextures(TextureCount,textureIds.data()); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
+            makeCurrent(); glDeleteTextures(2*TextureCount,textureIds.data()); for(const auto &t:gpuTextures)glDeleteTextures(1,&t.id); glDeleteTextures(1,&shadowTexture);glDeleteTextures(1,&backgroundTexture); glDeleteFramebuffers(1,&shadowFbo); depthProgram.removeAllShaders(); backdropProgram.removeAllShaders(); backgroundProgram.removeAllShaders(); ambientOcclusion.destroy(); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
         }
     }
     void rebuild(){dirty=true;update();}
+    void setTextCursorVisible(bool on){
+        showTextCursor=on;
+        if(!on&&dragMode==DragMode::Text)endDrag();
+        if(textOverlay){textOverlay->setVisible(on);textOverlay->update();}
+        if(lightOverlay&&showLightHandles)lightOverlay->raise();
+    }
+    bool textCursorVisible()const{return showTextCursor;}
+    void setTextCursorRange(int anchor,int position){
+        textAnchor=anchor;textPosition=position;
+        if(textOverlay&&showTextCursor)textOverlay->update();
+    }
+    // Logical position projected using the same camera as the preview.
+    // Also used by the mouse/keyboard integration regression.
+    QPointF cursorScreenPosition(int pos)const{
+        const auto marker=cursorSegment(pos);
+        return marker.isNull()?QPointF(-10000,-10000):marker.center();
+    }
+    QWidget *textCursorOverlay()const{return textOverlay;}
+    float appliedBevel(bool panel)const{
+        float width=0;bool first=true;
+        for(const auto &batch:cached.batches)if(batch.support==panel){
+            width=first?batch.effectiveBevel:std::min(width,batch.effectiveBevel);first=false;
+        }
+        return width;
+    }
     QVector3D angles()const{return {rx,ry,rz};}
     QVector3D fitAngles()const{return fitReference;}
     void restoreCamera(const NativeProject &p){
@@ -171,7 +329,7 @@ public:
     }
     void reset(){rx=15;ry=-25;rz=0;fitReference=angles();zoom=1;panOffset={};emit orientationChanged();update();}
     void fit(){fitReference=angles();zoom=1;panOffset={};emit orientationChanged();update();}
-    RasterRenderResult renderExport(const RasterOptions &o,const StylePreset *preset=nullptr){
+    RasterRenderResult renderExport(const RasterOptions &o,const StylePreset *preset=nullptr,int forcedTileEdge=0){
         RasterRenderResult result;
         if(!ready||!context()||!context()->isValid()){result.error="Graphics engine is not ready.";return result;}
         if(!validRasterSize(o.size)){result.error="The selected image size exceeds the export limit.";return result;}
@@ -181,28 +339,13 @@ public:
         try{
             result=[&](){
                 RasterRenderResult r;
-                GLint maxTexture=0,maxRenderbuffer=0,maxSamples=0;
+                GLint maxTexture=0,maxRenderbuffer=0,maxSamples=0,maxViewport[2]={0,0};
                 glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maxTexture);
                 glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE,&maxRenderbuffer);
                 glGetIntegerv(GL_MAX_SAMPLES,&maxSamples);
-                const int limit=std::min(maxTexture,maxRenderbuffer);
-                if(o.size.width()>limit||o.size.height()>limit){
-                    r.error=QString("Your graphics hardware supports export dimensions up to %1 pixels.").arg(limit);return r;
-                }
-                // Keep the multisample buffers within a predictable budget.
-                const qint64 pixels=qint64(o.size.width())*o.size.height();
-                int requested=o.antialias?std::min(maxSamples,pixels<=8500000?4:pixels<=16777216?2:0):0;
-                std::unique_ptr<QOpenGLFramebufferObject> fb;
-                for(int n=requested;;n=n>2?2:0){
-                    QOpenGLFramebufferObjectFormat format;
-                    format.setInternalTextureFormat(GL_RGBA8);
-                    format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
-                    format.setSamples(n);
-                    fb=std::make_unique<QOpenGLFramebufferObject>(o.size,format);
-                    if(fb->isValid()&&fb->bind())break;
-                    fb.reset();if(n==0){r.error="Unable to allocate the offscreen image. Try a smaller resolution.";return r;}
-                }
-                r.samples=fb->format().samples();
+                glGetIntegerv(GL_MAX_VIEWPORT_DIMS,maxViewport);
+                const int limit=std::min({maxTexture,maxRenderbuffer,maxViewport[0],maxViewport[1]});
+                if(limit<64){r.error="Graphics hardware cannot allocate an export tile.";return r;}
                 MeshOptions opts=preset?presetMesh(*preset):geometry;
                 if(o.meshQuality>=0)opts.quality=MeshQuality(std::clamp(o.meshQuality,0,2));
                 QOpenGLBuffer exportBuffer(QOpenGLBuffer::VertexBuffer);
@@ -211,9 +354,99 @@ public:
                     r.error="No artwork could be rendered, or graphics memory is insufficient.";return r;
                 }
                 r.quality=scene.quality;
+                if(o.meshQuality>=0&&scene.quality!=opts.quality){
+                    r.error="The artwork exceeds the requested mesh detail budget. Select High or Match editor explicitly, or simplify the artwork.";return r;
+                }
                 const auto pose=preset?preset->angles:angles();
-                drawScene(exportBuffer,scene,opts,o.size,preset||o.fit?1.f:zoom,o.transparent,preset||o.fit?pose:fitReference,pose,preset?preset->look:look(),preset?preset->lighting:lighting,preset||o.fit?QPointF{}:panOffset);
-                r.image=fb->toImage(true);
+                const auto reference=preset||o.fit?pose:fitReference;
+                const auto pan=preset||o.fit?QPointF{}:panOffset;
+                const float zoomFactor=preset||o.fit?1.f:zoom;
+                const auto style=preset?preset->look:look();
+                const auto rig=preset?preset->lighting:lighting;
+                const auto bg=preset?BackgroundSettings{}:backdrop;
+                if(!o.transparent&&!prepareBackground(bg)){
+                    r.error="Unable to allocate the background image on this graphics device.";return r;
+                }
+                if(!prepareShadowMap(exportBuffer,scene,pose,rig.shadows,4096)){
+                    r.error="Unable to allocate the shadow map. Disable cast shadows or try another graphics driver.";return r;
+                }
+                if(!ambientOcclusion.prepare(exportBuffer,scene.count,scene.minCorner,scene.maxCorner,pose,scene.version,rig.occlusion,2048)){
+                    r.error="Unable to allocate the ambient occlusion buffers. Disable ambient occlusion or try another graphics driver.";return r;
+                }
+                auto allocate=[&](QSize size,int requested,bool requireMSAA){
+                    std::unique_ptr<QOpenGLFramebufferObject> fb;
+                    for(int n=requested;;n=n>2?2:0){
+                        if(n==0&&requireMSAA)return fb;
+                        QOpenGLFramebufferObjectFormat format;
+                        format.setInternalTextureFormat(GL_RGBA8);
+                        format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+                        format.setSamples(n);
+                        fb=std::make_unique<QOpenGLFramebufferObject>(size,format);
+                        if(fb->isValid()&&fb->bind()&&(!requireMSAA||fb->format().samples()>1))return fb;
+                        fb.reset();if(n==0)return fb;
+                    }
+                };
+                const qint64 pixels=qint64(o.size.width())*o.size.height();
+                const int requested=o.antialias?std::min(4,std::max(0,int(maxSamples))):0;
+                // Preserve the efficient native MSAA path for smaller images.
+                // Never silently fall back to a single sample when smoothing
+                // is enabled: use bounded tiles with spatial supersampling.
+                if(forcedTileEdge<=0&&pixels<=8500000&&o.size.width()<=limit&&o.size.height()<=limit){
+                    auto fb=allocate(o.size,requested,o.antialias);
+                    if(fb){
+                        r.samples=std::max(1,fb->format().samples());
+                        drawScene(exportBuffer,scene,opts,o.size,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg);
+                        r.image=fb->toImage(true);
+                    }
+                }
+                if(r.image.isNull()){
+                    // 2x2 real subpixel rendering plus up to 4x hardware
+                    // MSAA. A single reusable tile caps GPU memory even at
+                    // 8K. If MSAA is unavailable, spatial AA still works.
+                    const int ss=o.antialias?2:1;
+                    int edge=std::min(forcedTileEdge>0?forcedTileEdge:1024,limit/ss);
+                    QSize tileSize;
+                    std::unique_ptr<QOpenGLFramebufferObject> fb;
+                    while(edge>=32){
+                        tileSize={std::min(edge,o.size.width()),std::min(edge,o.size.height())};
+                        fb=allocate(tileSize*ss,requested,false);
+                        if(fb)break;
+                        edge/=2;
+                    }
+                    if(!fb){r.error="Unable to allocate even a small offscreen export tile.";return r;}
+                    const int hw=std::max(1,fb->format().samples());
+                    r.samples=ss*ss*hw;r.tiles=0;
+                    r.image=QImage(o.size,QImage::Format_ARGB32_Premultiplied);
+                    if(r.image.isNull()){r.error="Not enough memory for the output image.";return r;}
+                    for(int y=0;y<o.size.height();y+=tileSize.height()){
+                        for(int x=0;x<o.size.width();x+=tileSize.width()){
+                            const QRect tile(QPoint(x,y),tileSize);
+                            if(!fb->bind()){r.image={};r.error="Unable to bind an export tile.";return r;}
+                            drawScene(exportBuffer,scene,opts,tileSize*ss,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg,o.size,tile);
+                            // The shader writes premultiplied RGB and alpha.
+                            // Downsample within the *same output pixel*, not
+                            // across tile boundaries or in straight alpha.
+                            const auto high=fb->toImage(true).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                            if(high.size()!=tileSize*ss){r.image={};r.error="Graphics engine failed to return an export tile.";return r;}
+                            const int w=std::min(tileSize.width(),o.size.width()-x);
+                            const int h=std::min(tileSize.height(),o.size.height()-y);
+                            for(int row=0;row<h;++row){
+                                auto *dst=reinterpret_cast<QRgb*>(r.image.scanLine(y+row))+x;
+                                const auto *a=reinterpret_cast<const QRgb*>(high.constScanLine(row*ss));
+                                if(ss==1){std::memcpy(dst,a,size_t(w)*sizeof(QRgb));continue;}
+                                const auto *b=reinterpret_cast<const QRgb*>(high.constScanLine(row*ss+1));
+                                for(int col=0;col<w;++col){
+                                    const int k=col*2;const QRgb p=a[k],q=a[k+1],s=b[k],t=b[k+1];
+                                    dst[col]=qRgba((qRed(p)+qRed(q)+qRed(s)+qRed(t)+2)/4,
+                                                   (qGreen(p)+qGreen(q)+qGreen(s)+qGreen(t)+2)/4,
+                                                   (qBlue(p)+qBlue(q)+qBlue(s)+qBlue(t)+2)/4,
+                                                   (qAlpha(p)+qAlpha(q)+qAlpha(s)+qAlpha(t)+2)/4);
+                                }
+                            }
+                            ++r.tiles;
+                        }
+                    }
+                }
                 if(r.image.isNull()||r.image.size()!=o.size){r.image={};r.error="The graphics engine did not return the requested image.";}
                 else{
                     r.image.setColorSpace(QColorSpace(QColorSpace::SRgb));
@@ -232,6 +465,8 @@ signals:
     void orientationChanged();
     void lightingChanged();
     void lightSelected(int index);
+    void textPositionPicked(int position,bool extend,bool word);
+    void canvasTextKey(QKeyEvent *event);
     void geometryChanged(float effective,int vertices,int effectiveQuality,int outlineVertices);
 protected:
     void initializeGL() override {
@@ -256,6 +491,44 @@ void main(){
   backSurface=(side<0.1&&normal.z<0.0)?1.0:0.0;
 }
 )";
+        const QByteArray shadowGLSL=R"(
+uniform sampler2DShadow shadowDepth;
+uniform float shadowRadius;
+uniform int shadowSamples;
+uniform vec3 shadowKernel[96];
+uniform float shadowOpacity;
+uniform vec3 shadowTint;
+float shadowCoverage(vec3 clip,float bias){
+    vec3 p=clip*.5+.5;
+    // Border depth is 1; clamp the receiver beyond the caster bounds so
+    // an empty light ray stays lit even for a distant backdrop.
+    float z=min(p.z-bias,.999999);
+    if(shadowRadius<=0.0)return z<=0.0?0.0:1.0-texture(shadowDepth,vec3(p.xy,z));
+    // Receiver-plane depth correction: a sloped board must not shadow
+    // itself merely because the soft kernel touches a different depth on
+    // that same plane. Use local screen derivatives in light space.
+    vec3 dx=dFdx(p),dy=dFdy(p);
+    if(z<=0.0)return 0.0;
+    float det=dx.x*dy.y-dx.y*dy.x;
+    vec2 slope=vec2(0);
+    if(abs(det)>1e-12){
+        slope=vec2(dx.z*dy.y-dy.z*dx.y,dx.x*dy.z-dy.x*dx.z)/det;
+        float mag=length(slope);
+        if(mag>8.0)slope*=8.0/mag;
+    }
+    // A radially distributed Gaussian-weighted disk avoids stepped
+    // rectangular bands. Offsets are fixed in light space, tile invariant.
+    float sum=0.0,weight=0.0;
+    for(int i=0;i<shadowSamples;++i){
+        vec3 tap=shadowKernel[i];
+        vec2 offset=tap.xy*shadowRadius;
+        float reference=clamp(p.z+dot(slope,offset)-bias,0.0,.999999);
+        sum+=tap.z*(1.0-texture(shadowDepth,vec3(p.xy+offset,reference)));
+        weight+=tap.z;
+    }
+    return sum/max(weight,.00001);
+}
+)";
         const char *fs=R"(#version 330 core
 in vec3 N;
 in float S;
@@ -265,6 +538,8 @@ in vec3 localPosition;
 flat in float backSurface;
 uniform mat3 normalMatrix;
 uniform bool roundedBevel;
+uniform float batchCentreZ;
+uniform bool useSurfaceTextures;
 uniform float bevelShoulder;
 uniform float bevelHeight;
 uniform float bevelRatio;
@@ -282,16 +557,27 @@ uniform float reflections;
 uniform float transmission;
 uniform float indexOfRefraction;
 uniform bool transparentOutput;
-uniform vec3 background;
+uniform bool reflectionPass;
+uniform bool reflectionDepthOnly;
+uniform vec3 reflectionYAxis;
+uniform vec2 reflectionRange;
+uniform float reflectionOpacity;
+uniform float reflectionFade;
+// BG_HELPER
 uniform sampler2D textureFront;
 uniform sampler2D textureBack;
 uniform sampler2D textureBevel;
 uniform sampler2D textureSide;
 uniform vec4 textureTransform[4]; // tile size, rotation, X/Y offset
-uniform vec4 textureSettings[4];  // enabled, bump, image H/W aspect, reserved
+uniform vec4 textureSettings[4];  // enabled, bump, image H/W aspect, tint flag
 uniform vec3 lightDirection[3];
 uniform vec3 lightEnergy[3];
 uniform float ambient;
+uniform bool shadowsEnabled;
+uniform mat4 shadowMatrix;
+uniform vec3 shadowDirection;
+// SHADOW_HELPER
+// AO_HELPER
 out vec4 FragColor;
 float softBand(float x,float center,float width){
     float d=(x-center)/width;return exp(-d*d);
@@ -360,23 +646,25 @@ vec3 perturbedNormal(vec3 n, float height, float strength){
     return normalize(n-grad);
 }
 void main(){
+if(reflectionDepthOnly){FragColor=vec4(0);return;}
 vec3 n=normalize(N);
 // The rounded profile is a quarter-ellipse. Evaluate its normal from
 // the interpolated local height per fragment instead of interpolating
 // angles across thin ring triangles; this keeps highlights continuous.
 if(roundedBevel&&S>0.2&&S<0.8&&length(contourDir)>0.000001){
-    float h=clamp((abs(localZ)-bevelShoulder)/bevelHeight,0.0,1.0);
+    float relativeZ=localZ-batchCentreZ;
+    float h=clamp((abs(relativeZ)-bevelShoulder)/bevelHeight,0.0,1.0);
     vec2 d=normalize(contourDir);
-    vec3 localN=normalize(vec3(d*bevelRatio*sqrt(max(0.0,1.0-h*h)),sign(localZ)*h));
+    vec3 localN=normalize(vec3(d*bevelRatio*sqrt(max(0.0,1.0-h*h)),sign(relativeZ)*h));
     n=normalize(normalMatrix*localN);
 }
 vec3 diffuse=S>0.8?flank:(S>0.2?edgeColour:(backSurface>0.5?backColour:base));
 int textureIndex=S>0.8?3:(S>0.2?2:(backSurface>0.5?1:0));
 vec4 texel=vec4(0);
-if(textureSettings[textureIndex].x>.5){
+if(useSurfaceTextures&&textureSettings[textureIndex].x>.5){
     vec3 localNormal=normalize(transpose(normalMatrix)*n);
     texel=surfaceTile(textureIndex,localNormal);
-    diffuse=mix(diffuse,texel.rgb,texel.a);
+    diffuse=mix(diffuse,textureSettings[textureIndex].w>.5?diffuse*texel.rgb:texel.rgb,texel.a);
     float bump=textureSettings[textureIndex].y;
     if(bump>0.0){
         float height=dot(texel.rgb,vec3(.2126,.7152,.0722))*texel.a;
@@ -410,7 +698,10 @@ if(finish!=0){
         c=tint*(vec3(ambient*.25)+env*.92)+glint+spec*.48;
         c+=mix(tint,vec3(1),.48)*fresnel*.17*energy/.90;
     }else if(finish==2){
-        if(frontFace)diffuse=mix(mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y)),texel.rgb,texel.a);
+        if(frontFace){
+            vec3 gradient=mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y));
+            diffuse=mix(gradient,textureSettings[textureIndex].w>.5?gradient*texel.rgb:texel.rgb,texel.a);
+        }
         c=diffuse*(vec3(ambient*1.636)+direct*.91)+spec*.64;
     }else if(finish==3){
         float phase=6.2831853*(r.x*.72+r.y*.54+uv.y*.42+uv.x*.18);
@@ -495,24 +786,81 @@ if(finish!=0){
         // Matte surfaces intentionally suppress specular reflections.
         c=diffuse*(vec3(ambient)+direct*.94)+spec*.025;
     }else{
-        if(frontFace)diffuse=mix(mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y)),texel.rgb,texel.a);
+        if(frontFace){
+            vec3 gradient=mix(gradientEnd,base,smoothstep(0.0,1.0,uv.y));
+            diffuse=mix(gradient,textureSettings[textureIndex].w>.5?gradient*texel.rgb:texel.rgb,texel.a);
+        }
         c=diffuse*(vec3(ambient*1.27)+direct*.89)+spec*.92+env*.13;
         c+=energy*fresnel*.14/.90;
     }
 }
 c=clamp(c,0.0,1.0);
-if(transparentOutput)FragColor=vec4(c*alpha,alpha);
-else FragColor=vec4(mix(background,c,alpha),1.0);
+// The depth/normal contact estimate is independent of the directional
+// light, background, alpha and the decorative mirror. It only darkens RGB.
+if(aoEnabled)c*=1.0-contactOcclusion(localPosition);
+if(shadowsEnabled){
+    vec3 lightClip=(shadowMatrix*vec4(localPosition,1.0)).xyz;
+    // Slope bias limits self-shadowing artifacts along shallow bevels.
+    float bias=.00035+.0011*(1.0-max(dot(normalize(N),shadowDirection),0.0));
+    float amount=shadowCoverage(lightClip,bias)*shadowOpacity;
+    c=mix(c,c*.25+shadowTint*.55,amount);
+}
+if(reflectionPass){
+    // A single premultiplied reflection contribution per visible sample.
+    // Fade from the bottom of the original object towards its top.
+    float t=clamp((dot(reflectionYAxis,localPosition)-reflectionRange.x)/reflectionRange.y,0.0,1.0);
+    float fade=mix(1.0,pow(max(0.0,1.0-t),1.35),reflectionFade);
+    alpha*=reflectionOpacity*fade;
+    FragColor=vec4(c*alpha,alpha);
+}else if(transparentOutput)FragColor=vec4(c*alpha,alpha);
+else FragColor=vec4(mix(canvasColour(),c,alpha),1.0);
 }
 )";
         if(!program.addShaderFromSourceCode(QOpenGLShader::Vertex,vs) ||
-           !program.addShaderFromSourceCode(QOpenGLShader::Fragment,fs) || !program.link()){
+           !program.addShaderFromSourceCode(QOpenGLShader::Fragment,QByteArray(fs).replace("// SHADOW_HELPER",shadowGLSL).replace("// AO_HELPER",AmbientOcclusionRenderer::materialGLSL()).replace("// BG_HELPER",backgroundGLSL())) || !program.link()){
             failure=program.log();return;
         }
+        const char *depthVS=R"(#version 330 core
+layout(location=0) in vec3 position;
+uniform mat4 shadowMatrix;
+void main(){gl_Position=shadowMatrix*vec4(position,1.0);}
+)";
+        const char *depthFS="#version 330 core\nvoid main(){}";
+        const char *backdropVS=R"(#version 330 core
+out vec2 ndc;
+void main(){ndc=vec2((gl_VertexID==1)?3.0:-1.0,(gl_VertexID==2)?3.0:-1.0);gl_Position=vec4(ndc,0.0,1.0);}
+)";
+        const QByteArray backdropFS=QByteArray(R"(#version 330 core
+in vec2 ndc;
+uniform mat4 inverseProjection;
+uniform mat4 receiverMatrix;
+uniform float receiverZ;
+uniform bool transparentOutput;
+// BG_HELPER
+out vec4 FragColor;
+// SHADOW_HELPER
+void main(){
+  vec3 p=(inverseProjection*vec4(ndc,0.0,1.0)).xyz;p.z=receiverZ;
+  float a=shadowCoverage((receiverMatrix*vec4(p,1.0)).xyz,.0002)*shadowOpacity;
+  FragColor=transparentOutput?vec4(shadowTint*a,a):vec4(mix(canvasColour(),shadowTint,a),1.0);
+}
+)").replace("// SHADOW_HELPER",shadowGLSL).replace("// BG_HELPER",backgroundGLSL());
+        if(!depthProgram.addShaderFromSourceCode(QOpenGLShader::Vertex,depthVS)||
+           !depthProgram.addShaderFromSourceCode(QOpenGLShader::Fragment,depthFS)||!depthProgram.link()||
+           !backdropProgram.addShaderFromSourceCode(QOpenGLShader::Vertex,backdropVS)||
+           !backdropProgram.addShaderFromSourceCode(QOpenGLShader::Fragment,backdropFS)||!backdropProgram.link()){
+            failure=depthProgram.log()+backdropProgram.log();return;
+        }
+        const QByteArray bgFS=QByteArray("#version 330 core\nout vec4 FragColor;\n")+backgroundGLSL()+"\nvoid main(){FragColor=vec4(canvasColour(),1.0);}";
+        if(!backgroundProgram.addShaderFromSourceCode(QOpenGLShader::Vertex,backdropVS)||
+           !backgroundProgram.addShaderFromSourceCode(QOpenGLShader::Fragment,bgFS)||!backgroundProgram.link()){
+            failure=backgroundProgram.log();return;
+        }
+        QString aoError;if(!ambientOcclusion.initialize(aoError))qWarning()<<"Ambient occlusion unavailable:"<<aoError;
         if(!vao.create() || !buffer.create()){failure="Could not allocate OpenGL buffers";return;}
-        glGenTextures(TextureCount,textureIds.data());
-        for(int i=0;i<TextureCount;++i){
-            glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,textureIds[size_t(i)]);
+        glGenTextures(2*TextureCount,textureIds.data());
+        for(int i=0;i<2*TextureCount;++i){
+            glActiveTexture(GL_TEXTURE0+(i%TextureCount));glBindTexture(GL_TEXTURE_2D,textureIds[size_t(i)]);
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
@@ -527,15 +875,25 @@ else FragColor=vec4(mix(background,c,alpha),1.0);
     void paintGL() override {
         if(!ready)return;
         if(dirty){
-            if(!uploadMesh(buffer,geometry,cached,text,font))cached=SceneGeometry{};
+            if(!uploadMesh(buffer,geometry,cached,text,font,true))cached=SceneGeometry{};
             dirty=false;
             emit geometryChanged(cached.effectiveWidth,cached.count,int(cached.quality),int(cached.outlineVertices));
         }
         const qreal dpr=devicePixelRatioF();
-        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting,panOffset);
+        if(!prepareShadowMap(buffer,cached,angles(),lighting.shadows,1024))
+            qWarning()<<"Shadow framebuffer unavailable; showing unshadowed preview";
+        if(!ambientOcclusion.prepare(buffer,cached.count,cached.minCorner,cached.maxCorner,angles(),cached.version,lighting.occlusion,1024))
+            qWarning()<<"Ambient occlusion buffers unavailable; showing unoccluded preview";
+        auto bg=backdrop;
+        if(!prepareBackground(bg)){
+            bg.mode=BackgroundMode::Solid;qWarning()<<"Background image unavailable; using solid preview";
+        }
+        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting,panOffset,bg);
+        if(textOverlay&&showTextCursor)textOverlay->update();
     }
     void resizeEvent(QResizeEvent *e) override{
         QOpenGLWidget::resizeEvent(e);
+        if(textOverlay){textOverlay->setGeometry(rect());textOverlay->update();}
         if(lightOverlay){lightOverlay->setGeometry(rect());lightOverlay->raise();}
     }
     void mousePressEvent(QMouseEvent *e) override {
@@ -556,6 +914,14 @@ else FragColor=vec4(mix(background,c,alpha),1.0);
                 selectedLight=dragLight=hit;dragRear=lighting.lights[size_t(hit)].direction().z()<0;
                 dragMode=DragMode::Light;dragButton=Qt::LeftButton;
                 emit lightSelected(hit);refreshLights();e->accept();return;
+            }
+        }
+        if(e->button()==Qt::LeftButton&&showTextCursor){
+            const int hit=pickTextPosition(e->position(),false,false);
+            if(hit>=0){
+                dragMode=DragMode::Text;dragButton=Qt::LeftButton;setCursor(Qt::IBeamCursor);setFocus(Qt::MouseFocusReason);
+                emit textPositionPicked(hit,e->modifiers().testFlag(Qt::ShiftModifier),false);
+                e->accept();return;
             }
         }
         if(e->button()==Qt::LeftButton){dragMode=DragMode::Orbit;dragButton=Qt::LeftButton;e->accept();return;}
@@ -580,6 +946,9 @@ else FragColor=vec4(mix(background,c,alpha),1.0);
                 lighting.lights[size_t(dragLight)].setDirection({sx,sy,sz});
                 emit lightingChanged();refreshLights();
             }
+        }else if(dragMode==DragMode::Text){
+            const int hit=pickTextPosition(e->position(),true,false);
+            if(hit>=0)emit textPositionPicked(hit,true,false);
         }else if(dragMode==DragMode::Orbit){
             const float speed=fine?.025f:.25f;
             rx=std::remainder(rx+float(delta.y())*speed,360.f);
@@ -595,15 +964,32 @@ else FragColor=vec4(mix(background,c,alpha),1.0);
         if(e->button()==dragButton){endDrag();e->accept();return;}
         QOpenGLWidget::mouseReleaseEvent(e);
     }
+    void mouseDoubleClickEvent(QMouseEvent *e)override{
+        if(showTextCursor&&e->button()==Qt::LeftButton&&!e->modifiers().testFlag(Qt::ControlModifier)){
+            const int hit=pickTextPosition(e->position(),false,true);
+            if(hit>=0){endDrag();setFocus(Qt::MouseFocusReason);emit textPositionPicked(hit,false,true);e->accept();return;}
+        }
+        QOpenGLWidget::mouseDoubleClickEvent(e);
+    }
+    void keyPressEvent(QKeyEvent *e)override{
+        // The original QTextEdit remains the single source of truth for
+        // styled text, grapheme navigation, clipboard and keyboard edits.
+        if(showTextCursor&&e->key()!=Qt::Key_Tab&&e->key()!=Qt::Key_Backtab){
+            emit canvasTextKey(e);if(e->isAccepted())return;
+        }
+        QOpenGLWidget::keyPressEvent(e);
+    }
     void wheelEvent(QWheelEvent *e) override {
         zoom=std::clamp(zoom*std::pow(1.0015f,float(e->angleDelta().y())),.3f,4.f);
         emit orientationChanged();update();e->accept();
     }
 private:
-    LightOverlay *lightOverlay=nullptr;
+    LightOverlay *lightOverlay=nullptr,*textOverlay=nullptr;
+    bool showTextCursor=false;
+    int textAnchor=0,textPosition=0;
     int dragLight=-1;
     bool dragRear=false;
-    enum class DragMode { None, Orbit, Pan, Light };
+    enum class DragMode { None, Orbit, Pan, Light, Text };
     DragMode dragMode=DragMode::None;
     Qt::MouseButton dragButton=Qt::NoButton;
     QPointF panOffset; // fraction of canvas width/height, positive right/down
@@ -643,55 +1029,298 @@ private:
         }
     }
     struct SceneGeometry{
+        quint64 version=0;
         int count=0;
         float effectiveWidth=0;
         MeshQuality quality=MeshQuality::High;
         size_t outlineVertices=0;
         std::vector<MeshBatch> batches;
+        std::vector<TextCursorCell> cursorCells;
         QVector3D minCorner{-1,-1,-.5f},maxCorner{1,1,.5f};
     };
-    QOpenGLShaderProgram program;
+    struct ScreenCell {
+        int start=0,end=0;
+        QLineF leading,trailing;
+        QPolygonF polygon;
+    };
+    std::vector<ScreenCell> projectedTextCells()const{
+        std::vector<ScreenCell> cells;
+        if(dirty||cached.cursorCells.empty()||width()<=0||height()<=0)return cells;
+        const qreal dpr=devicePixelRatioF();
+        const auto frame=makeCameraFrame(cached.minCorner,cached.maxCorner,angles(),fitReference,
+            QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,panOffset,lighting.reflection);
+        const float face=frame.model.mapVector(QVector3D(0,0,1)).z();
+        // Edge-on projected cells collapse; leave the artwork orbitable.
+        // Text on a solid board/button is not editable from its hidden rear.
+        if(std::abs(face)<.075f||(face<0&&(geometry.design.mode==DesignMode::Board||geometry.design.mode==DesignMode::Button)))return cells;
+        const auto mvp=frame.projection*frame.model;
+        auto point=[&](float x,float y,float z){
+            const auto ndc=mvp.map(QVector3D(x,y,z));
+            return QPointF((ndc.x()+1)*width()*.5,(1-ndc.y())*height()*.5);
+        };
+        cells.reserve(cached.cursorCells.size());
+        for(const auto &cell:cached.cursorCells){
+            const float z=face>=0?cell.frontZ:cell.backZ;
+            const auto lt=point(cell.x0,cell.top,z),lb=point(cell.x0,cell.bottom,z);
+            const auto rt=point(cell.x1,cell.top,z),rb=point(cell.x1,cell.bottom,z);
+            cells.push_back({cell.start,cell.end,QLineF(lt,lb),QLineF(rt,rb),QPolygonF({lt,rt,rb,lb})});
+        }
+        return cells;
+    }
+    static qreal segmentDistance(const QPointF &p,const QLineF &line){
+        const auto delta=line.p2()-line.p1();
+        const qreal len=QPointF::dotProduct(delta,delta);
+        const qreal t=len>0?std::clamp(QPointF::dotProduct(p-line.p1(),delta)/len,0.,1.):0.;
+        const QPointF gap=p-(line.p1()+t*delta);
+        return std::hypot(gap.x(),gap.y());
+    }
+    QLineF cursorSegment(int position)const{
+        const auto cells=projectedTextCells();
+        for(const auto &cell:cells)if(cell.start==position)return cell.leading;
+        for(const auto &cell:cells)if(cell.end==position)return cell.trailing;
+        for(const auto &cell:cells)if(cell.start<position&&position<cell.end)return cell.leading;
+        return {};
+    }
+    int pickTextPosition(const QPointF &point,bool clamp,bool word)const{
+        const auto cells=projectedTextCells();
+        int hit=-1;double best=std::numeric_limits<double>::infinity();
+        for(const auto &cell:cells){
+            const auto a=segmentDistance(point,cell.leading),b=segmentDistance(point,cell.trailing);
+            const bool inside=cell.polygon.containsPoint(point,Qt::OddEvenFill);
+            const qreal edge=std::min({a,b,segmentDistance(point,QLineF(cell.leading.p1(),cell.trailing.p1())),
+                segmentDistance(point,QLineF(cell.leading.p2(),cell.trailing.p2()))});
+            if(!clamp&&!inside&&edge>10.)continue;
+            // Prefer the closest interior or boundary. Midpoint distance
+            // disambiguates overlapping line cells without changing caret order.
+            const auto mid=(cell.leading.center()+cell.trailing.center())*.5;
+            const auto delta=point-mid;
+            const double score=(inside?0.:edge)+.0001*QPointF::dotProduct(delta,delta)/(1.+QPointF::dotProduct(delta,delta));
+            if(score<best){best=score;hit=word?cell.start:(a<=b?cell.start:cell.end);}
+        }
+        return hit;
+    }
+    void paintTextCursor(QPainter &p){
+        if(!showTextCursor)return;
+        const auto cells=projectedTextCells();if(cells.empty())return;
+        p.setRenderHint(QPainter::Antialiasing);
+        const int from=std::min(textAnchor,textPosition),to=std::max(textAnchor,textPosition);
+        if(from!=to){
+            // A translucent, original editor-only highlight follows the
+            // shaped front plane, while leaving the material visible.
+            p.setPen(Qt::NoPen);p.setBrush(QColor(52,178,224,76));
+            for(const auto &cell:cells)if(cell.start<to&&cell.end>from)p.drawPolygon(cell.polygon);
+            p.setPen(QPen(QColor(68,220,244,230),2,Qt::SolidLine,Qt::RoundCap));
+            for(const auto &cell:cells)if(cell.start<to&&cell.end>from)p.drawLine(cell.leading.p2(),cell.trailing.p2());
+        }
+        QLineF caret;
+        for(const auto &cell:cells)if(cell.start==textPosition){caret=cell.leading;break;}
+        if(caret.isNull())for(const auto &cell:cells)if(cell.end==textPosition){caret=cell.trailing;break;}
+        if(caret.isNull())for(const auto &cell:cells)if(cell.start<textPosition&&textPosition<cell.end){caret=cell.leading;break;}
+        if(!caret.isNull()){
+            p.setPen(QPen(QColor(9,16,23,210),5,Qt::SolidLine,Qt::RoundCap));p.drawLine(caret);
+            p.setPen(QPen(QColor("#e2fbff"),2.5,Qt::SolidLine,Qt::RoundCap));p.drawLine(caret);
+        }
+    }
+    QOpenGLShaderProgram program,depthProgram,backdropProgram,backgroundProgram;
+    GLuint backgroundTexture=0;
+    QByteArray backgroundDigest;
+    bool prepareBackground(const BackgroundSettings &bg){
+        if(bg.mode!=BackgroundMode::Image||bg.image.image.isNull())return true;
+        if(backgroundTexture&&backgroundDigest==bg.image.digest)return true;
+        const auto &im=bg.image.image;GLint maxSize=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maxSize);
+        if(im.width()>maxSize||im.height()>maxSize)return false;
+        if(!backgroundTexture)glGenTextures(1,&backgroundTexture);
+        glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,backgroundTexture);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        auto pixels=im.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+        glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+        for(int i=0;i<16&&glGetError()!=GL_NO_ERROR;++i){}
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,pixels.width(),pixels.height(),0,GL_RGBA,GL_UNSIGNED_BYTE,pixels.constBits());
+        glGenerateMipmap(GL_TEXTURE_2D);
+        const bool ok=glGetError()==GL_NO_ERROR;
+        glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);
+        backgroundDigest=ok?bg.image.digest:QByteArray{};return ok;
+    }
+    void bindBackground(QOpenGLShaderProgram &shader,const BackgroundSettings &bg,const QColor &primary,QSize pixels,QSize fullOutput,QRect tile,bool transparent){
+        auto rgb=[](const QColor &c){return QVector3D(c.redF(),c.greenF(),c.blueF());};
+        const QSize full=fullOutput.isValid()?fullOutput:pixels;
+        const QRect area=tile.isValid()?tile:QRect(QPoint(),full);
+        const bool picture=!transparent&&bg.mode==BackgroundMode::Image&&bg.image.active()&&backgroundTexture&&backgroundDigest==bg.image.digest;
+        const int mode=transparent?0:bg.mode==BackgroundMode::Image&&!picture?0:int(bg.mode);
+        shader.setUniformValue("bgMode",mode);
+        shader.setUniformValue("background",rgb(primary));
+        shader.setUniformValue("bgSecondary",rgb(bg.secondary));
+        shader.setUniformValue("bgMap",QVector4D(float(area.x())/full.width(),float(area.y()+area.height())/full.height(),
+            float(area.width())/(float(pixels.width())*full.width()),-float(area.height())/(float(pixels.height())*full.height())));
+        shader.setUniformValue("bgFullSize",QVector2D(full.width(),full.height()));
+        const float radians=bg.angle*3.14159265358979323846f/180.f;
+        shader.setUniformValue("bgDirection",QVector2D(std::cos(radians),std::sin(radians)));
+        shader.setUniformValue("bgCenter",QVector2D(bg.centerX/100.f,bg.centerY/100.f));
+        shader.setUniformValue("bgRadius",bg.radius/100.f);shader.setUniformValue("bgOpacity",bg.opacity/100.f);
+        shader.setUniformValue("bgFit",int(bg.fit));
+        shader.setUniformValue("bgImageSize",QVector2D(std::max(1,bg.image.image.width()),std::max(1,bg.image.image.height())));
+        shader.setUniformValue("bgImage",7);
+        glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,picture?backgroundTexture:0);glActiveTexture(GL_TEXTURE0);
+    }
+    GLuint shadowTexture=0,shadowFbo=0;
+    int shadowSize=0;
+    bool shadowReady=false;
+    QMatrix4x4 shadowMatrix,receiverMatrix;
+    float receiverZ=0;
+    bool prepareShadowMap(QOpenGLBuffer &target,const SceneGeometry &scene,QVector3D pose,const ShadowSettings &settings,int requested){
+        shadowReady=false;
+        if(!settings.enabled||settings.opacity==0||scene.count<=0)return true;
+        GLint previousFbo=0,previousRead=0,vp[4],limit=0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&previousFbo);glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&previousRead);
+        glGetIntegerv(GL_VIEWPORT,vp);glGetIntegerv(GL_MAX_TEXTURE_SIZE,&limit);
+        int size=std::min(requested,int(limit));
+        if(size<256)return false;
+        if(!shadowFbo)glGenFramebuffers(1,&shadowFbo);
+        if(!shadowTexture)glGenTextures(1,&shadowTexture);
+        glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,shadowTexture);
+        if(size!=shadowSize){
+            glTexImage2D(GL_TEXTURE_2D,0,GL_DEPTH_COMPONENT24,size,size,0,GL_DEPTH_COMPONENT,GL_UNSIGNED_INT,nullptr);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_BORDER);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_BORDER);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_COMPARE_MODE,GL_COMPARE_REF_TO_TEXTURE);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_COMPARE_FUNC,GL_LEQUAL);
+            const GLfloat border[]={1,1,1,1};glTexParameterfv(GL_TEXTURE_2D,GL_TEXTURE_BORDER_COLOR,border);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER,shadowFbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,shadowTexture,0);
+        glDrawBuffer(GL_NONE);glReadBuffer(GL_NONE);
+        const bool complete=glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+        if(complete){
+            shadowSize=size;
+            const auto model=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,pose,QSize(1,1),1).model;
+            const auto dir=settings.direction();
+            const float span=std::max(.01f,(scene.maxCorner-scene.minCorner).length());
+            const auto center=model.map((scene.minCorner+scene.maxCorner)*.5f);
+            QMatrix4x4 light;light.lookAt(center+dir*span*2,center,QVector3D(0,1,0));
+            const auto combined=light*model;
+            QVector3D lo(1e10f,1e10f,1e10f),hi(-1e10f,-1e10f,-1e10f);
+            float lowest=1e10f;
+            for(int i=0;i<8;++i){
+                const QVector3D p(i&1?scene.minCorner.x():scene.maxCorner.x(),i&2?scene.minCorner.y():scene.maxCorner.y(),i&4?scene.minCorner.z():scene.maxCorner.z());
+                const auto v=combined.map(p);lowest=std::min(lowest,model.map(p).z());
+                lo.setX(std::min(lo.x(),v.x()));lo.setY(std::min(lo.y(),v.y()));lo.setZ(std::min(lo.z(),v.z()));
+                hi.setX(std::max(hi.x(),v.x()));hi.setY(std::max(hi.y(),v.y()));hi.setZ(std::max(hi.z(),v.z()));
+            }
+            const float pad=span*.06f;
+            // Fit a square light frustum: equal texel scale on both axes.
+            const float half=std::max(hi.x()-lo.x(),hi.y()-lo.y())*.5f+pad;
+            const auto c=(lo+hi)*.5f;
+            QMatrix4x4 projection;projection.ortho(c.x()-half,c.x()+half,c.y()-half,c.y()+half,-hi.z()-pad,-lo.z()+pad);
+            receiverMatrix=projection*light;shadowMatrix=receiverMatrix*model;
+            receiverZ=lowest-span*(.008f+.18f*settings.distance/100.f);
+            glViewport(0,0,size,size);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);
+            glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);glDisable(GL_CULL_FACE);
+            glClearDepth(1.0);glClear(GL_DEPTH_BUFFER_BIT);
+            QOpenGLVertexArrayObject::Binder binding(&vao);
+            if(target.bind()&&depthProgram.bind()){
+                depthProgram.setUniformValue("shadowMatrix",shadowMatrix);
+                glDisableVertexAttribArray(1);glDisableVertexAttribArray(2);
+                depthProgram.enableAttributeArray(0);depthProgram.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
+                glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(1.f,2.f);
+                glDrawArrays(GL_TRIANGLES,0,scene.count);
+                glDisable(GL_POLYGON_OFFSET_FILL);
+                depthProgram.release();target.release();shadowReady=true;
+            }
+        }else shadowSize=0;
+        glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(previousFbo));glBindFramebuffer(GL_READ_FRAMEBUFFER,GLuint(previousRead));
+        glViewport(vp[0],vp[1],vp[2],vp[3]);
+        return shadowReady;
+    }
+    void bindShadowUniforms(QOpenGLShaderProgram &shader,const ShadowSettings &s){
+        glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,shadowReady?shadowTexture:0);glActiveTexture(GL_TEXTURE0);
+        shader.setUniformValue("shadowDepth",4);
+        shader.setUniformValue("shadowRadius",s.softness==0?0.f:.025f*s.softness/100.f);
+        if(shadowReady&&s.softness>0){
+            // Precalculate the Vogel disk once per quality, rather than
+            // calculating trigonometry for every raster fragment.
+            auto kernel=[](int count){
+                std::array<QVector3D,96> taps{};
+                for(int i=0;i<count;++i){
+                    const float r=std::sqrt((i+.5f)/count),a=i*2.39996323f;
+                    taps[size_t(i)]={r*std::cos(a),r*std::sin(a),std::exp(-2.f*r*r)};
+                }
+                return taps;
+            };
+            static const auto preview=kernel(48),exported=kernel(96);
+            const bool high=shadowSize>1024;
+            shader.setUniformValue("shadowSamples",high?96:48);
+            shader.setUniformValueArray("shadowKernel",(high?exported:preview).data(),high?96:48);
+        }
+        shader.setUniformValue("shadowOpacity",s.opacity/100.f);
+        shader.setUniformValue("shadowTint",QVector3D(s.colour.redF(),s.colour.greenF(),s.colour.blueF()));
+    }
     QOpenGLBuffer buffer{QOpenGLBuffer::VertexBuffer};
     QOpenGLVertexArrayObject vao;
-    std::array<GLuint,TextureCount> textureIds{};
-    std::array<QByteArray,TextureCount> uploadedTextures{};
-    void bindSurfaceTextures(const TextureSet &textures){
+    std::array<GLuint,2*TextureCount> textureIds{};
+    struct GpuTexture{QByteArray digest;GLuint id=0;qint64 bytes=0;quint64 used=0;};
+    std::vector<GpuTexture> gpuTextures;
+    quint64 textureClock=0;
+    qint64 gpuTextureBytes=0;
+    GLuint cachedTexture(const SurfaceTexture &t,const std::array<GLuint,TextureCount> &protectedIds){
+        for(auto &item:gpuTextures)if(item.digest==t.digest){item.used=++textureClock;return item.id;}
+        const qint64 bytes=qint64(t.image.width())*t.image.height()*4*4/3;
+        constexpr qint64 limit=128ll*1024*1024;
+        while((gpuTextureBytes+bytes>limit||gpuTextures.size()>=32)&&!gpuTextures.empty()){
+            auto oldest=gpuTextures.end();
+            for(auto it=gpuTextures.begin();it!=gpuTextures.end();++it){
+                if(std::find(protectedIds.begin(),protectedIds.end(),it->id)!=protectedIds.end())continue;
+                if(oldest==gpuTextures.end()||it->used<oldest->used)oldest=it;
+            }
+            if(oldest==gpuTextures.end())break;
+            glDeleteTextures(1,&oldest->id);gpuTextureBytes-=oldest->bytes;gpuTextures.erase(oldest);
+        }
+        GLuint id=0;glGenTextures(1,&id);glBindTexture(GL_TEXTURE_2D,id);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        const auto image=t.image.convertToFormat(QImage::Format_RGBA8888).mirrored();
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width(),image.height(),0,GL_RGBA,GL_UNSIGNED_BYTE,image.constBits());
+        glGenerateMipmap(GL_TEXTURE_2D);
+        gpuTextures.push_back({t.digest,id,bytes,++textureClock});gpuTextureBytes+=bytes;return id;
+    }
+    void bindSurfaceTextures(const TextureSet &textures,bool panel){
         static const char *names[]={"textureFront","textureBack","textureBevel","textureSide"};
-        std::array<QVector4D,TextureCount> transform,settings;
+        std::array<QVector4D,TextureCount> transform,settings;std::array<GLuint,TextureCount> protectedIds{};
         glPixelStorei(GL_UNPACK_ALIGNMENT,1);
         for(int i=0;i<TextureCount;++i){
-            const auto &t=textures[size_t(i)];
-            glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,textureIds[size_t(i)]);
-            if(t.active()&&uploadedTextures[size_t(i)]!=t.digest){
-                // QImage origin is top-left; OpenGL UV origin is bottom-left.
-                const auto image=t.image.convertToFormat(QImage::Format_RGBA8888).mirrored();
-                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width(),image.height(),0,GL_RGBA,
-                    GL_UNSIGNED_BYTE,image.constBits());
-                glGenerateMipmap(GL_TEXTURE_2D);uploadedTextures[size_t(i)]=t.digest;
-            }
+            const auto &t=textures[size_t(i)];const size_t slot=size_t(i+(panel?TextureCount:0));
+            glActiveTexture(GL_TEXTURE0+i);
+            const auto id=t.active()?cachedTexture(t,protectedIds):textureIds[slot];
+            protectedIds[size_t(i)]=id;glBindTexture(GL_TEXTURE_2D,id);
             program.setUniformValue(names[i],i);
             transform[size_t(i)]=QVector4D(t.scale/100.f,t.rotation*.017453292519943295f,t.offsetX/100.f,t.offsetY/100.f);
             settings[size_t(i)]=QVector4D(t.active()?1.f:0.f,t.bump/100.f,
-                t.image.isNull()?1.f:float(t.image.height())/t.image.width(),0);
+                t.image.isNull()?1.f:float(t.image.height())/t.image.width(),t.tint?1.f:0.f);
         }
         program.setUniformValueArray("textureTransform",transform.data(),TextureCount);
         program.setUniformValueArray("textureSettings",settings.data(),TextureCount);
-        glPixelStorei(GL_UNPACK_ALIGNMENT,4);
-        glActiveTexture(GL_TEXTURE0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT,4);glActiveTexture(GL_TEXTURE0);
     }
     void unbindSurfaceTextures(){
         for(int i=0;i<TextureCount;++i){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,0);}
         glActiveTexture(GL_TEXTURE0);
     }
     SceneGeometry cached;
+    quint64 geometryVersion=0;
+    AmbientOcclusionRenderer ambientOcclusion;
     QVector3D fitReference{15,-25,0};
     QPointF last;
-    bool uploadMesh(QOpenGLBuffer &target,const MeshOptions &options,SceneGeometry &scene,const QString &wording,const QFont &typeface){
-        const auto mesh=makeTextMesh(wording,typeface,options);
-        scene=SceneGeometry{};
+    bool uploadMesh(QOpenGLBuffer &target,const MeshOptions &options,SceneGeometry &scene,const QString &wording,const QFont &typeface,bool includeCursor=false){
+        const auto mesh=makeTextMesh(wording,typeface,options,includeCursor);
+        scene=SceneGeometry{};scene.version=++geometryVersion;
         if(mesh.vertices.size()>size_t(std::numeric_limits<int>::max()/sizeof(Vertex)))return false;
         scene.count=int(mesh.vertices.size());scene.effectiveWidth=mesh.effectiveBevel;
-        scene.quality=mesh.effectiveQuality;scene.outlineVertices=mesh.outlineVertices;scene.batches=mesh.batches;
+        scene.quality=mesh.effectiveQuality;scene.outlineVertices=mesh.outlineVertices;scene.batches=mesh.batches;scene.cursorCells=mesh.cursorCells;
         if(!scene.count)return true;
         const auto first=mesh.vertices.front();scene.minCorner=scene.maxCorner=QVector3D(first.px,first.py,first.pz);
         for(const auto &p:mesh.vertices){
@@ -704,7 +1333,7 @@ private:
         const bool ok=target.size()==bytes;
         target.release();return ok;
     }
-    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan){
+    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan,const BackgroundSettings &bg,QSize fullOutput={},QRect tile={}){
         glViewport(0,0,pixels.width(),pixels.height());
         // Qt's widget compositor and screenshot capture may leave state behind.
         // Establish the same drawing state for the viewport and all offscreen exports.
@@ -715,13 +1344,34 @@ private:
         if(transparent)glClearColor(0,0,0,0);
         else glClearColor(style.background.redF(),style.background.greenF(),style.background.blueF(),1);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-        if(scene.count<=0)return;
-        const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,pixels,viewZoom,pan);
-        QOpenGLVertexArrayObject::Binder binding(&vao);if(!target.bind())return;
+        QOpenGLVertexArrayObject::Binder binding(&vao);
+        if(!transparent&&bg.mode!=BackgroundMode::Solid){
+            glDisable(GL_DEPTH_TEST);glDisableVertexAttribArray(0);glDisableVertexAttribArray(1);glDisableVertexAttribArray(2);
+            backgroundProgram.bind();bindBackground(backgroundProgram,bg,style.background,pixels,fullOutput,tile,false);
+            glDrawArrays(GL_TRIANGLES,0,3);backgroundProgram.release();glEnable(GL_DEPTH_TEST);
+        }
+        if(scene.count<=0){glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);return;}
+        const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,fullOutput.isValid()?fullOutput:pixels,viewZoom,pan,rig.reflection);
+        if(!target.bind())return;
+        const auto projection=tile.isValid()?exportTileProjection(fullOutput,tile)*frame.projection:frame.projection;
+        if(shadowReady&&rig.shadows.backdrop){
+            glDisable(GL_DEPTH_TEST);
+            glDisableVertexAttribArray(0);glDisableVertexAttribArray(1);glDisableVertexAttribArray(2);
+            backdropProgram.bind();bindShadowUniforms(backdropProgram,rig.shadows);
+            backdropProgram.setUniformValue("inverseProjection",projection.inverted());
+            backdropProgram.setUniformValue("receiverMatrix",receiverMatrix);
+            backdropProgram.setUniformValue("receiverZ",receiverZ);
+            backdropProgram.setUniformValue("transparentOutput",transparent);
+            bindBackground(backdropProgram,bg,style.background,pixels,fullOutput,tile,transparent);
+            glDrawArrays(GL_TRIANGLES,0,3);backdropProgram.release();glEnable(GL_DEPTH_TEST);
+        }
         program.bind();
-        program.setUniformValue("mvp",frame.projection*frame.model);
+        bindShadowUniforms(program,rig.shadows);
+        ambientOcclusion.bind(program,rig.occlusion);
+        program.setUniformValue("shadowsEnabled",shadowReady);
+        program.setUniformValue("shadowMatrix",shadowMatrix);
+        program.setUniformValue("shadowDirection",rig.shadows.direction());
         program.setUniformValue("normalMatrix",frame.model.normalMatrix());
-        Q_UNUSED(opts);
         auto rgb=[](const QColor &c){return QVector3D(c.redF(),c.greenF(),c.blueF());};
         program.setUniformValue("localMin",scene.minCorner);
         program.setUniformValue("localSpan",scene.maxCorner-scene.minCorner);
@@ -730,39 +1380,92 @@ private:
         program.setUniformValueArray("lightDirection",directions.data(),int(directions.size()));
         program.setUniformValueArray("lightEnergy",energies.data(),int(energies.size()));
         program.setUniformValue("ambient",rig.ambient);
-        program.setUniformValue("roughness",style.advanced.roughness/100.f);
-        program.setUniformValue("metalness",style.advanced.metalness/100.f);
-        program.setUniformValue("reflections",style.advanced.reflections/100.f);
-        program.setUniformValue("transmission",style.advanced.transmission/100.f);
-        program.setUniformValue("indexOfRefraction",style.advanced.ior/100.f);
         program.setUniformValue("transparentOutput",transparent);
-        program.setUniformValue("background",rgb(style.background));
-        bindSurfaceTextures(style.textures);
+        bindBackground(program,bg,style.background,pixels,fullOutput,tile,transparent);
         program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
         program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
         program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
+        // Share the exact material/texture/lighting path between the main
+        // artwork and its reflected silhouette, including per-letter overrides.
+        auto drawBatches=[&](){
+        int boundTarget=-1;TextureSet boundTextures;bool texturesBound=false;
         for(const auto &batch:scene.batches){
+            const int targetIndex=batch.support?1:0;
+            if(boundTarget!=targetIndex){
+                const auto &material=batch.support?opts.design.advanced:style.advanced;
+                program.setUniformValue("roughness",material.roughness/100.f);
+                program.setUniformValue("metalness",material.metalness/100.f);
+                program.setUniformValue("reflections",material.reflections/100.f);
+                program.setUniformValue("transmission",material.transmission/100.f);
+                program.setUniformValue("indexOfRefraction",material.ior/100.f);
+                boundTarget=targetIndex;
+            }
+            auto effectiveTextures=batch.support?opts.design.textures:style.textures;
+            if(!batch.support)for(int i=0;i<TextureCount;++i){
+                const auto &o=batch.style.textures[size_t(i)];if(o.assigned)effectiveTextures[size_t(i)]=o.texture;
+            }
+            if(!texturesBound||effectiveTextures!=boundTextures){
+                bindSurfaceTextures(effectiveTextures,batch.support);boundTextures=std::move(effectiveTextures);texturesBound=true;
+            }
             const float height=std::min(batch.effectiveBevel,batch.depth*.45f);
             program.setUniformValue("roundedBevel",batch.profile==2&&height>0);
             program.setUniformValue("bevelShoulder",batch.depth*.5f-height);
             program.setUniformValue("bevelHeight",std::max(height,1e-7f));
             program.setUniformValue("bevelRatio",height/std::max(batch.effectiveBevel,1e-7f));
+            program.setUniformValue("batchCentreZ",batch.centreZ);
+            program.setUniformValue("useSurfaceTextures",true);
             const auto &p=batch.style;
-            auto colour=[&](int i,const QColor &fallback){return rgb(p.colours[size_t(i)].isValid()?p.colours[size_t(i)]:fallback);};
+            auto colour=[&](int i,const QColor &fallback){
+                if(batch.support)return rgb(opts.design.surfaceColour(i));
+                return rgb(p.colours[size_t(i)].isValid()?p.colours[size_t(i)]:fallback);
+            };
             program.setUniformValue("base",colour(0,style.front));
             program.setUniformValue("flank",colour(1,style.sides));
             program.setUniformValue("edgeColour",colour(2,style.bevel));
             program.setUniformValue("backColour",colour(3,style.back));
             program.setUniformValue("gradientEnd",colour(4,style.gradientEnd));
-            program.setUniformValue("finish",p.finish>=0?p.finish:int(style.finish));
+            program.setUniformValue("finish",batch.support?opts.design.finish:p.finish>=0?p.finish:int(style.finish));
             glDrawArrays(GL_TRIANGLES,GLint(batch.first),GLsizei(batch.count));
         }
-        unbindSurfaceTextures();program.release();target.release();
+        };
+        const auto &refl=rig.reflection;
+        program.setUniformValue("reflectionPass",false);
+        program.setUniformValue("reflectionDepthOnly",false);
+        if(refl.enabled&&refl.opacity>0){
+            program.setUniformValue("mvp",projection*frame.reflectionModel);
+            program.setUniformValue("reflectionPass",true);
+            program.setUniformValue("reflectionDepthOnly",true);
+            program.setUniformValue("reflectionYAxis",QVector3D(frame.model(1,0),frame.model(1,1),frame.model(1,2)));
+            program.setUniformValue("reflectionRange",QVector2D(frame.reflectionLowY,frame.reflectionSpan));
+            program.setUniformValue("reflectionOpacity",refl.opacity/100.f);
+            program.setUniformValue("reflectionFade",refl.fade/100.f);
+            // Depth prepass resolves overlapping bevels and extrusion before
+            // blending. Stencil prevents double blending at coplanar joins.
+            // The same vertex program and projection are used in both passes.
+            glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
+            glDrawArrays(GL_TRIANGLES,0,scene.count);
+            glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+            program.setUniformValue("reflectionDepthOnly",false);
+            glDepthFunc(GL_EQUAL);glDepthMask(GL_FALSE);
+            glStencilMask(0xff);glClearStencil(0);glClear(GL_STENCIL_BUFFER_BIT);
+            glEnable(GL_STENCIL_TEST);glStencilFunc(GL_EQUAL,0,0xff);glStencilOp(GL_KEEP,GL_KEEP,GL_INCR);
+            glEnable(GL_BLEND);glBlendEquation(GL_FUNC_ADD);glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+            drawBatches();
+            // The reflection lies below the posed object and is not a
+            // real scene occluder. Restore the depth state for the artwork.
+            glDisable(GL_BLEND);glDisable(GL_STENCIL_TEST);
+            glDepthMask(GL_TRUE);glDepthFunc(GL_LESS);glClear(GL_DEPTH_BUFFER_BIT);
+            program.setUniformValue("reflectionPass",false);
+        }
+        program.setUniformValue("mvp",projection*frame.model);
+        drawBatches();
+        unbindSurfaceTextures();ambientOcclusion.unbind();glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);program.release();target.release();
     }
 };
 namespace {
 constexpr int FAMILY=QTextFormat::UserProperty+1,SIZE=FAMILY+1;
 constexpr int PART_DEPTH=SIZE+1,PART_WIDTH=PART_DEPTH+1,PART_PROFILE=PART_WIDTH+1,PART_FINISH=PART_PROFILE+1,PART_COLOUR=PART_FINISH+1;
+constexpr int PART_TEXTURE=PART_COLOUR+5;
 constexpr int MaxBevelWidth=36; // UI units; 36.0 corresponds to .036 mesh units.
 QTextCharFormat charFormat(const TextStyleRun &style){
     QTextCharFormat fmt;
@@ -774,6 +1477,8 @@ QTextCharFormat charFormat(const TextStyleRun &style){
     if(style.part.profile>=0)fmt.setProperty(PART_PROFILE,style.part.profile);
     if(style.part.finish>=0)fmt.setProperty(PART_FINISH,style.part.finish);
     for(int i=0;i<5;++i)if(style.part.colours[size_t(i)].isValid())fmt.setProperty(PART_COLOUR+i,style.part.colours[size_t(i)]);
+    for(int i=0;i<TextureCount;++i)if(style.part.textures[size_t(i)].assigned)
+        fmt.setProperty(PART_TEXTURE+i,QVariant::fromValue(style.part.textures[size_t(i)]));
     return fmt;
 }
 PartStyle partFormat(const QTextCharFormat &fmt){
@@ -781,6 +1486,7 @@ PartStyle partFormat(const QTextCharFormat &fmt){
     auto value=[&](int key){return fmt.hasProperty(key)?fmt.property(key).toInt():-1;};
     p.depth=value(PART_DEPTH);p.width=value(PART_WIDTH);p.profile=value(PART_PROFILE);p.finish=value(PART_FINISH);
     for(int i=0;i<5;++i)p.colours[size_t(i)]=fmt.property(PART_COLOUR+i).value<QColor>();
+    for(int i=0;i<TextureCount;++i)p.textures[size_t(i)]=fmt.property(PART_TEXTURE+i).value<TextureOverride>();
     return p;
 }
 }
@@ -788,7 +1494,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.5.0");
+        setWindowTitle("RBSB 3D Maker • Development 0.8.0");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -823,7 +1529,7 @@ public:
         templates->setShortcut(QKeySequence("Ctrl+Shift+T"));
         connect(templates,&QAction::triggered,this,[this]{chooseTemplate();});
         auto *exportAction=file->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),"Export image…");
-        exportAction->setShortcut(QKeySequence("Ctrl+E"));
+        exportAction->setShortcut(QKeySequence("Ctrl+Shift+E"));
         connect(exportAction,&QAction::triggered,this,[this]{exportArtwork();});
         file->addSeparator();auto *quit=file->addAction("Quit");quit->setShortcut(QKeySequence::Quit);connect(quit,&QAction::triggered,this,&QWidget::close);
         auto *editMenu=menuBar()->addMenu("&Edit");
@@ -839,18 +1545,33 @@ public:
         auto *viewMenu=menuBar()->addMenu("&View");
         auto *fit=viewMenu->addAction("Fit artwork");fit->setShortcut(QKeySequence("Ctrl+0"));connect(fit,&QAction::triggered,view,&Viewport::fit);
         auto *reset=viewMenu->addAction("Reset view");connect(reset,&QAction::triggered,view,&Viewport::reset);
+        cursorAction=viewMenu->addAction("Show / hide text cursor");
+        QPixmap cursorIcon(48,48);cursorIcon.fill(Qt::transparent);
+        {QPainter painter(&cursorIcon);painter.setRenderHint(QPainter::Antialiasing);
+         painter.setPen(QPen(QColor("#38bfd8"),3,Qt::SolidLine,Qt::RoundCap));
+         painter.drawRoundedRect(QRectF(5,11,12,26),2,2);painter.drawLine(24,6,24,42);
+         painter.drawLine(19,6,29,6);painter.drawLine(19,42,29,42);painter.drawRoundedRect(QRectF(31,11,12,26),2,2);}
+        cursorAction->setIcon(QIcon(cursorIcon));
+        cursorAction->setIconText("Text cursor");cursorAction->setCheckable(true);
+        cursorAction->setShortcut(QKeySequence("Ctrl+E"));
+        cursorAction->setToolTip("Show / hide text cursor (Ctrl+E). Click or drag lettering to select; drag empty canvas to rotate.");
+        connect(cursorAction,&QAction::toggled,this,[this](bool on){
+            view->setTextCursorVisible(on);syncCanvasCursor();
+            if(on){view->setFocus(Qt::ShortcutFocusReason);statusBar()->showMessage("Text cursor on · Click/drag letters, double-click a word · Ctrl+E hides",5000);}
+            else statusBar()->showMessage("Text cursor hidden",1800);
+        });
         viewMenu->addSeparator();
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.5.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.8.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
         addToolBar(Qt::TopToolBarArea,commands);commands->addAction(newAction);commands->addAction(open);commands->addAction(save);commands->addSeparator();commands->addAction(templates);commands->addAction(exportAction);
         commands->addSeparator();auto *editAction=commands->addAction(toolIcon(0),"Edit text");editAction->setShortcut(QKeySequence("Ctrl+T"));
         connect(editAction,&QAction::triggered,this,[this]{selectInspector(0);edit->setFocus();});
-        commands->addAction(fit);commands->addAction(reset);
+        commands->addAction(cursorAction);commands->addAction(fit);commands->addAction(reset);
         addToolBarBreak(Qt::TopToolBarArea);
         typebar=new QToolBar("Typography");typebar->setObjectName("typographyToolbar");typebar->setMovable(false);
         addToolBar(Qt::TopToolBarArea,typebar);
@@ -873,15 +1594,44 @@ public:
         dock->setAllowedAreas(Qt::LeftDockWidgetArea|Qt::RightDockWidgetArea);dock->setFeatures(QDockWidget::DockWidgetClosable|QDockWidget::DockWidgetMovable);
         dock->setMinimumWidth(245);
         toolbox=new QToolBox;toolbox->setObjectName("propertiesPages");
-        toolbox->setStyleSheet("QToolBox::tab { background: palette(button); color: palette(button-text); border: none; border-radius: 3px; padding: 7px 10px; } QToolBox::tab:selected { border-left: 3px solid palette(highlight); font-weight: bold; }");dock->setWidget(toolbox);addDockWidget(Qt::RightDockWidgetArea,dock);
+        toolbox->setStyleSheet("QToolBox::tab { background: palette(button); color: palette(button-text); border: none; border-radius: 3px; padding: 7px 10px; } QToolBox::tab:selected { border-left: 3px solid palette(highlight); font-weight: bold; }");
+        auto *inspector=new QWidget;auto *inspectorLayout=new QVBoxLayout(inspector);inspectorLayout->setContentsMargins(0,0,0,0);inspectorLayout->setSpacing(4);
+        objectTargetRow=new QWidget;auto *objectLayout=new QHBoxLayout(objectTargetRow);objectLayout->setContentsMargins(8,4,8,3);
+        objectLayout->addWidget(new QLabel("Edit object"));objectTarget=new QComboBox;objectTarget->addItems({"Lettering","Panel / Frame"});
+        objectTarget->setToolTip("Choose which object the Extrusion, Bevel, Colours, Materials and Textures tools edit.");
+        objectLayout->addWidget(objectTarget,1);inspectorLayout->addWidget(objectTargetRow);objectTargetRow->hide();
+        inspectorLayout->addWidget(toolbox,1);dock->setWidget(inspector);addDockWidget(Qt::RightDockWidgetArea,dock);
         resizeDocks({dock},{300},Qt::Horizontal);
         auto *toggle=dock->toggleViewAction();toggle->setText("Properties");commands->addSeparator();commands->addAction(toggle);viewMenu->addAction(toggle);
         viewMenu->addAction(typebar->toggleViewAction());
         rail=new QToolBar("Tool access");rail->setObjectName("toolRail");rail->setMovable(false);
         rail->setOrientation(Qt::Vertical);rail->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);rail->setIconSize(QSize(23,23));
         addToolBar(Qt::LeftToolBarArea,rail);viewMenu->addAction(rail->toggleViewAction());
+        auto *designGroup=new QWidget;
+        auto *designLayout=new QVBoxLayout(designGroup);designLayout->setContentsMargins(3,4,3,4);designLayout->setSpacing(2);
+        auto *designLabel=new QLabel("DESIGN");designLabel->setAlignment(Qt::AlignCenter);designLayout->addWidget(designLabel);
+        auto *designChoice=new QButtonGroup(this);designChoice->setExclusive(true);
+        const QStringList modeNames{"Text only","Button","Board","Cut-out","Border"};
+        const QStringList modeTips{"Free-standing 3D lettering","Flat lettering on a solid button","Raised lettering on a solid plaque",
+                                  "Letter-shaped holes through a solid plaque","Free-standing lettering inside an open frame"};
+        for(int i=0;i<modeNames.size();++i){
+            auto *button=new QToolButton;button->setText(modeNames[i]);button->setIcon(designIcon(i));
+            button->setIconSize(QSize(19,19));button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            button->setToolTip(modeTips[i]);button->setAccessibleName(modeNames[i]);button->setCheckable(true);
+            button->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+            button->setStyleSheet("QToolButton { text-align: left; padding: 3px; border: 1px solid transparent; border-radius: 4px; } QToolButton:hover { border-color: palette(mid); } QToolButton:checked { border-color: palette(highlight); background: palette(alternate-base); }");
+            designChoice->addButton(button,i);designButtons[size_t(i)]=button;designLayout->addWidget(button);
+            connect(button,&QToolButton::clicked,this,[this,i]{setDesignMode(DesignMode(i),true);});
+        }
+        svgLibraryRail=new QToolButton;svgLibraryRail->setText("SVG library");svgLibraryRail->setIcon(toolIcon(9));
+        svgLibraryRail->setIconSize(QSize(19,19));svgLibraryRail->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        svgLibraryRail->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+        svgLibraryRail->setToolTip("Browse built-in SVG artwork");svgLibraryRail->setAccessibleName("SVG artwork library");
+        svgLibraryRail->setObjectName("svgLibraryRail");designLayout->addWidget(svgLibraryRail);
+        connect(svgLibraryRail,&QToolButton::clicked,this,[this]{showSvgLibrary();});
+        designButtons[0]->setChecked(true);rail->addWidget(designGroup);rail->addSeparator();
         auto *group=new QActionGroup(this);group->setExclusive(true);
-        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures"};
+        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures","Design","Shadows","Reflection","Occlusion","Background"};
         for(int i=0;i<names.size();++i){
             auto *a=rail->addAction(toolIcon(i),names[i]);a->setCheckable(true);group->addAction(a);quick.push_back(a);
             a->setToolTip(names[i]+" properties");connect(a,&QAction::triggered,this,[this,i]{selectInspector(i);});
@@ -922,8 +1672,24 @@ public:
         auto initial=TextStyleRun{};initial.family=view->font.family();initial.bold=true;
         edit->textCursor().insertText(view->text,charFormat(initial));syncText();
         connect(edit,&QTextEdit::textChanged,this,[this]{syncText();});
-        connect(edit,&QTextEdit::cursorPositionChanged,this,[this]{refreshStyleControls();refreshPartControls();});
-        connect(edit,&QTextEdit::selectionChanged,this,[this]{refreshPartControls();});
+        connect(edit,&QTextEdit::cursorPositionChanged,this,[this]{refreshStyleControls();refreshPartControls();syncColourControls();syncTextureControls();syncCanvasCursor();});
+        connect(edit,&QTextEdit::selectionChanged,this,[this]{refreshPartControls();syncColourControls();syncTextureControls();syncCanvasCursor();});
+        connect(view,&Viewport::textPositionPicked,this,[this](int position,bool extend,bool word){
+            auto c=edit->textCursor();
+            const int end=std::max(0,edit->document()->characterCount()-1);
+            c.setPosition(std::clamp(position,0,end),extend?QTextCursor::KeepAnchor:QTextCursor::MoveAnchor);
+            if(word)c.select(QTextCursor::WordUnderCursor);
+            edit->setTextCursor(c);
+            // Selecting the artwork's lettering chooses the lettering target,
+            // including when the Frame inspector was previously active.
+            if(panelTarget())objectTarget->setCurrentIndex(0);
+            syncCanvasCursor();checkpointHistory();
+        });
+        connect(view,&Viewport::canvasTextKey,this,[this](QKeyEvent *event){
+            QKeyEvent forwarded(QEvent::KeyPress,event->key(),event->modifiers(),event->text(),event->isAutoRepeat(),event->count());
+            forwarded.setAccepted(false);QApplication::sendEvent(edit,&forwarded);event->setAccepted(forwarded.isAccepted());
+            syncCanvasCursor();
+        });
         connect(fonts,&QFontComboBox::currentFontChanged,this,[this](const QFont &f){QTextCharFormat fmt;fmt.setProperty(FAMILY,f.family());fmt.setFontFamilies({f.family()});applyFormat(fmt);});
         connect(bold,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontWeight(b?QFont::Bold:QFont::Normal);applyFormat(fmt);});
         connect(italic,&QToolButton::toggled,this,[this](bool b){QTextCharFormat fmt;fmt.setFontItalic(b);applyFormat(fmt);});
@@ -937,13 +1703,13 @@ public:
         meshPanel->addWidget(depthScope);
         auto *geo=new QFormLayout;meshPanel->addLayout(geo);depth=slider(geo,"Depth",1,100,22,0,&depthReadout);
         depthReadout->setMinimumWidth(depthReadout->fontMetrics().horizontalAdvance("Mixed")+4);
-        depth->setToolTip("Changes highlighted text only; with no selection, changes the default for text that inherits depth.");
+        depth->setToolTip("Lettering: highlighted text or the artwork default. Panel / Frame: independent panel depth.");
         inheritDepth=new QPushButton("Inherit artwork depth");meshPanel->addWidget(inheritDepth);meshPanel->addStretch();
         connect(depth,&QSlider::valueChanged,this,[this](int v){editExtrusionDepth(v);});
         // Releasing the slider at its displayed position is also an explicit
         // choice when a selection initially contains different depths.
         connect(depth,&QSlider::sliderReleased,this,[this]{if(depthMixed)editExtrusionDepth(depth->value());});
-        connect(inheritDepth,&QPushButton::clicked,this,[this]{setPartProperty(PART_DEPTH,-1);});
+        connect(inheritDepth,&QPushButton::clicked,this,[this]{if(!panelTarget())setPartProperty(PART_DEPTH,-1);});
         refreshExtrusionControl();
         auto *bevelPanel=page(2,"Bevel profile");
         profiles=new QComboBox;profiles->addItems(bevelProfiles());profiles->setCurrentIndex(2);
@@ -955,15 +1721,26 @@ public:
         effective->setMinimumHeight(effective->fontMetrics().lineSpacing()+4);
         effective->setToolTip("The bevel is safely reduced when the requested width would collapse a glyph's outline or holes.");
         bevelPanel->addWidget(effective);bevelPanel->addStretch();
-        connect(profiles,&QComboBox::currentIndexChanged,this,[this](int v){view->geometry.profile=v;view->rebuild();});
-        connect(bevel,&QSlider::valueChanged,this,[this](int v){view->geometry.bevelWidth=v/1000.f;view->rebuild();});
+        connect(profiles,&QComboBox::currentIndexChanged,this,[this](int v){
+            if(panelTarget()){view->geometry.design.profile=v;syncDesignControls();}
+            else view->geometry.profile=v;
+            view->rebuild();queueHistoryCheckpoint();
+        });
+        connect(bevel,&QSlider::valueChanged,this,[this](int v){
+            if(panelTarget()){view->geometry.design.bevel=v;syncDesignControls();}
+            else view->geometry.bevelWidth=v/1000.f;
+            view->rebuild();queueHistoryCheckpoint();
+        });
         connect(view,&Viewport::geometryChanged,this,[this](float width,int vertices,int usedQuality,int outlineVertices){
             if(!vertices){effective->setText("No outline to display");statusBar()->showMessage("No geometry");return;}
             // Keep topology protection in the mesh engine. Report the actual
             // width calmly rather than displaying a warning during editing.
-            if(std::any_of(view->geometry.runs.begin(),view->geometry.runs.end(),[](const TextStyleRun &r){return r.part.overridden();}))effective->setText("Per-part settings active.");
+            if(panelTarget()){
+                if(!view->geometry.design.profile)effective->setText("No panel bevel applied.");
+                else effective->setText(QString("Applied panel width: %1").arg(view->appliedBevel(true)*1000,0,'f',1));
+            }else if(std::any_of(view->geometry.runs.begin(),view->geometry.runs.end(),[](const TextStyleRun &r){return r.part.overridden();}))effective->setText("Per-part settings active.");
             else if(!view->geometry.profile)effective->setText("No bevel applied.");
-            else effective->setText(QString("Applied width: %1").arg(width*1000,0,'f',1));
+            else effective->setText(QString("Applied width: %1").arg((view->geometry.design.mode==DesignMode::Text?width:view->appliedBevel(false))*1000,0,'f',1));
             const QStringList qualityNames{"Preview","High","Ultra"};
             const QString used=qualityNames.value(usedQuality,"Unknown");
             const QString reduced=usedQuality<int(view->geometry.quality)?" (reduced for long text)":"";
@@ -973,15 +1750,23 @@ public:
         auto *finishForm=new QFormLayout;colourPanel->addLayout(finishForm);
         finishBox=new QComboBox;finishBox->addItems(surfaceFinishNames());finishForm->addRow("Finish",finishBox);
         finishBox->setToolTip("Gradient and Gloss use Front face and Gradient end. Studio metal and Iridescent use the surface colours with procedural reflections.");
-        connect(finishBox,&QComboBox::currentIndexChanged,this,[this](int i){view->finish=SurfaceFinish(i);
+        connect(finishBox,&QComboBox::currentIndexChanged,this,[this](int i){
+            if(panelTarget()){view->geometry.design.finish=i;syncDesignControls();}
+            else view->finish=SurfaceFinish(i);
             if(materialFinishBox){const QSignalBlocker block(materialFinishBox);materialFinishBox->setCurrentIndex(i);}
-            view->update();});
+            view->update();queueHistoryCheckpoint();});
+        colourScope=new QComboBox;colourScope->addItems({"Automatic","Selected text only","All lettering","All"});
+        colourScope->setToolTip("Automatic: current object or highlighted text. All lettering: shared defaults. All: every letter and panel/frame.");
+        finishForm->addRow("Apply to",colourScope);
+        colourScopeLabel=new QLabel;colourScopeLabel->setWordWrap(true);colourScopeLabel->setTextFormat(Qt::PlainText);
+        colourPanel->addWidget(colourScopeLabel);
         colourInspector=new ColourInspector;colourPanel->addWidget(colourInspector,1);
+        connect(colourScope,&QComboBox::currentIndexChanged,this,[this]{syncColourControls();});
         syncColours();
         connect(colourInspector,&ColourInspector::colourEdited,this,[this](int target,const QColor &c){
             if(target<0||target>=int(ColourTarget::Count))return;
-            view->surface(ColourTarget(target))=c;
-            view->update();
+            setEditingColour(ColourTarget(target),c);
+            view->update();queueHistoryCheckpoint();
         });
 
         auto *viewPanel=page(4,"View settings");auto *transforms=new QFormLayout;viewPanel->addLayout(transforms);
@@ -1038,7 +1823,46 @@ public:
         lightPanel->addWidget(handles);
         auto *hint=new QLabel("Drag a numbered handle to aim its light. Hold Shift on a handle to switch front/rear; on empty space Shift makes rotation finer. Ctrl+left or middle/right drag moves artwork.");
         hint->setWordWrap(true);lightPanel->addWidget(hint);
-        auto *resetLights=new QPushButton("Reset lighting");lightPanel->addWidget(resetLights);lightPanel->addStretch();
+        auto *resetLights=new QPushButton("Reset lighting");lightPanel->addWidget(resetLights);
+        lightPanel->addStretch();
+        auto *shadowScroll=new QScrollArea;shadowScroll->setFrameShape(QFrame::NoFrame);shadowScroll->setWidgetResizable(true);
+        auto *shadowWidget=new QWidget;auto *shadowPanel=new QVBoxLayout(shadowWidget);
+        shadowPanel->setContentsMargins(12,14,12,12);shadowPanel->setSpacing(12);shadowScroll->setWidget(shadowWidget);
+        auto *shadowForm=new QFormLayout;shadowPanel->addLayout(shadowForm);
+        shadowEnabled=new QCheckBox("Enable cast shadows");shadowForm->addRow(shadowEnabled);
+        shadowBackdrop=new QCheckBox("Cast onto background");shadowForm->addRow(shadowBackdrop);
+        shadowColour=new QPushButton;shadowForm->addRow("Shadow colour",shadowColour);
+        shadowOpacity=slider(shadowForm,"Opacity %",0,100,65);
+        shadowSoftness=slider(shadowForm,"Softness %",0,100,30);
+        shadowDistance=slider(shadowForm,"Distance %",0,100,12);
+        shadowDistance->setToolTip("Distance between the artwork and the backdrop. Does not move the text or panel.");
+        shadowAzimuth=slider(shadowForm,"Azimuth °",-75,75,-32);
+        shadowElevation=slider(shadowForm,"Elevation °",-75,75,28);
+        auto *shadowHint=new QLabel("A separate directional shadow source casts from the actual 3D mesh, including onto boards and through holes. Background shadows retain alpha when exported.");
+        shadowHint->setWordWrap(true);shadowPanel->addWidget(shadowHint);
+        auto *resetShadows=new QPushButton("Reset shadows");shadowPanel->addWidget(resetShadows);shadowPanel->addStretch();
+        auto bindShadow=[&](QSlider *control,int ShadowSettings::*member){
+            connect(control,&QSlider::valueChanged,this,[this,member](int value){
+                if(lightSync)return;
+                view->lighting.shadows.*member=value;view->update();queueHistoryCheckpoint();
+            });
+        };
+        bindShadow(shadowOpacity,&ShadowSettings::opacity);bindShadow(shadowSoftness,&ShadowSettings::softness);
+        bindShadow(shadowDistance,&ShadowSettings::distance);bindShadow(shadowAzimuth,&ShadowSettings::azimuth);
+        bindShadow(shadowElevation,&ShadowSettings::elevation);
+        connect(shadowEnabled,&QCheckBox::toggled,this,[this](bool on){
+            if(lightSync)return;
+            view->lighting.shadows.enabled=on;refreshLighting();view->update();queueHistoryCheckpoint();
+        });
+        connect(shadowBackdrop,&QCheckBox::toggled,this,[this](bool on){
+            if(lightSync)return;
+            view->lighting.shadows.backdrop=on;refreshLighting();view->update();queueHistoryCheckpoint();
+        });
+        connect(shadowColour,&QPushButton::clicked,this,[this]{
+            const QColor c=QColorDialog::getColor(view->lighting.shadows.colour,this,"Shadow colour");
+            if(c.isValid()){view->lighting.shadows.colour=QColor(c.name());refreshLighting();view->update();queueHistoryCheckpoint();}
+        });
+        connect(resetShadows,&QPushButton::clicked,this,[this]{view->lighting.shadows=ShadowSettings{};refreshLighting();view->update();queueHistoryCheckpoint();});
         connect(lightSelector,&QComboBox::currentIndexChanged,this,[this](int i){
             if(i<0)return;
             view->selectedLight=i;refreshLighting();view->refreshLights();
@@ -1068,7 +1892,7 @@ public:
             if(chosen.isValid())setLightColour(chosen);
         });
         connect(handles,&QCheckBox::toggled,this,[this](bool on){view->setLightHandles(on&&toolbox->currentIndex()==5&&dock->isVisible());});
-        connect(resetLights,&QPushButton::clicked,this,[this]{view->setLighting(defaultLighting());});
+        connect(resetLights,&QPushButton::clicked,this,[this]{auto rig=defaultLighting();rig.shadows=view->lighting.shadows;rig.reflection=view->lighting.reflection;rig.occlusion=view->lighting.occlusion;view->setLighting(rig);queueHistoryCheckpoint();});
         connect(view,&Viewport::lightSelected,this,[this](int i){lightSelector->setCurrentIndex(i);refreshLighting();});
         connect(view,&Viewport::lightingChanged,this,[this]{refreshLighting();});
         refreshLighting();
@@ -1104,10 +1928,11 @@ public:
         connect(clearPart,&QPushButton::clicked,this,[this]{
             QTextCharFormat fmt;for(int k=PART_DEPTH;k<=PART_FINISH;++k)fmt.setProperty(k,-1);
             for(int k=0;k<5;++k)fmt.setProperty(PART_COLOUR+k,QColor());
+            for(int k=0;k<TextureCount;++k)fmt.setProperty(PART_TEXTURE+k,QVariant::fromValue(TextureOverride{}));
             applyPartFormat(fmt);
         });
         auto *materialsPanel=page(7,"Advanced materials");
-        auto *materialInfo=new QLabel("Select an advanced finish here. The controls below apply to all advanced surfaces, including selected-text finish overrides. Legacy finishes are unchanged.");
+        auto *materialInfo=new QLabel("Advanced settings apply to the selected object. Lettering settings also apply to selected-character finish overrides. Lighting and background stay scene-wide.");
         materialInfo->setWordWrap(true);materialsPanel->addWidget(materialInfo);
         auto *matForm=new QFormLayout;materialsPanel->addLayout(matForm);
         materialFinishBox=new QComboBox;materialFinishBox->addItems(surfaceFinishNames());matForm->addRow("Finish",materialFinishBox);
@@ -1127,59 +1952,250 @@ public:
         materialTransmission->setToolTip("Glass light transmission, visible in transparent PNG exports.");
         materialIor->setToolTip("Index of refraction, used for glass studio-environment ray bending.");
         connect(materialRoughness,&QSpinBox::valueChanged,this,[this](int value){
-            view->advanced.roughness=value;const QSignalBlocker block(materialGloss);materialGloss->setValue(100-value);view->update();
+            editingMaterial().roughness=value;const QSignalBlocker block(materialGloss);materialGloss->setValue(100-value);view->update();queueHistoryCheckpoint();
         });
         connect(materialGloss,&QSpinBox::valueChanged,this,[this](int value){materialRoughness->setValue(100-value);});
-        connect(materialMetalness,&QSpinBox::valueChanged,this,[this](int value){view->advanced.metalness=value;view->update();});
-        connect(materialReflections,&QSpinBox::valueChanged,this,[this](int value){view->advanced.reflections=value;view->update();});
-        connect(materialTransmission,&QSpinBox::valueChanged,this,[this](int value){view->advanced.transmission=value;view->update();});
-        connect(materialIor,&QDoubleSpinBox::valueChanged,this,[this](double value){view->advanced.ior=qRound(value*100);view->update();});
+        connect(materialMetalness,&QSpinBox::valueChanged,this,[this](int value){editingMaterial().metalness=value;view->update();queueHistoryCheckpoint();});
+        connect(materialReflections,&QSpinBox::valueChanged,this,[this](int value){editingMaterial().reflections=value;view->update();queueHistoryCheckpoint();});
+        connect(materialTransmission,&QSpinBox::valueChanged,this,[this](int value){editingMaterial().transmission=value;view->update();queueHistoryCheckpoint();});
+        connect(materialIor,&QDoubleSpinBox::valueChanged,this,[this](double value){editingMaterial().ior=qRound(value*100);view->update();queueHistoryCheckpoint();});
         auto *resetMaterial=new QPushButton("Reset advanced settings");materialsPanel->addWidget(resetMaterial);
-        connect(resetMaterial,&QPushButton::clicked,this,[this]{view->advanced=AdvancedMaterial{};syncAdvancedMaterial();view->update();});
+        connect(resetMaterial,&QPushButton::clicked,this,[this]{editingMaterial()=AdvancedMaterial{};syncAdvancedMaterial();view->update();queueHistoryCheckpoint();});
         materialsPanel->addStretch();syncAdvancedMaterial();
         auto *texturesPanel=page(8,"Surface textures");
         auto *textureForm=new QFormLayout;texturesPanel->addLayout(textureForm);
-        textureTarget=new QComboBox;textureTarget->addItems({"Front face","Back face","Bevel","Extrusion"});
+        textureScope=new QComboBox;textureScope->addItems({"Automatic","Selected text only","All lettering","All"});
+        textureScope->setToolTip("Automatic: current object or highlighted text. All lettering: shared defaults. All: every letter and panel/frame.");
+        textureForm->addRow("Apply to",textureScope);
+        textureScopeLabel=new QLabel;textureScopeLabel->setWordWrap(true);textureScopeLabel->setTextFormat(Qt::PlainText);
+        texturesPanel->addWidget(textureScopeLabel);
+        connect(textureScope,&QComboBox::currentIndexChanged,this,[this]{syncTextureControls();});
+        textureTarget=new QComboBox;textureTarget->addItems({"Front face","Back face","Bevel","Extrusion","All"});
         textureForm->addRow("Surface",textureTarget);
-        textureEnabled=new QCheckBox("Enable texture");texturesPanel->addWidget(textureEnabled);
+        auto *textureChecks=new QHBoxLayout;
+        textureEnabled=new QCheckBox("Texture");textureChecks->addWidget(textureEnabled);
+        textureTint=new QCheckBox("Tint");textureTint->setToolTip("Blend the texture with the surface colour instead of replacing it.");textureChecks->addWidget(textureTint);
+        texturesPanel->addLayout(textureChecks);
         textureThumbnail=new QLabel;textureThumbnail->setMinimumHeight(100);textureThumbnail->setAlignment(Qt::AlignCenter);
         texturesPanel->addWidget(textureThumbnail);
         textureName=new QLabel;textureName->setTextFormat(Qt::PlainText);textureName->setWordWrap(true);texturesPanel->addWidget(textureName);
-        auto *importTexture=new QPushButton("Import image…");texturesPanel->addWidget(importTexture);
+        textureImportButton=new QPushButton("Load texture…");texturesPanel->addWidget(textureImportButton);
         texturePresets=new QComboBox;texturePresets->addItems(texturePresetNames());textureForm->addRow("Preset",texturePresets);
-        auto *applyTexture=new QPushButton("Apply preset");texturesPanel->addWidget(applyTexture);
-        auto *removeTexture=new QPushButton("Remove texture");texturesPanel->addWidget(removeTexture);
-        auto *textureOptions=new QFormLayout;texturesPanel->addLayout(textureOptions);
+        textureApplyButton=new QPushButton("Apply preset");texturesPanel->addWidget(textureApplyButton);
+        textureRemoveButton=new QPushButton("Remove texture");texturesPanel->addWidget(textureRemoveButton);
+        textureInheritButton=new QPushButton("Use all-lettering texture");texturesPanel->addWidget(textureInheritButton);
+        textureInheritButton->setToolTip("Remove the selected characters’ override and restore the shared lettering texture.");
+        auto *textureOptions=new QFormLayout;texturesPanel->insertLayout(3,textureOptions);
         auto spin=[&](const QString &label,int min,int max,const QString &suffix){
-            auto *field=new QSpinBox;field->setRange(min,max);field->setSuffix(suffix);textureOptions->addRow(label,field);return field;
+            auto *field=new QSpinBox;field->setRange(min,max);field->setSuffix(suffix);field->setKeyboardTracking(false);textureOptions->addRow(label,field);return field;
         };
-        textureScale=spin("Tile size",10,400,"%");textureRotation=spin("Rotation",-180,180,"°");
+        textureScale=spin("Tile size",10,400,"%");textureRotation=spin("Angle",-180,180,"°");
         textureX=spin("Offset X",-200,200,"%");textureY=spin("Offset Y",-200,200,"%");
         textureBump=spin("Bump",0,100,"%");
         textureScale->setToolTip("100% uses one texture tile per artwork height. Lower values repeat more often.");
+        textureRotation->setToolTip("Texture rotation in degrees. The image preview rotates with this value.");
         textureBump->setToolTip("Brightness-based surface relief. Does not change the text geometry.");
         connect(textureTarget,&QComboBox::currentIndexChanged,this,[this]{syncTextureControls();});
         connect(textureEnabled,&QCheckBox::toggled,this,[this](bool on){
-            if(!textureSync){currentTexture().enabled=on&&!currentTexture().image.isNull();view->update();}
+            if(!textureSync)mutateTexture([on](SurfaceTexture &t){if(!t.image.isNull())t.enabled=on;},true);
         });
-        connect(importTexture,&QPushButton::clicked,this,[this]{
+        connect(textureTint,&QCheckBox::toggled,this,[this](bool on){
+            if(!textureSync)mutateTexture([on](SurfaceTexture &t){t.tint=on;},true);
+        });
+        connect(textureImportButton,&QPushButton::clicked,this,[this]{
             const auto path=QFileDialog::getOpenFileName(this,"Import raster texture",{},"Images (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)");
             if(!path.isEmpty()&&!loadTextureFile(path))QMessageBox::warning(this,"Texture import",textureError);
         });
-        connect(applyTexture,&QPushButton::clicked,this,[this]{
+        connect(textureApplyButton,&QPushButton::clicked,this,[this]{
             if(!applyTexturePreset(texturePresets->currentIndex()))QMessageBox::warning(this,"Texture preset",textureError);
         });
-        connect(removeTexture,&QPushButton::clicked,this,[this]{currentTexture()=SurfaceTexture{};syncTextureControls();view->update();});
+        connect(textureRemoveButton,&QPushButton::clicked,this,[this]{mutateTexture([](SurfaceTexture &t){t=SurfaceTexture{};});});
+        connect(textureInheritButton,&QPushButton::clicked,this,[this]{mutateTexture([](SurfaceTexture &){},false,true);});
         auto editTexture=[this](QSpinBox *field,int SurfaceTexture::*member){
             connect(field,&QSpinBox::valueChanged,this,[this,member](int v){
-                if(!textureSync){currentTexture().*member=v;view->update();}
+                if(!textureSync)mutateTexture([member,v](SurfaceTexture &t){t.*member=v;},true);
             });
         };
         editTexture(textureScale,&SurfaceTexture::scale);editTexture(textureRotation,&SurfaceTexture::rotation);
         editTexture(textureX,&SurfaceTexture::offsetX);editTexture(textureY,&SurfaceTexture::offsetY);
         editTexture(textureBump,&SurfaceTexture::bump);
         texturesPanel->addStretch();syncTextureControls();
+        auto *designPanel=page(9,"Design settings");
+        designHint=new QLabel;designHint->setWordWrap(true);designPanel->addWidget(designHint);
+        auto *designForm=new QFormLayout;designPanel->addLayout(designForm);
+        designModeBox=new QComboBox;designModeBox->addItems({"Text only","Button","Board","Board with cut-outs","Border"});
+        designForm->addRow("Design",designModeBox);
+        designShapeBox=new QComboBox;designShapeBox->setIconSize(QSize(28,22));designShapeBox->setMaxVisibleItems(14);
+        designShapeBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);designShapeBox->setMinimumContentsLength(12);
+        const auto shapeNames=designShapeNames();
+        for(int i=0;i<shapeNames.size();++i)designShapeBox->addItem(shapeIcon(DesignShape(i),palette(),QSize(28,22)),shapeNames[i]);
+        designForm->addRow("Shape",designShapeBox);
+        browseShapes=new QPushButton("Browse shapes…");designForm->addRow("",browseShapes);
+        connect(browseShapes,&QPushButton::clicked,this,[this]{
+            ShapeGallery gallery(this,view->geometry.design.shape);
+            if(gallery.exec()==QDialog::Accepted&&gallery.selected()>=0)designShapeBox->setCurrentIndex(gallery.selected());
+        });
+        svgLibraryButton=new QPushButton("SVG artwork library…");svgLibraryButton->setObjectName("svgLibraryButton");designForm->addRow("",svgLibraryButton);
+        connect(svgLibraryButton,&QPushButton::clicked,this,[this]{showSvgLibrary();});
+        svgImport=new QPushButton("Import SVG…");designForm->addRow("",svgImport);
+        svgRemove=new QPushButton("Remove custom SVG");designForm->addRow("",svgRemove);
+        svgName=new QLabel;svgName->setTextFormat(Qt::PlainText);svgName->setWordWrap(true);designForm->addRow(svgName);
+        connect(svgImport,&QPushButton::clicked,this,[this]{
+            const auto path=QFileDialog::getOpenFileName(this,"Import filled SVG shape",QDir::homePath(),"SVG vector artwork (*.svg)");
+            if(!path.isEmpty()&&!loadSvgFile(path))QMessageBox::warning(this,"SVG shape import",svgError);
+        });
+        connect(svgRemove,&QPushButton::clicked,this,[this]{
+            checkpointHistory();auto &d=view->geometry.design;
+            d.useCustomShape=false;d.customShape=SvgShape{};syncDesignControls();view->rebuild();checkpointHistory();
+        });
+        auto designSpin=[&](const QString &label,int low,int high,const QString &suffix){
+            auto *field=new QSpinBox;field->setRange(low,high);field->setSuffix(suffix);
+            field->setKeyboardTracking(false);designForm->addRow(label,field);return field;
+        };
+        designPadding=designSpin("Padding",5,100," %");
+        designThickness=designSpin("Panel depth",2,100," %");
+        designBorder=designSpin("Frame width",2,40," %");
+        designBevel=designSpin("Edge bevel",0,36,"");
+        designProfile=new QComboBox;designProfile->addItems(bevelProfiles());designForm->addRow("Edge profile",designProfile);
+        designColour=new QPushButton;designForm->addRow("Panel front",designColour);
+        designFinishBox=new QComboBox;designFinishBox->addItems(surfaceFinishNames());designForm->addRow("Panel finish",designFinishBox);
+        connect(designModeBox,&QComboBox::currentIndexChanged,this,[this](int i){if(!designSync)setDesignMode(DesignMode(i),false);});
+        connect(designShapeBox,&QComboBox::currentIndexChanged,this,[this](int i){
+            if(designSync||i<0||i>int(DesignShape::Count))return;
+            auto &d=view->geometry.design;
+            if(i==int(DesignShape::Count)&&!d.customShape.valid())return;
+            checkpointHistory();d.useCustomShape=i==int(DesignShape::Count);
+            if(!d.useCustomShape)d.shape=DesignShape(i);
+            syncDesignControls();view->rebuild();checkpointHistory();
+        });
+        auto bindDesign=[&](QSpinBox *field,int DesignSettings::*member){
+            connect(field,&QSpinBox::valueChanged,this,[this,member](int n){
+                if(!designSync){view->geometry.design.*member=n;view->rebuild();syncEditingTarget();queueHistoryCheckpoint();}
+            });
+        };
+        bindDesign(designPadding,&DesignSettings::padding);bindDesign(designThickness,&DesignSettings::thickness);
+        bindDesign(designBorder,&DesignSettings::borderWidth);bindDesign(designBevel,&DesignSettings::bevel);
+        connect(designProfile,&QComboBox::currentIndexChanged,this,[this](int i){
+            if(!designSync){view->geometry.design.profile=i;view->rebuild();syncEditingTarget();queueHistoryCheckpoint();}
+        });
+        connect(designFinishBox,&QComboBox::currentIndexChanged,this,[this](int i){
+            if(!designSync){view->geometry.design.finish=i;syncEditingTarget();view->update();queueHistoryCheckpoint();}
+        });
+        connect(designColour,&QPushButton::clicked,this,[this]{
+            const QColor c=QColorDialog::getColor(view->geometry.design.colour,this,"Panel colour");
+            if(c.isValid()){view->geometry.design.colour=c;syncDesignControls();syncEditingTarget();view->update();queueHistoryCheckpoint();}
+        });
+        resetPanelColours=new QPushButton("Reset other panel colours");
+        designPanel->addWidget(resetPanelColours);connect(resetPanelColours,&QPushButton::clicked,this,[this]{
+            if(view->geometry.design.mode==DesignMode::Text)return;
+            view->geometry.design.surfaceOverrides={};syncColours();view->update();queueHistoryCheckpoint();
+        });
+        auto *designToolsInfo=new QLabel("Choose Panel / Frame above, then open Extrusion, Bevel, Surface colours, Materials or Textures for full independent editing.");
+        designToolsInfo->setWordWrap(true);designPanel->addWidget(designToolsInfo);
+        designPanel->addStretch();syncDesignControls();refreshObjectTarget();syncEditingTarget();
+        connect(objectTarget,&QComboBox::currentIndexChanged,this,[this](int){syncEditingTarget();});
         refreshPartControls();
+        toolbox->addItem(shadowScroll,toolIcon(10),"Cast shadows");
+        auto *reflectionPanel=page(11,"Floor reflection");
+        auto *reflectionForm=new QFormLayout;reflectionPanel->addLayout(reflectionForm);
+        reflectionEnabled=new QCheckBox("Enable floor reflection");reflectionForm->addRow(reflectionEnabled);
+        reflectionOpacity=slider(reflectionForm,"Strength %",0,100,48);
+        reflectionLength=slider(reflectionForm,"Length %",10,100,48);
+        reflectionGap=slider(reflectionForm,"Gap %",0,30,2);
+        reflectionFade=slider(reflectionForm,"Fade %",0,100,100);
+        reflectionLength->setToolTip("Mirror height relative to the posed artwork. Fit artwork includes the reflection.");
+        reflectionGap->setToolTip("Space between the artwork and its reflection, relative to artwork height.");
+        reflectionFade->setToolTip("100% fades out the far end; 0% keeps the full reflection at even strength.");
+        auto *reflectionHint=new QLabel("Reflects the actual lettering, board or frame below the artwork. The reflection matches surface colours, textures and lighting, including transparent exports.");
+        reflectionHint->setWordWrap(true);reflectionPanel->addWidget(reflectionHint);
+        auto *resetReflection=new QPushButton("Reset reflection");reflectionPanel->addWidget(resetReflection);reflectionPanel->addStretch();
+        auto bindReflection=[&](QSlider *control,int ReflectionSettings::*member){
+            connect(control,&QSlider::valueChanged,this,[this,member](int value){
+                if(lightSync)return;
+                view->lighting.reflection.*member=value;view->update();queueHistoryCheckpoint();
+            });
+        };
+        bindReflection(reflectionOpacity,&ReflectionSettings::opacity);
+        bindReflection(reflectionLength,&ReflectionSettings::length);
+        bindReflection(reflectionGap,&ReflectionSettings::gap);
+        bindReflection(reflectionFade,&ReflectionSettings::fade);
+        connect(reflectionEnabled,&QCheckBox::toggled,this,[this](bool on){
+            if(lightSync)return;
+            view->lighting.reflection.enabled=on;refreshLighting();view->update();queueHistoryCheckpoint();
+        });
+        connect(resetReflection,&QPushButton::clicked,this,[this]{view->lighting.reflection=ReflectionSettings{};refreshLighting();view->update();queueHistoryCheckpoint();});
+        auto *occlusionPanel=page(12,"Ambient occlusion");
+        auto *occlusionForm=new QFormLayout;occlusionPanel->addLayout(occlusionForm);
+        occlusionEnabled=new QCheckBox("Enable ambient occlusion");occlusionForm->addRow(occlusionEnabled);
+        occlusionStrength=slider(occlusionForm,"Strength %",0,100,75);
+        occlusionRadius=slider(occlusionForm,"Radius %",2,60,25);
+        occlusionRadius->setToolTip("Contact shading radius as a percentage of the artwork height.");
+        occlusionStrength->setToolTip("Adjust the amount of contact shading without changing the scene lights or alpha.");
+        auto *aoHint=new QLabel("Adds depth where nearby surfaces block ambient light. Adjust radius for tight creases or broader contact shading.");
+        aoHint->setWordWrap(true);occlusionPanel->addWidget(aoHint);
+        auto *resetOcclusion=new QPushButton("Reset occlusion");occlusionPanel->addWidget(resetOcclusion);occlusionPanel->addStretch();
+        auto bindOcclusion=[&](QSlider *control,int AmbientOcclusionSettings::*member){
+            connect(control,&QSlider::valueChanged,this,[this,member](int value){
+                if(lightSync)return;
+                view->lighting.occlusion.*member=value;view->update();queueHistoryCheckpoint();
+            });
+        };
+        bindOcclusion(occlusionStrength,&AmbientOcclusionSettings::strength);
+        bindOcclusion(occlusionRadius,&AmbientOcclusionSettings::radius);
+        connect(occlusionEnabled,&QCheckBox::toggled,this,[this](bool on){
+            if(lightSync)return;
+            view->lighting.occlusion.enabled=on;refreshLighting();view->update();queueHistoryCheckpoint();
+        });
+        connect(resetOcclusion,&QPushButton::clicked,this,[this]{view->lighting.occlusion=AmbientOcclusionSettings{};refreshLighting();view->update();queueHistoryCheckpoint();});
+        auto *backgroundPanel=page(13,"Background settings");
+        auto *bgForm=new QFormLayout;backgroundPanel->addLayout(bgForm);
+        bgMode=new QComboBox;bgMode->addItems({"Solid colour","Linear gradient","Radial gradient","Image"});bgForm->addRow("Type",bgMode);
+        bgPreset=new QComboBox;bgPreset->addItems({"Choose a studio preset…","Midnight spotlight","Silver studio","Warm champagne","Ocean blue","Deep violet","Soft daylight","Graphite"});bgForm->addRow("Presets",bgPreset);
+        bgPrimary=new QPushButton;bgSecondary=new QPushButton;
+        bgForm->addRow("Base / start",bgPrimary);bgForm->addRow("End colour",bgSecondary);
+        bgAngle=slider(bgForm,"Angle °",0,360,90);bgCX=slider(bgForm,"Centre X %",0,100,50);
+        bgCY=slider(bgForm,"Centre Y %",0,100,50);bgRadius=slider(bgForm,"Radius %",20,200,100);
+        bgFit=new QComboBox;bgFit->addItems({"Fit (whole image)","Fill (crop to cover)","Stretch"});bgForm->addRow("Image fit",bgFit);
+        bgOpacity=slider(bgForm,"Image opacity %",0,100,100);
+        bgFile=new QLabel;bgFile->setWordWrap(true);backgroundPanel->addWidget(bgFile);
+        bgLoad=new QPushButton("Load background image…");bgRemove=new QPushButton("Remove image");
+        backgroundPanel->addWidget(bgLoad);backgroundPanel->addWidget(bgRemove);
+        auto *bgHint=new QLabel("Backgrounds are scene-wide and stay fixed while you rotate the artwork. Transparent exports omit the backdrop. Studio presets are visual backgrounds, not lighting changes.");
+        bgHint->setWordWrap(true);backgroundPanel->addWidget(bgHint);
+        auto *bgReset=new QPushButton("Reset background");backgroundPanel->addWidget(bgReset);backgroundPanel->addStretch();
+        connect(bgMode,&QComboBox::currentIndexChanged,this,[this](int i){
+            if(bgSync)return;view->backdrop.mode=BackgroundMode(i);refreshBackground();view->update();queueHistoryCheckpoint();
+        });
+        connect(bgFit,&QComboBox::currentIndexChanged,this,[this](int i){
+            if(bgSync)return;view->backdrop.fit=BackgroundFit(i);view->update();queueHistoryCheckpoint();
+        });
+        auto bindBg=[&](QSlider *control,int BackgroundSettings::*member){
+            connect(control,&QSlider::valueChanged,this,[this,member](int value){
+                if(bgSync)return;view->backdrop.*member=value;view->update();queueHistoryCheckpoint();
+            });
+        };
+        bindBg(bgAngle,&BackgroundSettings::angle);bindBg(bgCX,&BackgroundSettings::centerX);bindBg(bgCY,&BackgroundSettings::centerY);
+        bindBg(bgRadius,&BackgroundSettings::radius);bindBg(bgOpacity,&BackgroundSettings::opacity);
+        auto chooseBg=[this](bool end){
+            auto &c=end?view->backdrop.secondary:view->background;
+            const auto chosen=QColorDialog::getColor(c,this,end?"Gradient end colour":"Background base colour",QColorDialog::DontUseNativeDialog);
+            if(!chosen.isValid())return;checkpointHistory();c=chosen;refreshBackground();syncColourControls();view->update();queueHistoryCheckpoint();
+        };
+        connect(bgPrimary,&QPushButton::clicked,this,[chooseBg]{chooseBg(false);});
+        connect(bgSecondary,&QPushButton::clicked,this,[chooseBg]{chooseBg(true);});
+        connect(bgPreset,&QComboBox::activated,this,[this](int i){if(i>0){applyBackgroundPreset(i);bgPreset->setCurrentIndex(0);}});
+        connect(bgLoad,&QPushButton::clicked,this,[this]{
+            const auto path=QFileDialog::getOpenFileName(this,"Load background image",QDir::homePath(),"Raster images (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)");
+            if(!path.isEmpty()&&!loadBackgroundFile(path))QMessageBox::warning(this,"Background import",bgError);
+        });
+        connect(bgRemove,&QPushButton::clicked,this,[this]{
+            checkpointHistory();view->backdrop.image=SurfaceTexture{};refreshBackground();view->update();queueHistoryCheckpoint();
+        });
+        connect(bgReset,&QPushButton::clicked,this,[this]{
+            checkpointHistory();view->backdrop=BackgroundSettings{};view->background=initialProject.look.background;refreshBackground();syncColourControls();view->update();queueHistoryCheckpoint();
+        });
+        refreshBackground();
+        refreshLighting();
         connect(toolbox,&QToolBox::currentChanged,this,[this](int i){
             if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
             view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());
@@ -1378,6 +2394,244 @@ public:
         if(undoAction->isEnabled()||redoAction->isEnabled()||hasUnsavedChanges()||history.size()!=1||
            view->geometry.quality!=MeshQuality::Preview)return fail("new project history boundary");
         qInfo()<<"Artwork history passed: keyboard shortcuts, text and selection, geometry, colours, material, lights, embedded texture and mapping, grouped drag, template, branch, clean save, open/new and bounded history.";
+        return true;
+    }
+    bool checkDesignWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Design UI QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output directory");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto state=[&]{return nativeProjectState(captureProject());};
+        if(view->geometry.design.mode!=DesignMode::Text||!designButtons[0]->isChecked())return fail("default Text mode");
+        applyPreset(stylePresets().size()-1,2);quality->setCurrentIndex(int(MeshQuality::Preview));
+        resize(1600,900);settle();
+        const auto original=view->text;
+        RasterOptions opt;opt.size={800,480};opt.transparent=true;opt.fit=true;opt.meshQuality=0;
+        QList<QImage> images;
+        resetHistory();
+        for(int i=0;i<5;++i){
+            if(!designButtons[size_t(i)]->isVisible())return fail("left design choice hidden");
+            designButtons[size_t(i)]->click();settle();
+            if(view->geometry.design.mode!=DesignMode(i)||designModeBox->currentIndex()!=i||
+               !designButtons[size_t(i)]->isChecked()||toolbox->currentIndex()!=9||view->text!=original)
+                return fail("left selector synchronization");
+            if(designShapeBox->isEnabled()!=(i>0)||designBorder->isEnabled()!=(i==4))return fail("controls enabled state");
+            const auto render=view->renderExport(opt);
+            if(!render.error.isEmpty()||render.image.isNull()||images.contains(render.image))return fail("distinct mode export: "+render.error);
+            images.append(render.image);
+            const auto name=QStringList{"text","button","board","cutout","border"}.at(i);
+            if(!render.image.save(path(name+"-export.png"))||!grab().save(path(name+"-workspace.png")))return fail("save visual evidence");
+        }
+        checkpointHistory();const auto border=state();
+        stepHistory(-1);settle();
+        if(view->geometry.design.mode!=DesignMode::Cutout||!designButtons[3]->isChecked()||designModeBox->currentIndex()!=3)return fail("Undo mode");
+        stepHistory(1);settle();
+        if(state()!=border||!designButtons[4]->isChecked())return fail("Redo mode");
+        designShapeBox->setCurrentIndex(1);designPadding->setValue(26);designThickness->setValue(19);
+        designBorder->setValue(12);designBevel->setValue(13);designFinishBox->setCurrentIndex(7);settle();
+        const auto &d=view->geometry.design;
+        if(d.shape!=DesignShape::RoundedRectangle||d.padding!=26||d.thickness!=19||d.borderWidth!=12||d.bevel!=13||d.finish!=7)
+            return fail("independent panel settings");
+        const auto changed=state();const auto saved=view->renderExport(opt);
+        const auto file=path("design-saved.rbsb3d");
+        if(saved.image.isNull()||!saveNativeTo(file,false))return fail("save design");
+        startNewProject();settle();
+        if(view->geometry.design.mode!=DesignMode::Text||!designButtons[0]->isChecked())return fail("new project resets design");
+        if(!openNative(file,false))return fail("reopen design file");
+        settle();
+        if(state()!=changed){
+            QFile expected(path("expected-state.json"));if(expected.open(QIODevice::WriteOnly))expected.write(changed);
+            QFile actual(path("actual-state.json"));if(actual.open(QIODevice::WriteOnly))actual.write(state());
+            return fail("reopened design state differs");
+        }
+        if(!designButtons[4]->isChecked()||designShapeBox->currentIndex()!=1||designBorder->value()!=12)
+            return fail("reopened design UI differs");
+        const auto reopened=view->renderExport(opt);
+        if(!reopened.error.isEmpty()||reopened.image.size()!=saved.image.size())return fail("reopened export");
+        saved.image.save(path("saved-design-export.png"));reopened.image.save(path("reopened-design-export.png"));
+        // Follow the established native-project rendering regression:
+        // software GL may vary by edge samples; editable state is exact.
+        qint64 different=0;const auto a=saved.image.convertToFormat(QImage::Format_ARGB32_Premultiplied),
+            b=reopened.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        for(int y=0;y<a.height();++y)for(int x=0;x<a.width();++x){
+            const QRgb l=a.pixel(x,y),r=b.pixel(x,y);
+            if(std::max({std::abs(qRed(l)-qRed(r)),std::abs(qGreen(l)-qGreen(r)),std::abs(qBlue(l)-qBlue(r)),std::abs(qAlpha(l)-qAlpha(r))})>16)++different;
+        }
+        qInfo()<<"Reopened design pixel differences above 16:" << different;
+        if(different*1000>qint64(a.width())*a.height()*2)return fail("reopened design rendered artwork differs");
+        // Reuse the actual tools rather than a separate imitation of the text UI.
+        designButtons[2]->click();settle();
+        if(!objectTargetRow->isVisible()||!panelTarget()||objectTarget->currentText()!="Panel")return fail("panel object selector");
+        auto textState=[&]{auto snapshot=captureProject();snapshot.geometry.design=DesignSettings{};return nativeProjectState(snapshot);};
+        const auto unchangedText=textState();
+        selectInspector(1);depth->setValue(27);settle();
+        if(view->geometry.design.thickness!=27||designThickness->value()!=27||inheritDepth->isEnabled())return fail("panel extrusion tool");
+        if(!grab().save(path("panel-extrusion.png")))return fail("extrusion evidence");
+        selectInspector(2);profiles->setCurrentIndex(5);bevel->setValue(16);settle();
+        if(view->geometry.design.profile!=5||view->geometry.design.bevel!=16||designProfile->currentIndex()!=5||designBevel->value()!=16)
+            return fail("panel bevel controls");
+        if(!grab().save(path("panel-bevel.png")))return fail("bevel evidence");
+        selectInspector(3);finishBox->setCurrentIndex(int(SurfaceFinish::Classic));
+        const auto noColours=view->renderExport(opt);
+        auto *hex=colourInspector->findChild<QLineEdit*>("hexColour");
+        if(!hex)return fail("panel colour input");
+        auto setColour=[&](ColourTarget target,const QString &value){
+            colourInspector->selectTarget(target);hex->setText(value);
+            QMetaObject::invokeMethod(hex,"textEdited",Qt::DirectConnection,Q_ARG(QString,value));settle();
+        };
+        setColour(ColourTarget::Front,"#315B80");setColour(ColourTarget::Sides,"#9A532B");
+        setColour(ColourTarget::Bevel,"#D1A75A");setColour(ColourTarget::Back,"#283B59");
+        setColour(ColourTarget::GradientEnd,"#89B9D8");
+        const auto panelLook=view->renderExport(opt);
+        for(int i=0;i<5;++i){
+            const QColor expected(QStringList{"#315B80","#9A532B","#D1A75A","#283B59","#89B9D8"}.at(i));
+            const auto target=i==4?ColourTarget::GradientEnd:ColourTarget(i);
+            if(view->geometry.design.surfaceColour(i)!=expected||colourInspector->colour(target)!=expected)
+                return fail("independent panel surface colour");
+        }
+        if(noColours.image.isNull()||panelLook.image.isNull()||noColours.image==panelLook.image||textState()!=unchangedText)
+            return fail("panel colours rendered, text unchanged");
+        colourInspector->selectTarget(ColourTarget::Front);settle();
+        if(!grab().save(path("panel-colours.png")))return fail("colour evidence");
+        selectInspector(7);materialFinishBox->setCurrentIndex(int(SurfaceFinish::Chrome));materialRoughness->setValue(17);
+        materialMetalness->setValue(84);materialReflections->setValue(76);materialTransmission->setValue(63);materialIor->setValue(1.92);
+        settle();const auto metal=view->renderExport(opt);
+        const auto &panelMaterial=view->geometry.design.advanced;
+        if(view->geometry.design.finish!=int(SurfaceFinish::Chrome)||panelMaterial.roughness!=17||
+           panelMaterial.metalness!=84||panelMaterial.reflections!=76||panelMaterial.transmission!=63||panelMaterial.ior!=192||
+           textState()!=unchangedText||metal.image.isNull()||metal.image==panelLook.image)return fail("panel material isolation/render");
+        if(!grab().save(path("panel-materials.png")))return fail("material evidence");
+        // Panel and lettering have separate texture banks in the renderer
+        // and in the portable project. Check all four panel assignments.
+        selectInspector(8);checkpointHistory();
+        for(int i=0;i<TextureCount;++i){
+            textureTarget->setCurrentIndex(i);
+            if(!applyTexturePreset(i)||!view->geometry.design.textures[size_t(i)].active()||
+               view->textures[size_t(i)].active())return fail("panel texture target isolation");
+            textureScale->setValue(80+10*i);textureRotation->setValue(15*i);textureBump->setValue(12+i);
+            settle();checkpointHistory();
+        }
+        textureTarget->setCurrentIndex(0);settle();
+        const auto panelTextured=view->renderExport(opt);
+        if(panelTextured.image.isNull()||panelTextured.image==metal.image||textState()!=unchangedText||
+           !grab().save(path("panel-textures.png")))return fail("panel texture render/evidence");
+        const auto beforeSwitch=state();checkpointHistory();const auto historyCount=history.size();
+        objectTarget->setCurrentIndex(0);settle();checkpointHistory();
+        if(panelTarget()||state()!=beforeSwitch||history.size()!=historyCount||currentTexture().active())
+            return fail("switching object is navigation, not artwork edit");
+        if(profiles->currentIndex()!=view->geometry.profile||bevel->value()!=qRound(view->geometry.bevelWidth*1000)||
+           finishBox->currentIndex()!=int(view->finish)||colourInspector->colour(ColourTarget::Front)!=view->color)
+            return fail("lettering controls restored on target switch");
+        auto panelState=[&]{auto snapshot=captureProject();NativeProject p;p.geometry.design=snapshot.geometry.design;return nativeProjectState(p);};
+        const auto panelBefore=panelState();
+        if(!applyTexturePreset(4)||!view->textures[0].active()||view->textures[0].digest==view->geometry.design.textures[0].digest)
+            return fail("independent lettering texture");
+        settle();checkpointHistory();const auto texturedBoth=state();
+        const auto both=view->renderExport(opt);
+        if(both.image.isNull()||both.image==panelTextured.image||panelState()!=panelBefore)return fail("both texture banks rendered independently");
+        if(!both.image.save(path("both-textures-export.png")))return fail("two-target evidence");
+        stepHistory(-1);settle();
+        if(view->textures[0].active()||panelState()!=panelBefore)return fail("undo lettering texture retains panel");
+        stepHistory(1);settle();
+        if(state()!=texturedBoth)return fail("redo independent texture");
+        objectTarget->setCurrentIndex(1);settle();checkpointHistory();
+        const auto oldPanel=state();textureScale->setValue(143);settle();checkpointHistory();const auto newPanel=state();
+        stepHistory(-1);settle();if(state()!=oldPanel||textureScale->value()!=80)return fail("undo panel texture transform");
+        stepHistory(1);settle();if(state()!=newPanel||textureScale->value()!=143)return fail("redo panel texture transform");
+        const auto combinedFile=path("independent-panel-surfaces.rbsb3d");const auto combinedState=state();
+        const auto beforeCombined=view->renderExport(opt);
+        if(!saveNativeTo(combinedFile,false))return fail("save both surface sets");
+        startNewProject();settle();
+        if(objectTargetRow->isVisible()||panelTarget()||view->geometry.design.textures[0].active())return fail("new resets panel surface settings");
+        if(!openNative(combinedFile,false))return fail("open both surface sets");
+        settle();
+        if(state()!=combinedState||!panelTarget()||textureScale->value()!=143||
+           !view->textures[0].active()||!view->geometry.design.textures[3].active())return fail("exact combined project/UI reopen");
+        const auto combinedRender=view->renderExport(opt);
+        if(combinedRender.image.isNull()||beforeCombined.image.size()!=combinedRender.image.size()||
+           !combinedRender.image.save(path("independent-panel-reopened.png")))return fail("combined project export after reopen");
+        qint64 combinedDifferent=0;const auto c1=beforeCombined.image.convertToFormat(QImage::Format_ARGB32_Premultiplied),
+            c2=combinedRender.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        for(int y=0;y<c1.height();++y)for(int x=0;x<c1.width();++x){
+            const QRgb l=c1.pixel(x,y),r=c2.pixel(x,y);
+            if(std::max({std::abs(qRed(l)-qRed(r)),std::abs(qGreen(l)-qGreen(r)),std::abs(qBlue(l)-qBlue(r)),std::abs(qAlpha(l)-qAlpha(r))})>16)++combinedDifferent;
+        }
+        if(combinedDifferent*1000>qint64(c1.width())*c1.height()*2)return fail("combined project render match");
+        qInfo()<<"Independent panel editing passed: full extrusion and bevel, five colours, independent advanced materials, eight texture slots, non-mutating target navigation, Undo/Redo and portable project.";
+        // Front-on, opaque fixture: the centre of a single I is physically
+        // absent in a cut-out, but opaque in the raised-board design.
+        auto p=captureProject();p.text="I";p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        p.geometry.runs={{0,1,"DejaVu Sans",100,true,false,{}}};p.geometry.design=DesignSettings{};
+        p.geometry.design.bevel=0;p.geometry.profile=0;p.geometry.quality=MeshQuality::Preview;
+        p.look.finish=SurfaceFinish::Classic;p.look.textures={};p.angles=p.fitAngles={0,0,0};p.zoom=1;p.pan={};
+        p.geometry.design.mode=DesignMode::Cutout;applyNativeState(p);settle();
+        const auto hole=view->renderExport(opt);
+        p.geometry.design.mode=DesignMode::Board;applyNativeState(p);settle();
+        const auto solid=view->renderExport(opt);
+        const QPoint centre(opt.size.width()/2,opt.size.height()/2);
+        if(hole.image.isNull()||solid.image.isNull()||hole.image.pixelColor(centre).alpha()>5||solid.image.pixelColor(centre).alpha()<250)
+            return fail("true transparent cut-out versus solid board");
+        // Real gallery path: browse, cancel without mutation, search,
+        // apply an octagonal frame and verify the history and native codec.
+        designButtons[4]->click();settle();checkpointHistory();
+        const auto beforeGallery=state();const auto beforeGalleryHistory=history.size();
+        bool galleryOk=false;
+        QTimer::singleShot(100,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog){if(auto *modal=qobject_cast<QDialog*>(QApplication::activeModalWidget()))modal->reject();return;}
+            auto *tiles=dialog->findChild<QListWidget*>("shapeTiles");
+            galleryOk=tiles&&tiles->count()==int(DesignShape::Count)&&dialog->grab().save(path("shape-gallery.png"));
+            dialog->reject();
+        });
+        browseShapes->click();settle();
+        if(!galleryOk||state()!=beforeGallery||history.size()!=beforeGalleryHistory)return fail("shape gallery evidence/cancel");
+        galleryOk=false;
+        QTimer::singleShot(100,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog)return;
+            auto *search=dialog->findChild<QLineEdit*>("shapeSearch");auto *tiles=dialog->findChild<QListWidget*>("shapeTiles");
+            if(search&&tiles){
+                search->setText("octagon");int visible=0;
+                for(int i=0;i<tiles->count();++i)if(!tiles->item(i)->isHidden())++visible;
+                galleryOk=visible==1&&tiles->currentItem()&&tiles->currentItem()->data(Qt::UserRole).toInt()==int(DesignShape::Octagon);
+            }
+            if(galleryOk)dialog->accept();else dialog->reject();
+        });
+        browseShapes->click();settle();
+        if(!galleryOk||view->geometry.design.shape!=DesignShape::Octagon||designShapeBox->currentIndex()!=int(DesignShape::Octagon))return fail("gallery search and apply");
+        const auto octagonState=state();stepHistory(-1);settle();
+        if(state()!=beforeGallery)return fail("undo shape");
+        stepHistory(1);settle();if(state()!=octagonState)return fail("redo shape");
+        const auto shapeFile=path("octagon-frame.rbsb3d");
+        if(!saveNativeTo(shapeFile,false)||!openNative(shapeFile,false))return fail("new shape project");
+        settle();if(state()!=octagonState)return fail("new shape round trip");
+        // Contact sheet of actual 3D exports for every shape, not icons.
+        auto sample=captureProject();sample.text="RBSB";sample.font=QFont("DejaVu Sans",12,QFont::Bold);
+        sample.geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}}};sample.look.front=QColor("#E2BA67");
+        sample.look.sides=QColor("#92612D");sample.look.bevel=QColor("#E8CA83");
+        sample.geometry.design.bevel=15;sample.geometry.design.profile=2;sample.geometry.design.colour=QColor("#4B7791");
+        sample.geometry.design.finish=int(SurfaceFinish::SatinMetal);sample.geometry.design.mode=DesignMode::Border;
+        sample.geometry.profile=2;sample.geometry.bevelWidth=.015f;sample.angles=sample.fitAngles={-12,-18,0};
+        RasterOptions tileOpt=opt;tileOpt.size={240,130};
+        QImage sheet(1200,7*164,QImage::Format_ARGB32_Premultiplied);sheet.fill(QColor("#141B24"));
+        QPainter painter(&sheet);painter.setPen(QColor("#F0F3F7"));painter.setFont(QFont("DejaVu Sans",10));
+        const auto names=designShapeNames();QSet<QByteArray> renders;
+        for(int i=0;i<int(DesignShape::Count);++i){
+            designShapeBox->setCurrentIndex(i); // actual selector accepts every ID
+            if(view->geometry.design.shape!=DesignShape(i))return fail("shape selector ID");
+            sample.geometry.design.shape=DesignShape(i);applyNativeState(sample);settle();
+            const auto image=view->renderExport(tileOpt);
+            if(!image.error.isEmpty()||image.image.isNull())return fail("shape export "+names[i]+": "+image.error);
+            QBuffer bytes;bytes.open(QIODevice::WriteOnly);image.image.save(&bytes,"PNG");
+            if(renders.contains(bytes.data()))return fail("duplicate rendered shape "+names[i]);
+            renders.insert(bytes.data());
+            const int x=(i%5)*240,y=(i/5)*164;
+            painter.drawImage(x,y,image.image);painter.drawText(QRect(x,y+130,240,28),Qt::AlignCenter,names[i]);
+            if(i==int(DesignShape::Octagon)&&!grab().save(path("octagon-frame-workspace.png")))return fail("octagon screenshot");
+        }
+        painter.end();if(!sheet.save(path("shape-library-3d.png")))return fail("shape contact sheet");
+        qInfo()<<"Shape gallery passed: "<<names.size()<<" actual previews, search/cancel/apply, exact shape save/reopen and Undo/Redo.";
+        qInfo()<<"Design workspace passed: five left selectors, real distinct renders, transparent cut-out, settings, Undo/Redo, new and exact reopen.";
         return true;
     }
     bool checkProjectWorkspace(const QString &folder){
@@ -1657,6 +2911,323 @@ public:
         qInfo()<<"Templates passed:"<<presets.size()<<"real previews and exports, category/search filters, gallery selection/cancel, style preservation, template font, gradient editing and transparency";
         return true;
     }
+    bool checkSelectedTextureWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Selected texture QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(0,2);
+        auto p=captureProject();p.text="RBSB";p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        p.geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}}};p.geometry.design=DesignSettings{};
+        p.geometry.profile=0;p.geometry.bevelWidth=0;p.geometry.tracking=125;
+        p.look.front=QColor("#e7e7eb");p.look.sides=QColor("#81858d");p.look.finish=SurfaceFinish::Classic;
+        p.look.textures=TextureSet{};p.angles={0,0,0};p.fitAngles=p.angles;p.zoom=1;p.pan={};
+        applyNativeState(p);selectInspector(8);settle();resetHistory();
+        textureTarget->setCurrentIndex(0);textureScope->setCurrentIndex(0);
+        RasterOptions opt;opt.size={960,480};opt.transparent=true;opt.antialias=false;
+        auto render=[&](const QString &name=QString()){
+            auto r=view->renderExport(opt);if(!r.error.isEmpty()||r.image.isNull())return QImage{};
+            if(!name.isEmpty()&&!r.image.save(path(name)))return QImage{};return r.image;
+        };
+        auto baseline=render("untextured.png");
+        if(baseline.isNull())return fail("baseline");
+        // Derive separate glyph spans from the baseline alpha. The controlled
+        // non-overlapping font and straight camera let QA prove isolation
+        // by checking the actual output pixels, not only the saved settings.
+        std::vector<QPair<int,int>> spans;int start=-1;
+        for(int x=0;x<baseline.width();++x){
+            bool occupied=false;for(int y=0;y<baseline.height();++y)if(qAlpha(baseline.pixel(x,y))>0){occupied=true;break;}
+            if(occupied&&start<0)start=x;
+            if(!occupied&&start>=0){spans.push_back({start,x});start=-1;}
+        }
+        if(start>=0)spans.push_back({start,baseline.width()});
+        if(spans.size()!=4)return fail("four isolated glyph spans");
+        auto changes=[&](const QImage &a,const QImage &b,int index){
+            if(a.isNull()||b.isNull()||a.size()!=b.size())return -1;
+            int n=0;const auto span=spans[size_t(index)];
+            for(int y=0;y<a.height();++y)for(int x=span.first;x<span.second;++x){
+                const auto l=a.pixel(x,y),r=b.pixel(x,y);
+                if(std::abs(qRed(l)-qRed(r))+std::abs(qGreen(l)-qGreen(r))+std::abs(qBlue(l)-qBlue(r))+std::abs(qAlpha(l)-qAlpha(r))>18)++n;
+            }
+            return n;
+        };
+        auto select=[&](int first,int last){
+            auto c=edit->textCursor();c.setPosition(first);c.setPosition(last,QTextCursor::KeepAnchor);edit->setTextCursor(c);settle();checkpointHistory();
+        };
+        auto overrideAt=[&](int pos,int surface=0){
+            for(const auto &r:view->geometry.runs)if(pos>=r.start&&pos<r.start+r.length)return r.part.textures[size_t(surface)];
+            return TextureOverride{};
+        };
+        // Raster fixture with directional colour/alpha for angle/tint checks.
+        QImage fixture(192,128,QImage::Format_RGBA8888);
+        for(int y=0;y<fixture.height();++y)for(int x=0;x<fixture.width();++x)
+            fixture.setPixelColor(x,y,QColor((x*3+y)%255,(x+y*4)%255,230,(x<18)?165:255));
+        const auto source=path("selected-source.png");
+        if(!fixture.save(source))return fail("texture fixture");
+        select(0,1);if(!wantsTextureSelection()||!textureScopeLabel->text().contains("R"))return fail("automatic selected scope");
+        const auto before=nativeProjectState(captureProject());
+        if(!loadTextureFile(source)||!overrideAt(0).assigned||!overrideAt(0).texture.active()||view->textures[0].active()||
+           overrideAt(1).assigned||overrideAt(2).assigned||overrideAt(3).assigned)return fail("selected assignment");
+        settle();checkpointHistory();const auto assigned=nativeProjectState(captureProject());
+        const auto first=render("first-letter-only.png");
+        if(changes(baseline,first,0)<100||changes(baseline,first,1)>5||changes(baseline,first,2)>5||changes(baseline,first,3)>5)
+            return fail("texture leaked beyond selected letter");
+        stepHistory(-1);settle();if(nativeProjectState(captureProject())!=before||overrideAt(0).assigned)return fail("selected texture undo");
+        stepHistory(1);settle();if(nativeProjectState(captureProject())!=assigned||!overrideAt(0).texture.active())return fail("selected texture redo");
+        select(0,1);textureScale->setValue(130);textureRotation->setValue(18);textureX->setValue(21);textureY->setValue(-17);
+        settle();const auto transformed=render();if(changes(first,transformed,0)<100||changes(first,transformed,1)>5||
+            overrideAt(0).texture.rotation!=18||textureRotation->value()!=18)return fail("angle or mapping isolation");
+        textureTint->setChecked(true);settle();const auto tinted=render();
+        if(changes(transformed,tinted,0)<100||changes(transformed,tinted,1)>5||!overrideAt(0).texture.tint)return fail("tint");
+        textureEnabled->setChecked(false);settle();
+        if(changes(baseline,render(),0)>5||overrideAt(0).texture.enabled)return fail("disable selected texture");
+        textureEnabled->setChecked(true);settle();
+        select(2,3);if(!applyTexturePreset(2)||!overrideAt(2).texture.active()||overrideAt(2).texture.digest==overrideAt(0).texture.digest)
+            return fail("second independent texture");
+        const auto a=overrideAt(0).texture.digest,b=overrideAt(2).texture.digest;
+        const auto two=render("two-independent-letters.png");
+        if(changes(tinted,two,2)<100||changes(tinted,two,0)>5||changes(baseline,two,1)>5||changes(baseline,two,3)>5)
+            return fail("second letter isolation");
+        select(0,3);textureRotation->setValue(42);settle();
+        if(overrideAt(0).texture.digest!=a||overrideAt(2).texture.digest!=b||overrideAt(0).texture.rotation!=42||
+           overrideAt(2).texture.rotation!=42||overrideAt(1).assigned)return fail("mixed transform preserves distinct textures");
+        // Global defaults must never overwrite independent per-letter settings.
+        textureScope->setCurrentIndex(2);if(!applyTexturePreset(3)||!view->textures[0].active()||overrideAt(0).texture.digest!=a)
+            return fail("explicit global scope");
+        textureScope->setCurrentIndex(0);select(1,2);textureRemoveButton->click();settle();
+        if(!overrideAt(1).assigned||overrideAt(1).texture.active()||!view->textures[0].active())return fail("explicit no-texture override");
+        textureInheritButton->click();settle();if(overrideAt(1).assigned||!view->textures[0].active())return fail("restore inheritance");
+        textureScope->setCurrentIndex(2);textureRemoveButton->click();settle();textureScope->setCurrentIndex(0);
+        select(0,1);textureRotation->setValue(18);settle();
+        const auto expected=encodeNativeProject(captureProject());
+        const auto project=path("selected-textures.rbsb3d");
+        const auto final=render("selected-textures-export.png");
+        if(final.isNull()||!saveNativeTo(project,false)||!QFile::remove(source))return fail("embedded selected texture save");
+        startNewProject();settle();
+        if(!openNative(project,false)||encodeNativeProject(captureProject())!=expected)return fail("selected texture reopen");
+        settle();
+        const auto restored=render("selected-textures-reopened.png");
+        if(restored.isNull()||restored.size()!=final.size())return fail("selected texture reopened export");
+        bool matches=true;
+        for(int i=0;i<4;++i){
+            const auto n=changes(final,restored,i);
+            const auto span=spans[size_t(i)];
+            qInfo()<<"Reopened selected texture differences (glyph"<<i<<"):"<<n;
+            // Match the established 0.2% native-project edge sampling
+            // tolerance, independently for each glyph rather than the full canvas.
+            if(n<0||qint64(n)*500>qint64(span.second-span.first)*final.height())matches=false;
+        }
+        if(!matches)return fail("selected texture render round trip");
+        select(0,1);selectInspector(8);settle();
+        if(textureRotation->value()!=18||!textureTint->isChecked()||!grab().save(path("selected-texture-workspace.png")))
+            return fail("angle readout/selected workspace");
+        textureScope->setCurrentIndex(1);select(0,0);
+        if(textureImportButton->isEnabled()||textureApplyButton->isEnabled()||!textureScopeLabel->text().contains("Select text first"))
+            return fail("selection-only safety");
+        qInfo()<<"Selected texture QA passed: rendered pixel isolation, independent assets, exact angle, transforms, tint, disable, mixed edit, inheritance, undo/redo and embedded project reopen.";
+        return true;
+    }
+    bool checkTextCursorWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Text cursor QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or evidence folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(0,2);
+        auto p=captureProject();p.text="RBSB\nRespect Between Solid Brothers";
+        p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        p.geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}},{5,int(p.text.size())-5,"DejaVu Serif",20,true,false,{}}};
+        p.geometry.design.mode=DesignMode::Border;p.geometry.design.shape=DesignShape::RoundedRectangle;
+        p.geometry.design.padding=18;p.geometry.design.borderWidth=8;
+        p.geometry.profile=2;p.geometry.bevelWidth=.016f;p.geometry.tracking=107;
+        p.look.textures=TextureSet{};p.angles={-13,-19,7};p.fitAngles=p.angles;p.zoom=.94f;p.pan={.025,-.015};
+        applyNativeState(p);selectInspector(3);colourScope->setCurrentIndex(0);settle();resetHistory();
+        const auto begin=p.text.indexOf("Between"),end=begin+7;
+        if(cursorAction->isChecked()||view->textCursorVisible()||begin<0)return fail("initial hidden cursor");
+        const auto state=[&]{return nativeProjectState(captureProject());};
+        const auto initial=state();
+        auto key=[&](QWidget *widget,int k,Qt::KeyboardModifiers mods,const QString &input=QString()){
+            widget->setFocus();QKeyEvent ev(QEvent::KeyPress,k,mods,input);QApplication::sendEvent(widget,&ev);settle();
+        };
+        auto toggle=[&](QWidget *widget){
+            widget->setFocus();QKeyEvent ev(QEvent::ShortcutOverride,Qt::Key_E,Qt::ControlModifier);ev.ignore();
+            QApplication::sendEvent(widget,&ev);if(!ev.isAccepted())return false;
+            key(widget,Qt::Key_E,Qt::ControlModifier);return true;
+        };
+        auto mouse=[&](QEvent::Type type,QPointF pos,Qt::MouseButton button,Qt::MouseButtons buttons,Qt::KeyboardModifiers mods=Qt::NoModifier){
+            QMouseEvent e(type,pos,QPointF(view->mapToGlobal(pos.toPoint())),button,buttons,mods);QApplication::sendEvent(view,&e);
+        };
+        auto select=[&](int a,int b){auto c=edit->textCursor();c.setPosition(a);c.setPosition(b,QTextCursor::KeepAnchor);
+            edit->setTextCursor(c);settle();checkpointHistory();};
+        auto cursorWithinView=[&](int pos){return QRectF(view->rect()).contains(view->cursorScreenPosition(pos));};
+        auto selected=[&]{return edit->textCursor().selectedText();};
+        RasterOptions opt;opt.size={960,540};opt.transparent=true;opt.fit=false;
+        const auto clean=view->renderExport(opt).image;
+        if(clean.isNull()||!toggle(edit)||!cursorAction->isChecked()||!view->textCursorVisible()||
+           !view->textCursorOverlay()->isVisible()||state()!=initial||history.size()!=1)return fail("Ctrl+E toggle without artwork change");
+        select(begin,end);if(selected()!="Between"||!cursorWithinView(begin)||!cursorWithinView(end))
+            return fail("editor selection projected on mixed-size rotated line");
+        if(!grab().save(path("editor-selection.png")))return fail("editor highlight screenshot");
+        // Perform a real mouse drag between the projected insertion boundaries.
+        select(0,0);
+        const auto from=view->cursorScreenPosition(begin),to=view->cursorScreenPosition(end);
+        if(QLineF(from,to).length()<10)return fail("subtitle projection too small");
+        const auto pose=view->angles();
+        mouse(QEvent::MouseButtonPress,from,Qt::LeftButton,Qt::LeftButton);
+        mouse(QEvent::MouseMove,to,Qt::NoButton,Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,to,Qt::LeftButton,Qt::NoButton);settle();
+        if(selected()!="Between"||view->angles()!=pose||panelTarget()||!colourScopeLabel->text().contains("Between")){
+            qInfo()<<"Picked selection:"<<selected()<<"anchor"<<edit->textCursor().anchor()<<"position"<<edit->textCursor().position()<<"expected"<<begin<<end;
+            return fail("drag exact word and selected-colour scope");
+        }
+        if(!grab().save(path("canvas-selection.png")))return fail("canvas highlight screenshot");
+        // Double-click within the word (not an edge) selects the same real
+        // QTextDocument range. Keyboard navigation must edit that same range.
+        select(0,0);const auto mid=(view->cursorScreenPosition(begin+2)+view->cursorScreenPosition(begin+3))*.5;
+        mouse(QEvent::MouseButtonDblClick,mid,Qt::LeftButton,Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,mid,Qt::LeftButton,Qt::NoButton);settle();
+        if(selected()!="Between")return fail("double-click word");
+        const auto marked=view->renderExport(opt).image;
+        if(marked.isNull()||marked.size()!=clean.size())return fail("selected export");
+        int significant=0;
+        for(int y=0;y<clean.height();++y)for(int x=0;x<clean.width();++x){
+            const auto a=clean.pixel(x,y),b=marked.pixel(x,y);
+            if(std::max({std::abs(qRed(a)-qRed(b)),std::abs(qGreen(a)-qGreen(b)),std::abs(qBlue(a)-qBlue(b)),std::abs(qAlpha(a)-qAlpha(b))})>16)++significant;
+        }
+        if(qint64(significant)*500>qint64(clean.width())*clean.height()||!marked.save(path("clean-export.png")))
+            return fail("cursor leaked into raster export");
+        if(!toggle(view)||view->textCursorVisible()||view->textCursorOverlay()->isVisible()||selected()!="Between"||
+           state()!=initial||history.size()!=1)return fail("hide preserves selection/state");
+        if(!grab().save(path("hidden-cursor.png")))return fail("hidden capture");
+        if(!toggle(view))return fail("show again");
+        // Changed camera/pan and zoom must remap the same insertion range.
+        view->rx=20;view->ry=-32;view->rz=-8;view->zoom=1.05f;view->setPanOffset({-.025,.03});settle();
+        const auto a=view->cursorScreenPosition(begin),b=view->cursorScreenPosition(end);
+        if(!cursorWithinView(begin)||!cursorWithinView(end)||a==from)return fail("updated camera projection");
+        mouse(QEvent::MouseButtonPress,a,Qt::LeftButton,Qt::LeftButton);
+        mouse(QEvent::MouseMove,b,Qt::NoButton,Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,b,Qt::LeftButton,Qt::NoButton);settle();
+        if(selected()!="Between")return fail("selection after camera movement");
+        resetHistory();
+        key(view,Qt::Key_X,Qt::NoModifier,"x");
+        const auto edited=p.text.left(begin)+"x"+p.text.mid(end);
+        if(edit->toPlainText()!=edited||view->text!=edited)return fail("canvas typing replaced selected word");
+        stepHistory(-1);settle();if(view->text!=p.text||selected()!="Between")return fail("canvas typing undo and selection restore");
+        stepHistory(1);settle();if(view->text!=edited)return fail("canvas typing redo");
+        stepHistory(-1);settle();select(end,end);
+        key(view,Qt::Key_Left,Qt::ShiftModifier);if(selected()!="n")return fail("shift arrow selection");
+        select(begin,end);selectInspector(8);settle();
+        if(!textureScopeLabel->text().contains("Between")||!view->textCursorVisible())return fail("texture inspector preserves canvas selection");
+        if(!toggle(view))return fail("final hide");
+        // When off, an ordinary left drag over text is again an orbit.
+        const auto beforeOrbit=view->angles();
+        const auto point=view->cursorScreenPosition(begin);
+        mouse(QEvent::MouseButtonPress,point,Qt::LeftButton,Qt::LeftButton);
+        mouse(QEvent::MouseMove,point+QPointF(40,16),Qt::NoButton,Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,point+QPointF(40,16),Qt::LeftButton,Qt::NoButton);settle();
+        if(view->angles()==beforeOrbit)return fail("hidden-mode drag orbit");
+        // A blank new document still supports a canvas insertion caret.
+        startNewProject();settle();if(!toggle(view)||!cursorWithinView(0))return fail("blank artwork cursor");
+        key(view,Qt::Key_A,Qt::NoModifier,"a");if(view->text!="a")return fail("blank artwork typing");
+        qInfo()<<"Text cursor QA passed: Ctrl+E, exact drag and double-click Between, mixed-size projected layout, camera/pan/zoom, typing and history, selection-aware colours/textures, hidden-mode orbit, blank document, overlay-free export significant pixels"<<significant;
+        return true;
+    }
+    bool checkSurfaceScopeWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Surface scope QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(0,2);
+        auto p=captureProject();p.text="RBSB";p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        p.geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}}};p.geometry.design=DesignSettings{};
+        p.geometry.profile=0;p.geometry.bevelWidth=0;p.geometry.tracking=125;
+        p.look.front=QColor("#e7e7eb");p.look.finish=SurfaceFinish::Classic;p.look.textures=TextureSet{};
+        p.angles={0,0,0};p.fitAngles=p.angles;p.zoom=1;p.pan={};applyNativeState(p);settle();
+        colourScope->setCurrentIndex(0);textureScope->setCurrentIndex(0);selectInspector(3);resetHistory();
+        auto *hex=colourInspector->findChild<QLineEdit*>("hexColour");
+        auto *targets=colourInspector->findChild<QComboBox*>("colourTarget");
+        if(!hex||!targets||targets->findText("All")<0||colourScope->findText("All")<0||textureScope->findText("All")<0||
+           textureTarget->findText("All")<0)return fail("scope and surface dropdowns");
+        auto select=[&](int first,int last){auto c=edit->textCursor();c.setPosition(first);c.setPosition(last,QTextCursor::KeepAnchor);
+            edit->setTextCursor(c);settle();checkpointHistory();};
+        auto paint=[&](ColourTarget target,const QString &value){colourInspector->selectTarget(target);hex->setText(value);
+            QMetaObject::invokeMethod(hex,"textEdited",Qt::DirectConnection,Q_ARG(QString,value));settle();checkpointHistory();};
+        auto partAt=[&](int pos){for(const auto &r:view->geometry.runs)if(pos>=r.start&&pos<r.start+r.length)return r.part;return PartStyle{};};
+        auto state=[&]{return encodeNativeProject(captureProject());};
+        RasterOptions opt;opt.size={960,480};opt.transparent=true;opt.antialias=false;
+        auto render=[&](const QString &name=QString()){auto r=view->renderExport(opt);
+            if(!r.error.isEmpty()||r.image.isNull()||(!name.isEmpty()&&!r.image.save(path(name))))return QImage{};return r.image;};
+        const auto base=render();if(base.isNull())return fail("baseline");
+        std::vector<QPair<int,int>> spans;int start=-1;
+        for(int x=0;x<base.width();++x){bool occupied=false;for(int y=0;y<base.height();++y)if(qAlpha(base.pixel(x,y))>0){occupied=true;break;}
+            if(occupied&&start<0)start=x;if(!occupied&&start>=0){spans.push_back({start,x});start=-1;}}
+        if(start>=0)spans.push_back({start,base.width()});if(spans.size()!=4)return fail("four glyph spans");
+        auto changes=[&](const QImage &a,const QImage &b,int index){
+            if(a.isNull()||b.isNull()||a.size()!=b.size())return -1;
+            int n=0;auto span=spans[size_t(index)];
+            for(int y=0;y<a.height();++y)for(int x=span.first;x<span.second;++x){const auto l=a.pixel(x,y),r=b.pixel(x,y);
+                if(std::abs(qRed(l)-qRed(r))+std::abs(qGreen(l)-qGreen(r))+std::abs(qBlue(l)-qBlue(r))+std::abs(qAlpha(l)-qAlpha(r))>18)++n;}
+            return n;
+        };
+        select(0,1);const auto original=state();paint(ColourTarget::Front,"#E45345");
+        const auto changed=state();const auto red=render();
+        if(red.isNull()||partAt(0).colours[0]!=QColor("#e45345")||partAt(1).colours[0].isValid()||
+           view->color!=p.look.front||changes(base,red,0)<100||changes(base,red,1)>5||
+           changes(base,red,2)>5||changes(base,red,3)>5)return fail("selected colour pixel isolation");
+        stepHistory(-1);settle();if(state()!=original)return fail("selected colour undo");
+        stepHistory(1);settle();if(state()!=changed)return fail("selected colour redo");
+        select(2,3);paint(ColourTarget::All,"#39ACA6");
+        const auto two=render("selected-colours-export.png");
+        if(changes(red,two,2)<100||changes(red,two,0)>5||changes(base,two,1)>5||changes(base,two,3)>5)return fail("second glyph pixel isolation");
+        for(const auto &c:partAt(2).colours)if(c!=QColor("#39aca6"))return fail("selected all colour surfaces");
+        if(view->background!=p.look.background||view->color!=p.look.front)return fail("selected all left scene defaults unchanged");
+        if(!grab().save(path("selected-colours-workspace.png")))return fail("colour screenshot");
+        colourScope->setCurrentIndex(1);select(0,0);colourInspector->selectTarget(ColourTarget::Front);
+        const auto noSelection=state();if(hex->isEnabled())return fail("selection-only colour disabled");
+        paint(ColourTarget::All,"#101010");if(state()!=noSelection)return fail("no selection colour safety");
+        colourInspector->selectTarget(ColourTarget::Background);if(!hex->isEnabled())return fail("background separate");
+        paint(ColourTarget::Background,"#181C26");if(view->background!=QColor("#181c26"))return fail("background scene-wide");
+        setDesignMode(DesignMode::Border,true);settle();if(!panelTarget())return fail("frame target");
+        auto oldPanel=view->geometry.design.colour;
+        select(0,1);colourScope->setCurrentIndex(1);paint(ColourTarget::Sides,"#B56323");
+        if(partAt(0).colours[1]!=QColor("#b56323")||view->geometry.design.colour!=oldPanel)return fail("explicit selection over frame target");
+        colourScope->setCurrentIndex(2);paint(ColourTarget::Front,"#446688");
+        if(view->color!=QColor("#446688")||partAt(0).colours[0]!=QColor("#e45345")||view->geometry.design.colour!=oldPanel)return fail("lettering defaults preserve overrides");
+        colourScope->setCurrentIndex(3);paint(ColourTarget::Front,"#D8B650");
+        if(view->color!=QColor("#d8b650")||view->geometry.design.colour!=QColor("#d8b650")||
+           partAt(0).colours[0].isValid()||partAt(2).colours[0].isValid()||partAt(0).colours[1]!=QColor("#b56323"))
+            return fail("All scope only clears chosen surface colour");
+        selectInspector(8);textureScope->setCurrentIndex(1);textureTarget->setCurrentIndex(TextureCount);select(0,1);
+        if(!applyTexturePreset(2))return fail("selected All surfaces texture");
+        for(int i=0;i<TextureCount;++i)if(!partAt(0).textures[size_t(i)].texture.active()||partAt(1).textures[size_t(i)].assigned||
+           view->textures[size_t(i)].active()||view->geometry.design.textures[size_t(i)].active())return fail("selected All texture surfaces isolated");
+        textureRotation->setValue(18);settle();
+        for(const auto &o:partAt(0).textures)if(o.texture.rotation!=18)return fail("selected all angle");
+        select(2,3);textureTarget->setCurrentIndex(0);if(!applyTexturePreset(3))return fail("second texture");
+        const auto originalR=partAt(0).textures[0].texture.digest,originalS=partAt(2).textures[0].texture.digest;
+        textureScope->setCurrentIndex(3);textureRotation->setValue(42);settle();
+        if(partAt(0).textures[0].texture.digest!=originalR||partAt(2).textures[0].texture.digest!=originalS||
+           partAt(0).textures[0].texture.rotation!=42||partAt(2).textures[0].texture.rotation!=42)
+            return fail("All transform preserves independent images");
+        textureTarget->setCurrentIndex(TextureCount);if(!applyTexturePreset(1))return fail("All scope and All surfaces texture");
+        for(int i=0;i<TextureCount;++i){
+            auto def=view->textures[size_t(i)],panel=view->geometry.design.textures[size_t(i)];
+            if(!def.active()||!panel.active()||def.digest!=panel.digest)return fail("All texture banks");
+            for(const auto &run:view->geometry.runs)if(!effectiveTexture(run,i).active()||effectiveTexture(run,i).digest!=def.digest)return fail("All scope includes existing overrides");
+        }
+        const auto textured=render("all-surfaces-textures.png");if(textured.isNull()||!grab().save(path("all-surfaces-workspace.png")))return fail("all texture evidence");
+        const auto old=state();settle();checkpointHistory();textureRemoveButton->click();settle();checkpointHistory();
+        if(state()==old)return fail("all texture remove no edit");
+        for(int i=0;i<TextureCount;++i){
+            if(view->textures[size_t(i)].active()||view->geometry.design.textures[size_t(i)].active())return fail("all texture defaults removed");
+            for(const auto &run:view->geometry.runs)if(effectiveTexture(run,i).active())return fail("all selected overrides removed");
+        }
+        stepHistory(-1);settle();if(state()!=old)return fail("all texture remove undo");
+        const auto file=path("all-scope.rbsb3d");if(!saveNativeTo(file,false))return fail("save");
+        startNewProject();settle();if(!openNative(file,false)||state()!=old)return fail("reopen all scope");
+        settle();
+        qInfo()<<"Surface scope QA passed: automatic selected colours, independent rendered glyph pixels, all colour surfaces, background isolation, no-selection guard, shared defaults, frame+lettering All, texture mapping preservation, All texture surfaces, undo/redo and exact project round trip.";
+        return true;
+    }
     bool checkTextureWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Texture workspace QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -1694,7 +3265,7 @@ public:
             custom.setPixelColor(x,y,QColor(r,g,b,x<24?130:255));
         }
         const auto source=path("source.png");
-        if(!custom.save(source)||textureTarget->count()!=TextureCount)return fail("custom source");
+        if(!custom.save(source)||textureTarget->count()!=TextureCount+1)return fail("custom source");
         textureTarget->setCurrentIndex(0);
         if(!loadTextureFile(source)||!view->textures[0].active()||view->textures[1].active()||
            view->textures[2].active()||view->textures[3].active())return fail("front import or isolation: "+textureError);
@@ -1840,6 +3411,529 @@ public:
         selectInspector(7);settle();
         if(!grab().save(path("materials-workspace.png")))return fail("workspace screenshot");
         qInfo()<<"Advanced materials passed: five finishes, gloss/roughness, metallic and reflections, real partial-alpha PNG, refraction, mixed text and native file round trip.";
+        return true;
+    }
+    bool checkShadowWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Shadow QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(1,0);designButtons[0]->click();selectInspector(10);
+        if(toolbox->currentIndex()!=10||!quick[10]->isChecked()||!shadowEnabled->isVisible())return fail("dedicated shadow inspector");
+        handles->setChecked(false);view->finish=SurfaceFinish::Classic;view->background=QColor("#d9dce3");
+        view->rx=5;view->ry=-12;view->rz=0;view->fit();settle();checkpointHistory();
+        RasterOptions opt;opt.size={960,540};opt.transparent=true;opt.meshQuality=int(MeshQuality::Ultra);
+        const auto plain=view->renderExport(opt);
+        if(!plain.error.isEmpty()||plain.image.isNull()||view->lighting.shadows.enabled)return fail("unshadowed export/default");
+        const auto before=nativeProjectState(captureProject());
+        shadowEnabled->setChecked(true);settle();checkpointHistory();
+        const auto after=nativeProjectState(captureProject());
+        if(before==after||!view->lighting.shadows.enabled||!undoAction->isEnabled())return fail("enable control/history");
+        undoAction->trigger();settle();
+        if(nativeProjectState(captureProject())!=before||shadowEnabled->isChecked())return fail("shadow undo");
+        redoAction->trigger();settle();
+        if(nativeProjectState(captureProject())!=after||!shadowEnabled->isChecked())return fail("shadow redo");
+        shadowDistance->setValue(24);shadowAzimuth->setValue(-35);shadowElevation->setValue(23);
+        shadowOpacity->setValue(82);shadowSoftness->setValue(36);settle();
+        const auto soft=view->renderExport(opt);
+        if(!soft.error.isEmpty()||soft.image.isNull()||soft.image==plain.image)return fail("soft shadows");
+        int shadowPixels=0,clearPixels=0;float ma=0;
+        for(int y=0;y<opt.size.height();++y)for(int x=0;x<opt.size.width();++x){
+            const int a=qAlpha(soft.image.pixel(x,y));
+            if(qAlpha(plain.image.pixel(x,y))==0&&a>8&&a<255){++shadowPixels;ma=std::max(ma,float(a));}
+            if(a==0)++clearPixels;
+        }
+        if(shadowPixels<100||clearPixels<100||ma<50)return fail("transparent shadow coverage");
+        if(!soft.image.save(path("soft-shadow-alpha.png")))return fail("alpha evidence");
+        shadowAzimuth->setValue(35);settle();
+        const auto reversed=view->renderExport(opt);
+        if(!reversed.error.isEmpty()||reversed.image==soft.image)return fail("shadow direction");
+        shadowSoftness->setValue(0);settle();
+        const auto hard=view->renderExport(opt);
+        if(!hard.error.isEmpty()||hard.image==reversed.image)return fail("hard/soft control");
+        shadowOpacity->setValue(0);settle();
+        const auto zero=view->renderExport(opt);
+        if(!zero.error.isEmpty()||zero.image!=plain.image)return fail("zero opacity must preserve original");
+        shadowOpacity->setValue(82);shadowSoftness->setValue(36);shadowBackdrop->setChecked(false);settle();
+        const auto noBackdrop=view->renderExport(opt);
+        if(!noBackdrop.error.isEmpty()||noBackdrop.image.isNull())return fail("no backdrop rendering");
+        for(int y=0;y<opt.size.height();++y)for(int x=0;x<opt.size.width();++x)
+            if(qAlpha(plain.image.pixel(x,y))==0&&qAlpha(noBackdrop.image.pixel(x,y))>0)return fail("backdrop toggle alpha");
+        // Board shadows must remain even with the backdrop disabled.
+        designButtons[2]->click();selectInspector(10);view->geometry.design.colour=QColor("#d9a750");
+        view->geometry.design.finish=int(SurfaceFinish::Classic);view->color=QColor("#eae5d3");view->flank=QColor("#b4a38e");
+        view->rebuild();view->fit();settle();shadowEnabled->setChecked(false);settle();
+        const auto boardPlain=view->renderExport(opt);
+        shadowEnabled->setChecked(true);settle();
+        const auto board=view->renderExport(opt);
+        if(!board.error.isEmpty()||board.image.isNull()||!boardPlain.error.isEmpty()||boardPlain.image.isNull())return fail("board rendering");
+        int changedPixels=0;
+        for(int y=0;y<opt.size.height();++y)for(int x=0;x<opt.size.width();++x){
+            const auto a=boardPlain.image.pixel(x,y),b=board.image.pixel(x,y);
+            if(qAlpha(a)==255&&qAlpha(b)==255&&qGray(a)-qGray(b)>12)++changedPixels;
+        }
+        if(changedPixels<100)return fail("no cast shadow on opaque surfaces");
+        if(!board.image.save(path("raised-board-shadow.png")))return fail("board evidence");
+        shadowBackdrop->setChecked(true);shadowAzimuth->setValue(-30);view->zoom=.78f;view->update();settle();
+        // Tile partitions must not change the light projection / alpha.
+        opt.size={1024,576};
+        const auto tiledA=view->renderExport(opt,nullptr,256),tiledB=view->renderExport(opt,nullptr,512);
+        if(!tiledA.error.isEmpty()||!tiledB.error.isEmpty()||tiledA.image.isNull()||tiledB.image.isNull())return fail("tiled shadow export");
+        qint64 different=0;
+        for(int y=0;y<opt.size.height();++y)for(int x=0;x<opt.size.width();++x){
+            const auto a=tiledA.image.pixel(x,y),b=tiledB.image.pixel(x,y);
+            if(std::max({std::abs(qRed(a)-qRed(b)),std::abs(qGreen(a)-qGreen(b)),std::abs(qBlue(a)-qBlue(b)),std::abs(qAlpha(a)-qAlpha(b))})>12)++different;
+        }
+        if(different*1000>qint64(opt.size.width())*opt.size.height()*3)return fail("tiled shadow continuity");
+        const auto savedSoftness=shadowSoftness->value();
+        shadowSoftness->setValue(0);settle();
+        RasterOptions large=opt;large.size={7680,4320};
+        const auto shadow8k=view->renderExport(large);
+        if(!shadow8k.error.isEmpty()||shadow8k.image.size()!=large.size||shadow8k.samples<4||shadow8k.tiles<=1)
+            return fail("8K shadow export dimensions, tiles or AA");
+        qint64 alpha8k=0;
+        for(int y=0;y<large.size.height();y+=8)for(int x=0;x<large.size.width();x+=8){
+            const int a=qAlpha(shadow8k.image.pixel(x,y));if(a>0&&a<255)++alpha8k;
+        }
+        if(alpha8k<100)return fail("8K shadow alpha coverage");
+        if(!shadow8k.image.save(path("8k-hard-shadow.png")))return fail("8K shadow evidence");
+        shadowSoftness->setValue(savedSoftness);settle();
+        const auto state=nativeProjectState(captureProject());
+        const auto project=path("cast-shadows.rbsb3d");
+        if(!saveNativeTo(project,false)||!openNative(project,false)||nativeProjectState(captureProject())!=state||
+           !shadowEnabled->isChecked()||shadowAzimuth->value()!=-30||shadowSoftness->value()!=36)return fail("shadow project save/reopen");
+        settle();
+        if(!grab().save(path("shadow-workspace.png")))return fail("workspace evidence");
+        qInfo()<<"Cast shadow QA passed: controls, undo/redo, transparency, direction, softness, zero opacity, board surfaces, tile continuity and project persistence."<<"Partial alpha pixels:"<<shadowPixels<<"Surface pixels:"<<changedPixels<<"Tile differences:"<<different;
+        return true;
+    }
+    bool checkSvgWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"SVG workspace QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("workspace");
+        auto path=[&](const QString &n){return QDir(folder).filePath(n);};
+        auto p=captureProject();p.text="RBSB";p.geometry.runs.clear();TextStyleRun run;
+        run.start=0;run.length=p.text.size();run.family="DejaVu Sans";run.bold=true;p.geometry.runs.push_back(run);
+        p.geometry.design=DesignSettings{};p.geometry.design.padding=65;p.geometry.design.thickness=18;
+        p.geometry.design.bevel=12;p.geometry.design.colour=QColor("#b78c4a");p.geometry.design.finish=int(SurfaceFinish::SatinMetal);
+        p.geometry.quality=MeshQuality::Preview;p.look.finish=SurfaceFinish::PolishedSilver;
+        p.look.background=QColor("#101820");p.geometry.depth=.16f;p.geometry.bevelWidth=.015f;
+        p.geometry.profile=2;p.angles={10,-14,3};p.fitAngles=p.angles;p.zoom=.75f;p.pan={};p.backdrop=BackgroundSettings{};p.lighting=defaultLighting();
+        applyNativeState(p);selectInspector(9);settle();resetHistory();
+        if(!svgImport->isEnabled()||svgRemove->isVisible()||!svgLibraryButton->isEnabled()||!svgLibraryRail->isEnabled())return fail("initial controls");
+        const auto state=[&]{return nativeProjectState(captureProject());};
+        const auto initial=state();const auto initialHistory=history.size();
+        bool libraryOk=false;
+        // Open directly from the left rail in Text mode; cancellation
+        // and browsing must not alter geometry or the history stack.
+        QTimer::singleShot(100,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog)return;
+            auto *tiles=dialog->findChild<QListWidget*>("svgLibraryTiles");
+            auto *category=dialog->findChild<QComboBox*>("svgLibraryCategory");
+            auto *search=dialog->findChild<QLineEdit*>("svgLibrarySearch");
+            auto *apply=dialog->findChild<QPushButton*>("svgLibraryApply");
+            auto visible=[&]{int n=0;for(int i=0;i<tiles->count();++i)n+=!tiles->item(i)->isHidden();return n;};
+            if(tiles&&category&&search&&apply&&tiles->count()==svgArtworkLibrary().size()){
+                bool icons=true;for(int i=0;i<tiles->count();++i)icons&=!tiles->item(i)->icon().isNull();
+                const bool shot=dialog->grab().save(path("svg-artwork-library.png"));
+                category->setCurrentText("Open frames");const bool frames=visible()==6;
+                search->setText("no-such-artwork");const bool none=visible()==0&&!apply->isEnabled();
+                search->clear();const bool recovered=visible()==6&&apply->isEnabled();
+                libraryOk=icons&&shot&&frames&&none&&recovered;
+            }
+            dialog->reject();
+        });
+        svgLibraryRail->click();settle();
+        if(!libraryOk||state()!=initial||history.size()!=initialHistory)return fail("gallery thumbnails, filtering or cancel");
+        libraryOk=false;
+        QTimer::singleShot(100,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog)return;
+            auto *tiles=dialog->findChild<QListWidget*>("svgLibraryTiles");
+            auto *search=dialog->findChild<QLineEdit*>("svgLibrarySearch");
+            auto *apply=dialog->findChild<QPushButton*>("svgLibraryApply");
+            if(tiles&&search&&apply){
+                search->setText("winged emblem");int visible=0;
+                for(int i=0;i<tiles->count();++i)visible+=!tiles->item(i)->isHidden();
+                libraryOk=visible==1&&tiles->currentItem()&&tiles->currentItem()->text()=="Winged Emblem"&&apply->isEnabled();
+            }
+            if(libraryOk)apply->click();else dialog->reject();
+        });
+        svgLibraryButton->click();settle();
+        if(!libraryOk||!view->geometry.design.useCustomShape||view->geometry.design.customShape.name!="Winged Emblem"||
+           view->geometry.design.mode!=DesignMode::Board||!svgImport->isEnabled())return fail("gallery apply or import retained");
+        const auto libraryState=state();
+        undoAction->trigger();settle();if(state()!=initial)return fail("undo library");
+        redoAction->trigger();settle();if(state()!=libraryState)return fail("redo library");
+        const auto libraryProject=path("library-emblem.rbsb3d");
+        if(!saveNativeTo(libraryProject,false)||!openNative(libraryProject,false)||state()!=libraryState)return fail("portable library artwork");
+        RasterOptions libOpt;libOpt.size={1920,1080};libOpt.fit=true;libOpt.transparent=true;libOpt.meshQuality=int(MeshQuality::Ultra);
+        const auto libraryRender=view->renderExport(libOpt);
+        if(!libraryRender.error.isEmpty()||libraryRender.image.size()!=libOpt.size||
+           !libraryRender.image.save(path("svg-library-winged-emblem.png")))return fail("library artwork export");
+        // Existing file import still replaces library artwork in one undo.
+        const auto replacement=path("library-replacement.svg");
+        QFile replacementFile(replacement);
+        const QByteArray replacementSvg="<svg><rect width='160' height='80' rx='10'/></svg>";
+        if(!replacementFile.open(QIODevice::WriteOnly)||replacementFile.write(replacementSvg)!=replacementSvg.size())return fail("replacement fixture");
+        replacementFile.close();
+        if(!loadSvgFile(replacement)||!QFile::remove(replacement)||view->geometry.design.customShape.source!=replacementSvg)return fail("external import after library");
+        undoAction->trigger();settle();if(state()!=libraryState)return fail("undo external import to library artwork");
+        applyNativeState(p);settle();resetHistory();if(state()!=initial)return fail("reset before external SVG regression");
+        const auto input=path("import-test.svg");
+        QFile f(input);const QByteArray svg=R"SVG(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 140"><path fill-rule="evenodd" d="M30 8 Q55 0 76 0 H224 Q245 0 270 8 L300 38 V102 L270 132 Q245 140 224 140 H76 Q55 140 30 132 L0 102 V38 Z M10 70 A12 12 0 1 0 34 70 A12 12 0 1 0 10 70 Z M266 70 A12 12 0 1 0 290 70 A12 12 0 1 0 266 70 Z"/></svg>)SVG";
+        if(!f.open(QIODevice::WriteOnly)||f.write(svg)!=svg.size())return fail("fixture");f.close();
+        if(!loadSvgFile(input)||!QFile::remove(input))return fail("import: "+svgError);
+        settle();const auto loaded=state();
+        if(loaded==initial||view->geometry.design.mode!=DesignMode::Board||designShapeBox->currentIndex()!=int(DesignShape::Count)||!svgRemove->isVisible())return fail("import selection");
+        undoAction->trigger();settle();if(state()!=initial)return fail("undo import");
+        redoAction->trigger();settle();if(state()!=loaded)return fail("redo import");
+        designShapeBox->setCurrentIndex(int(DesignShape::Octagon));settle();
+        if(view->geometry.design.useCustomShape||!view->geometry.design.customShape.valid())return fail("retained inactive SVG");
+        designShapeBox->setCurrentIndex(int(DesignShape::Count));settle();
+        if(!view->geometry.design.useCustomShape)return fail("custom re-selection");
+        const auto saved=state();const auto file=path("embedded-custom-shape.rbsb3d");
+        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=saved||view->geometry.design.customShape.source!=svg)return fail("embedded SVG reopened without source");
+        RasterOptions opt;opt.size={1120,630};opt.fit=true;opt.transparent=true;opt.meshQuality=int(MeshQuality::High);
+        for(auto mode:{DesignMode::Button,DesignMode::Board,DesignMode::Cutout,DesignMode::Border}){
+            setDesignMode(mode,true);settle();const auto r=view->renderExport(opt);
+            if(!r.error.isEmpty()||r.image.isNull())return fail("export mode "+QString::number(int(mode))+": "+r.error);
+            qint64 solid=0,empty=0;for(int y=0;y<r.image.height();y+=3)for(int x=0;x<r.image.width();x+=3){
+                const int a=qAlpha(r.image.pixel(x,y));solid+=a>240;empty+=a==0;
+            }
+            if(solid<1000||empty<1000||!r.image.save(path(QString("mode-%1.png").arg(int(mode)))))return fail("transparent rendered silhouette");
+        }
+        setDesignMode(DesignMode::Board,true);settle();if(!grab().save(path("svg-workspace.png")))return fail("workspace screenshot");
+        opt.size={7680,4320};opt.meshQuality=int(MeshQuality::Ultra);
+        const auto high=view->renderExport(opt);
+        if(!high.error.isEmpty()||high.image.size()!=opt.size||high.samples<4||high.tiles<2||
+           !high.image.save(path("svg-8k.png")))return fail("native 8K shape export: "+high.error);
+        const auto before=state();svgRemove->click();settle();
+        if(view->geometry.design.customShape.valid()||view->geometry.design.useCustomShape)return fail("remove");
+        undoAction->trigger();settle();if(state()!=before)return fail("undo remove");
+        startNewProject();settle();if(view->geometry.design.customShape.valid()||view->geometry.design.useCustomShape)return fail("new project");
+        qInfo()<<"SVG workspace QA passed: artwork library, categories/search/cancel/apply, external import, all four panel modes, portable projects, shape switching, undo/redo, native 8K and reset.";
+        return true;
+    }
+    bool checkBackgroundWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Background QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!QDir().mkpath(folder)||!view->ready)return fail("workspace");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto p=captureProject();p.text="RBSB";p.geometry.runs.clear();TextStyleRun run;
+        run.start=0;run.length=p.text.size();run.family="DejaVu Sans";run.bold=true;p.geometry.runs.push_back(run);
+        p.geometry.design.mode=DesignMode::Text;p.geometry.quality=MeshQuality::High;
+        p.look.finish=SurfaceFinish::PolishedSilver;p.look.background=QColor("#101820");p.geometry.depth=.18f;p.geometry.bevelWidth=.018f;
+        p.angles={12,-18,3};p.fitAngles=p.angles;p.zoom=.65f;p.pan={};p.backdrop=BackgroundSettings{};p.lighting=defaultLighting();
+        applyNativeState(p);selectInspector(13);settle();resetHistory();
+        if(!bgMode->isVisible()||bgMode->currentIndex()!=0||bgAngle->isEnabled()||!quick[13]->isChecked())return fail("inspector/defaults");
+        auto state=[&]{return nativeProjectState(captureProject());};
+        RasterOptions opt;opt.size={961,541};opt.fit=false;opt.meshQuality=int(MeshQuality::High);
+        auto render=[&](const QString &name=QString(),int tile=0){
+            const auto r=view->renderExport(opt,nullptr,tile);
+            if(!r.error.isEmpty()||r.image.isNull()){qCritical()<<r.error;return QImage();}
+            if(!name.isEmpty()&&!r.image.save(path(name)))return QImage();
+            return r.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        };
+        auto delta=[](QRgb a,QRgb b){return std::max({std::abs(qRed(a)-qRed(b)),std::abs(qGreen(a)-qGreen(b)),std::abs(qBlue(a)-qBlue(b)),std::abs(qAlpha(a)-qAlpha(b))});};
+        auto significant=[&](const QImage &a,const QImage &b){
+            if(a.isNull()||a.size()!=b.size())return -1;
+            int n=0;for(int y=0;y<a.height();++y)for(int x=0;x<a.width();++x)if(delta(a.pixel(x,y),b.pixel(x,y))>8)++n;return n;
+        };
+        const auto initial=state();opt.transparent=true;const auto transparentSolid=render();opt.transparent=false;
+        if(transparentSolid.isNull())return fail("initial transparency");
+        bgMode->setCurrentIndex(1);settle();checkpointHistory();const auto gradientState=state();
+        if(gradientState==initial||!bgAngle->isEnabled())return fail("linear mode/history");
+        undoAction->trigger();settle();if(state()!=initial||bgMode->currentIndex()!=0)return fail("undo");
+        redoAction->trigger();settle();if(state()!=gradientState||bgMode->currentIndex()!=1)return fail("redo");
+        view->background=QColor("#122239");view->backdrop.secondary=QColor("#a6c4de");bgAngle->setValue(0);settle();
+        const auto linear=render("linear-gradient.png");
+        if(linear.isNull()||qGray(linear.pixel(5,5))>=qGray(linear.pixel(950,5))-70||delta(linear.pixel(5,5),linear.pixel(5,530))>3)return fail("linear horizontal");
+        bgAngle->setValue(90);settle();const auto vertical=render("vertical-gradient.png");
+        if(vertical.isNull()||qGray(vertical.pixel(5,5))>=qGray(vertical.pixel(5,530))-70||delta(vertical.pixel(5,5),vertical.pixel(950,5))>3)return fail("linear angle");
+        applyBackgroundPreset(1);settle();const auto radial=render("radial-studio.png");
+        if(radial.isNull()||qGray(radial.pixel(480,100))<=qGray(radial.pixel(4,4))+20||!bgCX->isEnabled()||bgAngle->isEnabled())return fail("radial studio");
+        bgCX->setValue(15);settle();const auto offset=render();
+        if(significant(radial,offset)<10000)return fail("radial centre");
+        // Source is deliberately diagnostic, never a shipped external asset.
+        QImage diagnostic(256,256,QImage::Format_RGBA8888);
+        for(int y=0;y<256;++y)for(int x=0;x<256;++x){
+            QColor c=y<64?QColor("#e54848"):y<192?QColor("#37b66c"):QColor("#4079e8");
+            if(x>=128)c.setAlpha(128);diagnostic.setPixelColor(x,y,c);
+        }
+        const auto input=path("diagnostic-background.png");
+        if(!diagnostic.save(input)||!loadBackgroundFile(input)||!QFile::remove(input))return fail("portable image import");
+        view->background=QColor("#101820");bgFit->setCurrentIndex(0);settle();
+        const auto fit=render("image-fit.png");
+        if(fit.isNull()||delta(fit.pixel(5,5),view->background.rgb())>3||qRed(fit.pixel(300,10))<180)return fail("fit letterbox");
+        bgFit->setCurrentIndex(1);settle();const auto fill=render("image-fill.png");
+        if(fill.isNull()||qGreen(fill.pixel(5,70))<130||qGreen(fill.pixel(5,70))<qRed(fill.pixel(5,70))+45)return fail("fill crop");
+        bgFit->setCurrentIndex(2);settle();const auto stretch=render("image-stretch.png");
+        if(stretch.isNull()||qRed(stretch.pixel(5,5))<180||qBlue(stretch.pixel(5,530))<180||qRed(stretch.pixel(950,5))>=qRed(stretch.pixel(5,5))-50)return fail("stretch/orientation/source alpha");
+        bgOpacity->setValue(0);settle();const auto zero=render();
+        if(zero.isNull()||delta(zero.pixel(5,5),view->background.rgb())>3)return fail("image opacity");
+        bgOpacity->setValue(100);settle();
+        const auto tiledA=render(QString(),173),tiledB=render(QString(),251);
+        const int tileDiff=significant(tiledA,tiledB);
+        if(tileDiff<0||tileDiff>opt.size.width()*opt.size.height()/200)return fail("image tile continuity");
+        opt.transparent=true;const auto transparentImage=render("transparent-with-image-setting.png");opt.transparent=false;
+        if(significant(transparentSolid,transparentImage)!=0)return fail("transparent exports must omit background");
+        // Combine visual presets with every existing spatial effect; the
+        // backdrop shader must sample the same canvas at shadow-free pixels.
+        const auto savedImage=state();const auto file=path("embedded-background.rbsb3d");
+        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=savedImage||bgMode->currentIndex()!=3||
+           bgFit->currentIndex()!=2||significant(stretch,render())!=0)return fail("embedded image save/reopen after source removal");
+        applyBackgroundPreset(1);bgCX->setValue(50);bgCY->setValue(45);
+        view->lighting.shadows.enabled=true;view->lighting.shadows.backdrop=true;view->lighting.shadows.opacity=40;
+        view->lighting.reflection={true,42,75,4,85};view->lighting.occlusion={true,65,10};view->update();settle();
+        const auto composite=render("studio-effects.png");
+        if(composite.isNull()||qAlpha(composite.pixel(5,5))!=255||qGray(composite.pixel(480,5))<=qGray(composite.pixel(5,5))+5)return fail("combined composition");
+        if(!grab().save(path("background-workspace.png")))return fail("workspace evidence");
+        // Native 8K gradient/image coordinates must be defined by the actual
+        // output canvas, not the smaller widget or one GPU tile.
+        view->lighting=defaultLighting();view->backdrop.mode=BackgroundMode::Image;view->backdrop.fit=BackgroundFit::Stretch;view->update();
+        RasterOptions large=opt;large.size={7680,4320};
+        const auto high=view->renderExport(large);
+        if(!high.error.isEmpty()||high.image.size()!=large.size||high.samples<4||high.tiles<2||
+           qRed(high.image.pixel(5,5))<180||qBlue(high.image.pixel(5,4310))<180||!high.image.save(path("8k-background.png")))return fail("native 8K background");
+        startNewProject();settle();if(!(view->backdrop==BackgroundSettings{})||bgMode->currentIndex()!=0)return fail("new defaults");
+        qInfo()<<"Background QA passed: colour/angle, radial centre, studio presets, fit/fill/stretch, opacity, source alpha, transparent bypass, undo/redo, embedded image, spatial effects and native 8K. Tile differences"<<tileDiff;
+        return true;
+    }
+    bool checkOcclusionWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Ambient occlusion QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or evidence folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(0,2);
+        auto p=captureProject();p.text="RBSB\nRespect Between Solid Brothers";
+        p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        p.geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}},{5,int(p.text.size())-5,"DejaVu Serif",23,true,false,{}}};
+        p.geometry.design.mode=DesignMode::Board;p.geometry.design.shape=DesignShape::RoundedRectangle;
+        p.geometry.design.padding=25;p.geometry.design.thickness=12;p.geometry.design.finish=int(SurfaceFinish::Matte);
+        p.geometry.design.colour=QColor("#e4cfac");p.geometry.design.surfaceOverrides={};
+        p.geometry.profile=2;p.geometry.bevelWidth=.012f;p.geometry.depth=.085f;p.geometry.quality=MeshQuality::High;
+        p.look.front=QColor("#42617f");p.look.sides=QColor("#42617f");p.look.bevel=QColor("#7597b4");p.look.back=p.look.front;
+        p.look.finish=SurfaceFinish::Matte;p.look.background=QColor("#111923");p.look.textures=TextureSet{};
+        p.angles={8,-15,2};p.fitAngles=p.angles;p.zoom=1;p.pan={};
+        p.lighting=defaultLighting();p.lighting.ambient=.36f;
+        applyNativeState(p);selectInspector(12);settle();resetHistory();
+        if(!occlusionEnabled->isVisible()||occlusionEnabled->isChecked()||occlusionStrength->isEnabled()||
+           !quick[12]->isChecked()||toolbox->currentIndex()!=12)return fail("inspector access or defaults");
+        auto state=[&]{return nativeProjectState(captureProject());};
+        RasterOptions opt;opt.size={960,540};opt.transparent=true;opt.meshQuality=int(MeshQuality::Ultra);
+        auto render=[&](const QString &name=QString(),int tile=0){
+            const auto r=view->renderExport(opt,nullptr,tile);
+            if(!r.error.isEmpty()||r.image.isNull()){qCritical()<<r.error;return QImage();}
+            if(!name.isEmpty()&&!r.image.save(path(name)))return QImage();
+            return r.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        };
+        const auto initial=state();const auto plain=render("board-without-ao.png");
+        if(plain.isNull())return fail("default render");
+        occlusionEnabled->setChecked(true);settle();checkpointHistory();const auto enabled=state();
+        if(initial==enabled||!occlusionStrength->isEnabled())return fail("enable/history");
+        undoAction->trigger();settle();if(state()!=initial||occlusionEnabled->isChecked())return fail("undo");
+        redoAction->trigger();settle();if(state()!=enabled||!occlusionEnabled->isChecked())return fail("redo");
+        occlusionStrength->setValue(100);occlusionRadius->setValue(36);settle();
+        const auto ao=render("board-with-ao.png");
+        if(ao.isNull())return fail("AO export");
+        int shaded=0,boardShaded=0,boardUnchanged=0,brightened=0,alphaDifferences=0,clear=0,maxDelta=0;
+        for(int y=0;y<ao.height();++y)for(int x=0;x<ao.width();++x){
+            const auto a=plain.pixel(x,y),b=ao.pixel(x,y);const int delta=qGray(a)-qGray(b);
+            if(std::abs(qAlpha(a)-qAlpha(b))>4)++alphaDifferences;
+            if(qAlpha(a)==0&&qAlpha(b)==0)++clear;
+            if(qAlpha(a)==255&&qAlpha(b)==255){
+                if(delta>10)++shaded;
+                if(delta<-5)++brightened;
+                maxDelta=std::max(maxDelta,delta);
+                if(qRed(a)>qBlue(a)+15&&qRed(a)>100){
+                    if(delta>10)++boardShaded;
+                    if(std::abs(delta)<=2)++boardUnchanged;
+                }
+            }
+        }
+        qInfo()<<"AO pixels: shaded"<<shaded<<"board contact"<<boardShaded<<"board unaffected"<<boardUnchanged<<"brightened"<<brightened<<"alpha differences"<<alphaDifferences<<"max delta"<<maxDelta;
+        if(shaded<1000||boardShaded<500||boardUnchanged<1000||brightened>150||alphaDifferences>150||clear<1000||maxDelta<25)
+            return fail("missing localized board contact shading, or changed alpha/brightness");
+        occlusionStrength->setValue(0);settle();const auto zero=render();
+        if(zero.isNull())return fail("zero-strength");
+        auto significant=[](const QImage &a,const QImage &b){
+            if(a.isNull()||a.size()!=b.size())return -1;
+            int count=0;for(int y=0;y<a.height();++y)for(int x=0;x<a.width();++x){
+                const auto l=a.pixel(x,y),r=b.pixel(x,y);
+                if(std::max({std::abs(qRed(l)-qRed(r)),std::abs(qGreen(l)-qGreen(r)),std::abs(qBlue(l)-qBlue(r)),std::abs(qAlpha(l)-qAlpha(r))})>16)++count;
+            }return count;
+        };
+        const int zeroDiff=significant(plain,zero);
+        if(zeroDiff<0||zeroDiff>150)return fail("zero strength did not restore unoccluded render");
+        occlusionStrength->setValue(100);occlusionRadius->setValue(5);settle();const auto tight=render("tight-radius.png");
+        if(significant(tight,ao)<500)return fail("radius has no independent effect");
+        occlusionRadius->setValue(36);settle();
+        // Full artwork map is generated once per export, independent of tile partition.
+        const auto tiledA=render(QString(),257),tiledB=render(QString(),509);
+        const int tileDiff=significant(tiledA,tiledB);
+        if(tileDiff<0||qint64(tileDiff)*250>qint64(opt.size.width())*opt.size.height())return fail("tiled occlusion");
+        // Reflect the already shaded original, with identical depth/normal map.
+        view->lighting.reflection={true,50,100,0,0};view->rx=0;view->ry=0;view->rz=0;view->fit();settle();
+        const auto reflected=render("ao-and-reflection.png");
+        if(reflected.isNull())return fail("reflection render");
+        int mirroredOpaque=0,mirroredMatch=0;
+        for(int y=0;y<reflected.height()/2;++y)for(int x=0;x<reflected.width();++x){
+            const auto a=reflected.pixel(x,y),b=reflected.pixel(x,reflected.height()-1-y);
+            if(qAlpha(a)>250){++mirroredOpaque;if(std::abs(qAlpha(b)-128)<=4&&std::abs(qRed(b)*2-qRed(a))<20&&
+                std::abs(qGreen(b)*2-qGreen(a))<20&&std::abs(qBlue(b)*2-qBlue(a))<20)++mirroredMatch;}
+        }
+        if(mirroredOpaque<1000||mirroredMatch*100<mirroredOpaque*95)return fail("mirror did not use identical AO");
+        view->lighting.shadows.enabled=true;view->lighting.shadows.opacity=32;view->lighting.shadows.softness=25;
+        view->lighting.shadows.distance=12;view->update();settle();
+        opt.transparent=false;const auto combined=render("ao-reflection-shadow.png");
+        if(combined.isNull())return fail("AO + directional shadows + reflection");
+        for(int y=0;y<combined.height();y+=4)for(int x=0;x<combined.width();x+=4)
+            if(qAlpha(combined.pixel(x,y))!=255)return fail("opaque alpha changed with effects");
+        const auto saved=state();const auto file=path("ambient-occlusion.rbsb3d");
+        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=saved||!occlusionEnabled->isChecked()||
+           occlusionStrength->value()!=100||occlusionRadius->value()!=36)return fail("native project round trip and inspector restoration");
+        view->lighting.reflection=ReflectionSettings{};view->lighting.shadows=ShadowSettings{};
+        view->rx=p.angles.x();view->ry=p.angles.y();view->rz=p.angles.z();view->fit();refreshLighting();selectInspector(12);settle();
+        if(!grab().save(path("ao-workspace.png")))return fail("workspace evidence");
+        // Validate that the actual full-size export still receives contact
+        // shading, comparing warm opaque board pixels against the same
+        // projection at 1/8 scale without occlusion.
+        RasterOptions large=opt;large.size={7680,4320};large.transparent=true;large.meshQuality=int(MeshQuality::Ultra);
+        const auto high=view->renderExport(large);
+        if(!high.error.isEmpty()||high.image.size()!=large.size||high.samples<4||high.tiles<2)return fail("8K AO: "+high.error);
+        qint64 highContact=0;
+        for(int y=0;y<plain.height();++y)for(int x=0;x<plain.width();++x){
+            const auto a=plain.pixel(x,y),b=high.image.pixel(x*8+4,y*8+4);
+            if(qAlpha(a)==255&&qAlpha(b)==255&&qRed(a)>qBlue(a)+15&&qRed(a)>100&&qGray(a)-qGray(b)>15)++highContact;
+        }
+        if(highContact<500||!high.image.save(path("8k-ambient-occlusion.png")))return fail("native 8K contact shading evidence");
+        occlusionEnabled->setChecked(false);settle();if(view->lighting.occlusion.enabled||occlusionStrength->isEnabled())return fail("disable");
+        startNewProject();settle();if(!(view->lighting.occlusion==AmbientOcclusionSettings{}))return fail("new defaults");
+        qInfo()<<"Ambient occlusion QA passed: localized board contact shading, alpha unchanged, strength/radius, mirror, shadow coexistence, undo/redo, tiled and 8K exports, native project round trip."<<"Board contact"<<boardShaded<<"unaffected board"<<boardUnchanged<<"tile differences"<<tileDiff<<"mirror match"<<mirroredMatch<<"/"<<mirroredOpaque<<"8K contact samples"<<highContact;
+        return true;
+    }
+    bool checkReflectionWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Reflection QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or evidence folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(0,2);
+        auto p=captureProject();p.text="RBSB\nRespect Between Solid Brothers";
+        p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        p.geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}},{5,int(p.text.size())-5,"DejaVu Serif",20,true,false,{}}};
+        p.geometry.design.mode=DesignMode::Border;p.geometry.design.shape=DesignShape::RoundedRectangle;
+        p.geometry.design.padding=18;p.geometry.design.borderWidth=9;p.geometry.design.finish=int(SurfaceFinish::Chrome);
+        p.geometry.design.colour=QColor("#82c9de");
+        p.geometry.profile=2;p.geometry.bevelWidth=.016f;
+        p.look.finish=SurfaceFinish::PolishedSilver;p.look.background=QColor("#090e16");
+        p.look.textures=TextureSet{};QString error;
+        if(!makeTexturePreset(1,p.look.textures[0],error))return fail("texture fixture: "+error);
+        p.look.textures[0].bump=0;p.look.textures[0].scale=110;
+        p.angles={0,0,0};p.fitAngles=p.angles;p.zoom=1;p.pan={};
+        p.lighting=defaultLighting();applyNativeState(p);selectInspector(11);settle();resetHistory();
+        if(!reflectionEnabled->isVisible()||reflectionEnabled->isChecked()||reflectionOpacity->isEnabled()||
+           !quick[11]->isChecked()||toolbox->currentIndex()!=11)return fail("inspector access or defaults");
+        auto state=[&]{return nativeProjectState(captureProject());};
+        RasterOptions opt;opt.size={960,540};opt.transparent=true;opt.meshQuality=int(MeshQuality::High);
+        auto render=[&](const QString &name=QString(),int tile=0){
+            const auto r=view->renderExport(opt,nullptr,tile);
+            if(!r.error.isEmpty()||r.image.isNull()){qCritical()<<r.error;return QImage();}
+            if(!name.isEmpty()&&!r.image.save(path(name)))return QImage();
+            return r.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        };
+        const auto initial=state();const auto plain=render();
+        if(plain.isNull())return fail("default render");
+        reflectionEnabled->setChecked(true);settle();checkpointHistory();const auto enabledState=state();
+        if(initial==enabledState||!reflectionOpacity->isEnabled())return fail("enable history");
+        undoAction->trigger();settle();
+        if(state()!=initial||reflectionEnabled->isChecked())return fail("undo reflection enable");
+        redoAction->trigger();settle();
+        if(state()!=enabledState||!reflectionEnabled->isChecked())return fail("redo reflection enable");
+        // At 100% length and zero gap, the original and reflection are exact
+        // inversions about the centre line. Compare premultiplied RGB and
+        // alpha independently; the reflected silhouette may not overblend.
+        reflectionLength->setValue(100);reflectionGap->setValue(0);reflectionFade->setValue(0);
+        reflectionOpacity->setValue(0);settle();
+        const auto zero=render();
+        reflectionOpacity->setValue(50);settle();
+        const auto mirror=render("full-mirror-alpha.png");
+        if(zero.isNull()||mirror.isNull())return fail("full mirror export");
+        int opaque=0,reflected=0,matching=0,overdraw=0,mainChanges=0;
+        const int centre=mirror.height()/2;
+        for(int y=0;y<centre;++y)for(int x=0;x<mirror.width();++x){
+            const auto a=zero.pixel(x,y),b=mirror.pixel(x,y),c=mirror.pixel(x,mirror.height()-1-y);
+            if(std::max({std::abs(qRed(a)-qRed(b)),std::abs(qGreen(a)-qGreen(b)),std::abs(qBlue(a)-qBlue(b)),std::abs(qAlpha(a)-qAlpha(b))})>12)++mainChanges;
+            if(qAlpha(c)>8)++reflected;
+            if(qAlpha(c)>130)++overdraw;
+            if(qAlpha(a)>250){
+                ++opaque;
+                if(std::abs(qAlpha(c)-128)<=4&&
+                   std::abs(qRed(c)*2-qRed(a))<20&&std::abs(qGreen(c)*2-qGreen(a))<20&&std::abs(qBlue(c)*2-qBlue(a))<20)++matching;
+            }
+        }
+        qInfo()<<"Full mirror pixels: opaque"<<opaque<<"reflected"<<reflected<<"matching"<<matching<<"overdraw"<<overdraw<<"main differences"<<mainChanges;
+        if(opaque<1000||reflected<1000||matching*100<opaque*95||overdraw>5||mainChanges>100)
+            return fail("mirror geometry/colour, alpha overdraw or original changed");
+        // Strength, fade and length are independently controllable.
+        reflectionFade->setValue(100);settle();const auto faded=render("faded-mirror-alpha.png");
+        if(faded.isNull())return fail("faded render");
+        qint64 fadeSum=0,fullSum=0;
+        for(int y=centre;y<mirror.height();++y)for(int x=0;x<mirror.width();++x){
+            fadeSum+=qAlpha(faded.pixel(x,y));fullSum+=qAlpha(mirror.pixel(x,y));
+        }
+        if(fadeSum>=fullSum*3/4||fadeSum<fullSum/10)return fail("distance fade");
+        reflectionLength->setValue(48);reflectionGap->setValue(3);reflectionOpacity->setValue(58);
+        view->rx=8;view->ry=-18;view->rz=1;view->fit();settle();
+        const auto tiledA=render(QString(),257),tiledB=render(QString(),509);
+        if(tiledA.isNull()||tiledB.isNull())return fail("tiled reflection");
+        int differences=0;
+        for(int y=0;y<tiledA.height();++y)for(int x=0;x<tiledA.width();++x){
+            const auto a=tiledA.pixel(x,y),b=tiledB.pixel(x,y);
+            if(std::max({std::abs(qRed(a)-qRed(b)),std::abs(qGreen(a)-qGreen(b)),std::abs(qBlue(a)-qBlue(b)),std::abs(qAlpha(a)-qAlpha(b))})>16)++differences;
+        }
+        if(qint64(differences)*250>qint64(opt.size.width())*opt.size.height())return fail("tile subdivision continuity");
+        // Projected text cursor still follows the composed artwork, not its reflection.
+        cursorAction->setChecked(true);settle();const int begin=p.text.indexOf("Between");
+        const auto point=(view->cursorScreenPosition(begin+2)+view->cursorScreenPosition(begin+3))*.5;
+        if(!QRectF(view->rect()).contains(point))return fail("cursor outside reflection composition");
+        QMouseEvent dbl(QEvent::MouseButtonDblClick,point,QPointF(view->mapToGlobal(point.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(view,&dbl);
+        QMouseEvent up(QEvent::MouseButtonRelease,point,QPointF(view->mapToGlobal(point.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(view,&up);settle();
+        if(edit->textCursor().selectedText()!="Between")return fail("text selection with reflection");
+        cursorAction->setChecked(false);settle();
+        opt.transparent=false;const auto opaqueExport=render("reflection-artwork.png");
+        if(opaqueExport.isNull())return fail("opaque background export");
+        for(int y=0;y<opaqueExport.height();y+=3)for(int x=0;x<opaqueExport.width();x+=3)
+            if(qAlpha(opaqueExport.pixel(x,y))!=255)return fail("opaque background alpha");
+        // Check actual shadows + reflections together rather than treating
+        // the reflected artwork as an additional shadow caster.
+        view->lighting.shadows.enabled=true;view->lighting.shadows.opacity=45;view->lighting.shadows.softness=35;
+        view->lighting.shadows.distance=15;view->update();settle();
+        const auto combined=render("reflection-and-shadow.png");
+        if(combined.isNull()||combined==opaqueExport)return fail("reflection and shadows coexist");
+        const auto saved=state();const auto project=path("reflections.rbsb3d");
+        if(!saveNativeTo(project,false)||!openNative(project,false)||state()!=saved||
+           !reflectionEnabled->isChecked()||reflectionLength->value()!=48||reflectionGap->value()!=3||
+           reflectionOpacity->value()!=58||reflectionFade->value()!=100)return fail("exact reflection project round trip");
+        // Visual evidence of the real installed UI, reflection and alpha.
+        selectInspector(11);settle();
+        if(!grab().save(path("reflection-workspace.png")))return fail("workspace evidence");
+        view->lighting.shadows.enabled=false;view->update();settle();
+        RasterOptions large=opt;large.size={7680,4320};large.transparent=true;large.meshQuality=int(MeshQuality::Ultra);
+        const auto high=view->renderExport(large);
+        if(!high.error.isEmpty()||high.image.size()!=large.size||high.samples<4||high.tiles<2)return fail("8K reflection render: "+high.error);
+        qint64 alpha8k=0;
+        for(int y=large.size.height()*3/4;y<large.size.height();y+=8)for(int x=0;x<large.size.width();x+=8){
+            const int a=qAlpha(high.image.pixel(x,y));if(a>0&&a<255)++alpha8k;
+        }
+        if(alpha8k<100||!high.image.save(path("8k-reflection-alpha.png")))return fail("8K reflection alpha evidence");
+        reflectionEnabled->setChecked(false);settle();
+        if(view->lighting.reflection.enabled||reflectionLength->isEnabled())return fail("disable reflection");
+        startNewProject();settle();if(!(view->lighting.reflection==ReflectionSettings{}))return fail("new project defaults");
+        qInfo()<<"Floor reflection QA passed: exact mirrored colours/alpha, no overdraw, strength, length/gap/fade, cursor, tile continuity, shadows, undo/redo, native round trip and smooth 8K."<<"Mirror match"<<matching<<"/"<<opaque<<"tile differences"<<differences<<"8K reflection alpha samples"<<alpha8k;
         return true;
     }
     bool checkLightingWorkspace(const QString &folder){
@@ -2197,14 +4291,70 @@ public:
             const int v=png.pixelColor(x,y).alpha();if(v>0&&v<255)++alphaEdges;
         }
         if(alphaEdges<20)return fail("transparent antialiased edges missing");
-        // The 8K preset is also rendered at native dimensions; the memory
-        // budget automatically uses single-sample rendering for this size.
+        // Reproduce the owner's actual defect on a synthetic chrome
+        // logo with large curved letters, small multiline text and a
+        // free-standing oval frame. Keep the editor's live state unchanged.
         {
-            RasterOptions eight=large;eight.size={7680,4320};eight.meshQuality=int(MeshQuality::High);
+            const auto oldGeometry=view->geometry;const auto oldFont=view->font;
+            const auto oldLook=view->look();const auto oldAngles=view->angles();
+            view->text="RBSB\nRespect Between Solid Brothers";
+            view->font=QFont("DejaVu Sans",12,QFont::Bold);
+            view->geometry=MeshOptions{};view->geometry.quality=MeshQuality::Preview;
+            view->geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}},{5,int(view->text.size())-5,"DejaVu Sans",23,true,false,{}}};
+            view->geometry.depth=.17f;view->geometry.profile=2;view->geometry.bevelWidth=.025f;
+            view->geometry.design.mode=DesignMode::Border;view->geometry.design.shape=DesignShape::Oval;
+            view->geometry.design.padding=17;view->geometry.design.borderWidth=8;view->geometry.design.thickness=16;
+            view->geometry.design.profile=2;view->geometry.design.bevel=19;view->geometry.design.finish=int(SurfaceFinish::Chrome);
+            view->geometry.design.colour=QColor("#B2C7D0");
+            auto chrome=oldLook;chrome.front=QColor("#C0CDD5");chrome.sides=QColor("#8A929A");
+            chrome.bevel=QColor("#D7E3EE");chrome.back=chrome.front;chrome.finish=SurfaceFinish::Chrome;chrome.textures={};
+            view->applyLook(chrome);view->rx=-12;view->ry=-18;view->rz=5;
+            RasterOptions eight=large;eight.size={7680,4320};eight.meshQuality=int(MeshQuality::Ultra);
+            RasterOptions legacy=eight;legacy.meshQuality=int(MeshQuality::Preview);legacy.antialias=false;
+            const auto raw8k=view->renderExport(legacy);
             const auto native8k=view->renderExport(eight);
-            if(!native8k.error.isEmpty()||native8k.image.size()!=eight.size||native8k.samples>1||
-                !checkPixels(native8k.image,true,true))return fail("native 8K render: "+native8k.error);
-            qInfo()<<"Native 8K render passed"<<native8k.image.size()<<"samples"<<native8k.samples;
+            // Project/editor quality and all other fields are preserved.
+            view->text=originalText;view->font=oldFont;view->geometry=oldGeometry;view->applyLook(oldLook);
+            view->rx=oldAngles.x();view->ry=oldAngles.y();view->rz=oldAngles.z();
+            if(!native8k.error.isEmpty()||native8k.image.size()!=eight.size||native8k.samples<4||
+               native8k.tiles<2||native8k.quality!=MeshQuality::Ultra)
+                return fail("native smooth 8K render: "+native8k.error);
+            if(!raw8k.error.isEmpty()||raw8k.image.size()!=eight.size||raw8k.samples!=1||raw8k.quality!=MeshQuality::Preview)
+                return fail("native 8K unsmoothed comparison: "+raw8k.error);
+            qint64 frameEdges=0,letterEdges=0,oldEdges=0,opaque=0;
+            const auto a=native8k.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            const auto b=raw8k.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            for(int y=0;y<a.height();++y){
+                const auto *newRow=reinterpret_cast<const QRgb*>(a.constScanLine(y));
+                const auto *oldRow=reinterpret_cast<const QRgb*>(b.constScanLine(y));
+                for(int x=0;x<a.width();++x){
+                    const int alpha=qAlpha(newRow[x]),before=qAlpha(oldRow[x]);
+                    if(before>0&&before<255)++oldEdges;
+                    if(alpha==255)++opaque;
+                    if(alpha==0||alpha==255)continue;
+                    // The frame dominates the outer band; letter counters
+                    // and curved glyph silhouettes lie inside the frame.
+                    if(x<1800||x>5880||y<900||y>3420)++frameEdges;
+                    else ++letterEdges;
+                    if(qRed(newRow[x])>alpha||qGreen(newRow[x])>alpha||qBlue(newRow[x])>alpha)
+                        return fail("invalid premultiplied edge pixel");
+                }
+            }
+            if(frameEdges<100||letterEdges<100||opaque<100000||oldEdges!=0)return fail("8K fractional coverage on frame and lettering");
+            const auto fullPath=QDir(folder).filePath("rbsb-8k-smooth.png");
+            if(!writeRasterImage(native8k.image,fullPath,eight,error))return fail("8K PNG write: "+error);
+            QImageReader reader(fullPath);
+            // The actual file is native 8K, not an enlarged screenshot.
+            if(reader.size()!=eight.size||reader.format()!="png")return fail("8K PNG dimensions or format");
+            // Save unscaled, one-to-one views for owner inspection.
+            const QRect letterCrop(3440,1260,1500,1100),frameCrop(2450,300,1500,700);
+            if(!raw8k.image.copy(letterCrop).save(QDir(folder).filePath("8k-letters-before.png"))||
+               !native8k.image.copy(letterCrop).save(QDir(folder).filePath("8k-letters-after.png"))||
+               !raw8k.image.copy(frameCrop).save(QDir(folder).filePath("8k-frame-before.png"))||
+               !native8k.image.copy(frameCrop).save(QDir(folder).filePath("8k-frame-after.png")))
+                return fail("8K native crop evidence");
+            qInfo()<<"Native smooth 8K render passed"<<native8k.image.size()<<"AA samples"<<native8k.samples
+                   <<"tiles"<<native8k.tiles<<"partial frame/letter pixels"<<frameEdges<<letterEdges<<"unsmoothed"<<oldEdges;
         }
         // Export the other file encoders using real offscreen renders, not a
         // viewport screenshot or rescaled 4K image.
@@ -2222,6 +4372,29 @@ public:
             if(detected!=f.key&&!(f.extension=="jpg"&&(detected=="jpg"||detected=="jpeg"))&&!(f.extension=="tiff"&&(detected=="tif"||detected=="tiff")))
                 return fail("format signature mismatch: "+f.extension);
         }
+        // Compare identical supersampling renders with different tile
+        // boundaries, including partial last tiles. No seams or camera
+        // reframing may be introduced by changing the tile subdivision.
+        {
+            RasterOptions tiled=small;tiled.size={841,479};tiled.transparent=true;tiled.fit=false;tiled.antialias=true;
+            const auto first=view->renderExport(tiled,nullptr,173),second=view->renderExport(tiled,nullptr,251);
+            if(first.image.size()!=tiled.size||second.image.size()!=tiled.size||first.samples!=second.samples||
+               first.samples<4||first.tiles<2||second.tiles<2)return fail("tiled AA fallback or framing");
+            const auto a=first.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            const auto b=second.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            qint64 significant=0,seam=0,seamPixels=0,visible=0;
+            for(int y=0;y<a.height();++y)for(int x=0;x<a.width();++x){
+                const auto l=a.pixel(x,y),r=b.pixel(x,y);
+                if(qAlpha(l)>128)++visible;
+                const bool differs=std::max({std::abs(qRed(l)-qRed(r)),std::abs(qGreen(l)-qGreen(r)),std::abs(qBlue(l)-qBlue(r)),std::abs(qAlpha(l)-qAlpha(r))})>16;
+                const bool atSeam=x%173<=1||y%173<=1||x%251<=1||y%251<=1;
+                if(differs)++significant;
+                if(atSeam){++seamPixels;if(differs)++seam;}
+            }
+            qInfo()<<"Tile seam comparison significant pixels"<<significant<<"of"<<a.width()*a.height()<<"; seam differences"<<seam<<"of"<<seamPixels;
+            if(visible<1000||significant*1000>qint64(a.width())*a.height()*3||seam*1000>seamPixels*5)
+                return fail("tile seams or changed camera");
+        }
         // Export framing and rejection behavior must not mutate the editor.
         view->zoom=2.8f;small.format=lookup("png").key;small.transparent=true;small.fit=false;
         auto cropped=view->renderExport(small);view->zoom=originalZoom;
@@ -2236,7 +4409,7 @@ public:
             return fail("editor state changed");
         QApplication::processEvents();const auto after=view->grabFramebuffer();
         if(before.isNull()||after!=before)return fail("editor framebuffer changed after export");
-        qInfo()<<"Image export passed: 4K PNG with alpha and antialiasing, JPEG, WebP, TIFF, BMP, framing, guardrails and editor restoration.";
+        qInfo()<<"Image export passed: native antialiased 4K and 8K, real fractional alpha on letters and frame, seam-free tiled rendering, PNG/JPEG/WebP/TIFF/BMP, framing, guardrails and editor restoration.";
         return true;
     }
     bool checkColourWorkspace(const QString &preview){
@@ -2327,6 +4500,11 @@ protected:
         if(ours&&(type==QEvent::ShortcutOverride||type==QEvent::KeyPress)){
             auto *key=static_cast<QKeyEvent*>(event);
             const auto modifiers=key->modifiers()&(Qt::ControlModifier|Qt::ShiftModifier|Qt::AltModifier|Qt::MetaModifier);
+            if(key->key()==Qt::Key_E&&modifiers==Qt::ControlModifier&&cursorAction){
+                event->accept();
+                if(type==QEvent::KeyPress&&!key->isAutoRepeat())cursorAction->toggle();
+                return true;
+            }
             int direction=0;
             if(key->key()==Qt::Key_Z&&modifiers==Qt::ControlModifier)direction=-1;
             if((key->key()==Qt::Key_Z&&modifiers==(Qt::ControlModifier|Qt::ShiftModifier))||
@@ -2371,7 +4549,7 @@ private:
         QByteArray state;
         int anchor=0,position=0;
     };
-    QAction *undoAction=nullptr,*redoAction=nullptr;
+    QAction *undoAction=nullptr,*redoAction=nullptr,*cursorAction=nullptr;
     std::vector<HistoryEntry> history;
     size_t historyIndex=0;
     bool historyReady=false,historyApplying=false,historyMouse=false,historyQueued=false;
@@ -2389,7 +4567,7 @@ private:
         for(const auto &entry:history){
             const auto &p=entry.project;
             bytes+=2ll*entry.state.size()+2ll*p.text.size()+qint64(p.geometry.runs.size())*sizeof(TextStyleRun)+sizeof(HistoryEntry);
-            for(const auto &t:p.look.textures){
+            auto countTexture=[&](const SurfaceTexture &t){
                 if(!t.image.isNull()&&!images.contains(t.image.cacheKey())){
                     images.insert(t.image.cacheKey());bytes+=t.image.sizeInBytes();
                 }
@@ -2397,7 +4575,12 @@ private:
                     const auto key=reinterpret_cast<quintptr>(t.png.constData());
                     if(!pngs.contains(key)){pngs.insert(key);bytes+=t.png.size();}
                 }
-            }
+            };
+            countTexture(p.backdrop.image);
+            const auto &svg=p.geometry.design.customShape;
+            bytes+=svg.source.size();for(const auto &path:svg.paths)bytes+=qint64(path.elementCount())*64;
+            for(const auto *set:{&p.look.textures,&p.geometry.design.textures})for(const auto &t:*set)countTexture(t);
+            for(const auto &run:p.geometry.runs)for(const auto &o:run.part.textures)if(o.assigned)countTexture(o.texture);
         }
         return bytes;
     }
@@ -2448,13 +4631,13 @@ private:
         applyNativeState(entry.project);
         auto c=edit->textCursor();const int end=std::max(0,edit->document()->characterCount()-1);
         c.setPosition(std::clamp(entry.anchor,0,end));c.setPosition(std::clamp(entry.position,0,end),QTextCursor::KeepAnchor);
-        edit->setTextCursor(c);refreshStyleControls();refreshPartControls();
+        edit->setTextCursor(c);refreshStyleControls();refreshPartControls();syncColourControls();syncTextureControls();syncCanvasCursor();
         historyApplying=false;refreshHistoryActions();updateDirtyIndicator();
         statusBar()->showMessage(direction<0?"Undo artwork edit":"Redo artwork edit",1600);
     }
     NativeProject captureProject()const{
         NativeProject p;p.text=view->text;p.font=view->font;p.geometry=view->geometry;
-        p.look=view->look();p.lighting=view->lighting;p.angles=view->angles();p.fitAngles=view->fitAngles();
+        p.look=view->look();p.lighting=view->lighting;p.backdrop=view->backdrop;p.angles=view->angles();p.fitAngles=view->fitAngles();
         p.zoom=view->zoom;p.pan=view->positionOffset();return p;
     }
     bool hasUnsavedChanges()const{return importedUnsaved||nativeProjectState(captureProject())!=savedProjectState;}
@@ -2465,7 +4648,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.5.0 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.8.0 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -2488,6 +4671,7 @@ private:
             if(p.text.isEmpty())edit->setCurrentCharFormat(charFormat(fallback));
             edit->document()->clearUndoRedoStacks();
         }
+        const bool wasText=view->geometry.design.mode==DesignMode::Text;
         view->font=p.font;view->geometry=p.geometry;
         // Updating widgets must not round the saved defaults or accidentally
         // send a selection-scoped edit to the new document.
@@ -2498,7 +4682,7 @@ private:
             quality->setCurrentIndex(int(p.geometry.quality));track->setValue(qRound(p.geometry.tracking));
             spacing->setValue(qRound(p.geometry.lineSpacing));align->setCurrentIndex(int(p.geometry.align));
         }
-        view->applyLook(p.look);view->setLighting(p.lighting);syncColours();
+        view->backdrop=p.backdrop;view->applyLook(p.look);refreshBackground();view->setLighting(p.lighting);syncDesignControls();refreshObjectTarget(wasText&&p.geometry.design.mode!=DesignMode::Text);syncEditingTarget();
         view->restoreCamera(p);refreshStyleControls();syncText();refreshAngles();
     }
     void startNewProject(){
@@ -2537,7 +4721,7 @@ private:
             "Save changes to the current artwork before continuing?",
             QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save));
     }
-    QTextEdit *edit;QFontComboBox *fonts;QToolButton *bold,*italic;
+    QTextEdit *edit=nullptr;QFontComboBox *fonts;QToolButton *bold,*italic;
     QSpinBox *size,*track,*spacing;QSlider *depth=nullptr,*bevel,*x,*y,*z,*zoom;
     QDoubleSpinBox *angleX=nullptr,*angleY=nullptr,*angleZ=nullptr,*positionX=nullptr,*positionY=nullptr;
     bool viewSync=false;
@@ -2546,6 +4730,14 @@ private:
     bool depthMixed=false;
     void refreshExtrusionControl(){
         if(!depth||!depthScope||!depthReadout||!inheritDepth)return;
+        if(panelTarget()){
+            const QSignalBlocker block(depth);depthMixed=false;depth->setMinimum(2);
+            depth->setValue(view->geometry.design.thickness);depthReadout->setText(QString::number(depth->value()));
+            depthScope->setText("Panel / Frame depth\nIndependent of the lettering and its character selection.");
+            inheritDepth->hide();inheritDepth->setEnabled(false);return;
+        }
+        {const QSignalBlocker block(depth);depth->setMinimum(1);}
+        inheritDepth->show();
         const auto cursor=edit->textCursor();
         const int globalDepth=std::clamp(qRound(view->geometry.depth*100),1,100);
         int shown=globalDepth;
@@ -2570,6 +4762,9 @@ private:
         inheritDepth->setEnabled(cursor.hasSelection());
     }
     void editExtrusionDepth(int value){
+        if(panelTarget()){
+            view->geometry.design.thickness=std::clamp(value,2,100);syncDesignControls();view->rebuild();refreshExtrusionControl();queueHistoryCheckpoint();return;
+        }
         if(edit->textCursor().hasSelection()){
             setPartProperty(PART_DEPTH,value);
         }else{
@@ -2628,6 +4823,55 @@ private:
     QCheckBox *lightEnabled=nullptr,*handles=nullptr;
     QPushButton *lightColour=nullptr;
     QSlider *lightPower=nullptr,*lightAzimuth=nullptr,*lightElevation=nullptr,*ambientPower=nullptr;
+    QCheckBox *shadowEnabled=nullptr,*shadowBackdrop=nullptr;
+    QPushButton *shadowColour=nullptr;
+    QSlider *shadowOpacity=nullptr,*shadowSoftness=nullptr,*shadowDistance=nullptr,*shadowAzimuth=nullptr,*shadowElevation=nullptr;
+    QCheckBox *reflectionEnabled=nullptr;
+    QSlider *reflectionOpacity=nullptr,*reflectionLength=nullptr,*reflectionGap=nullptr,*reflectionFade=nullptr;
+    QCheckBox *occlusionEnabled=nullptr;
+    QSlider *occlusionStrength=nullptr,*occlusionRadius=nullptr;
+    bool bgSync=false;
+    QComboBox *bgMode=nullptr,*bgFit=nullptr,*bgPreset=nullptr;
+    QPushButton *bgPrimary=nullptr,*bgSecondary=nullptr,*bgLoad=nullptr,*bgRemove=nullptr;
+    QSlider *bgAngle=nullptr,*bgCX=nullptr,*bgCY=nullptr,*bgRadius=nullptr,*bgOpacity=nullptr;
+    QLabel *bgFile=nullptr;
+    QString bgError;
+    void refreshBackground(){
+        if(!bgMode||bgSync)return;bgSync=true;const auto &b=view->backdrop;
+        bgMode->setCurrentIndex(int(b.mode));bgFit->setCurrentIndex(int(b.fit));
+        bgAngle->setValue(b.angle);bgCX->setValue(b.centerX);bgCY->setValue(b.centerY);bgRadius->setValue(b.radius);bgOpacity->setValue(b.opacity);
+        auto colour=[](QPushButton *button,const QColor &c){
+            button->setText(c.name().toUpper());
+            button->setStyleSheet(QString("background:%1;color:%2;border:1px solid palette(mid);padding:4px;border-radius:3px;").arg(c.name(),c.lightnessF()>.5?"#101010":"#ffffff"));
+        };
+        colour(bgPrimary,view->background);colour(bgSecondary,b.secondary);
+        const bool linear=b.mode==BackgroundMode::Linear,radial=b.mode==BackgroundMode::Radial,image=b.mode==BackgroundMode::Image;
+        bgSecondary->setEnabled(linear||radial);bgAngle->setEnabled(linear);
+        for(auto *slider:{bgCX,bgCY,bgRadius})slider->setEnabled(radial);
+        bgFit->setEnabled(image);bgOpacity->setEnabled(image);bgRemove->setEnabled(!b.image.image.isNull());
+        bgFile->setText(b.image.image.isNull()?"No background image loaded":QString("%1 · %2 × %3").arg(b.image.name).arg(b.image.image.width()).arg(b.image.image.height()));
+        bgSync=false;
+    }
+    bool loadBackgroundFile(const QString &path){
+        SurfaceTexture asset;if(!importBackgroundImage(path,asset,bgError))return false;
+        checkpointHistory();view->backdrop.image=std::move(asset);view->backdrop.mode=BackgroundMode::Image;
+        refreshBackground();view->update();queueHistoryCheckpoint();return true;
+    }
+    void applyBackgroundPreset(int i){
+        struct Preset{const char *first,*second;BackgroundMode mode;int angle,cx,cy,radius;};
+        static const Preset presets[]={
+            {"#44576e","#06090f",BackgroundMode::Radial,90,50,43,90},
+            {"#f4f5f6","#606c80",BackgroundMode::Linear,90,50,50,100},
+            {"#fff0d1","#624b3d",BackgroundMode::Radial,90,52,40,110},
+            {"#147c99","#07182e",BackgroundMode::Linear,65,50,50,100},
+            {"#704b96","#100c23",BackgroundMode::Radial,90,48,42,105},
+            {"#d3e8fa","#f9f6ed",BackgroundMode::Linear,90,50,50,100},
+            {"#52545c","#111217",BackgroundMode::Radial,90,50,45,95}};
+        if(i<1||i>int(sizeof(presets)/sizeof(*presets)))return;
+        checkpointHistory();const auto &p=presets[i-1];auto &b=view->backdrop;
+        view->background=QColor(p.first);b.secondary=QColor(p.second);b.mode=p.mode;b.angle=p.angle;
+        b.centerX=p.cx;b.centerY=p.cy;b.radius=p.radius;refreshBackground();syncColourControls();view->update();queueHistoryCheckpoint();
+    }
     bool lightSync=false;
     DirectionalLight &currentLight(){return view->lighting.lights[size_t(std::clamp(view->selectedLight,0,2))];}
     void setLightColour(const QColor &colour){
@@ -2648,6 +4892,30 @@ private:
         const bool dark=colour.red()*.299+colour.green()*.587+colour.blue()*.114<130;
         lightColour->setStyleSheet(QString("background:%1;color:%2;border:1px solid palette(mid);padding:5px;border-radius:3px;")
             .arg(colour.name(),dark?"white":"black"));
+        if(shadowEnabled){
+            const auto &sh=view->lighting.shadows;
+            shadowEnabled->setChecked(sh.enabled);shadowBackdrop->setChecked(sh.backdrop);
+            shadowOpacity->setValue(sh.opacity);shadowSoftness->setValue(sh.softness);shadowDistance->setValue(sh.distance);
+            shadowAzimuth->setValue(sh.azimuth);shadowElevation->setValue(sh.elevation);
+            shadowColour->setText(sh.colour.name().toUpper());
+            shadowColour->setStyleSheet(QString("background:%1;color:%2;border:1px solid palette(mid);padding:5px;border-radius:3px;")
+                .arg(sh.colour.name(),sh.colour.lightnessF()>.5?"#101010":"#ffffff"));
+            shadowBackdrop->setEnabled(sh.enabled);shadowColour->setEnabled(sh.enabled);
+            for(auto *slider:{shadowOpacity,shadowSoftness,shadowAzimuth,shadowElevation})slider->setEnabled(sh.enabled);
+            shadowDistance->setEnabled(sh.enabled&&sh.backdrop);
+        }
+        if(reflectionEnabled){
+            const auto &refl=view->lighting.reflection;
+            reflectionEnabled->setChecked(refl.enabled);
+            reflectionOpacity->setValue(refl.opacity);reflectionLength->setValue(refl.length);
+            reflectionGap->setValue(refl.gap);reflectionFade->setValue(refl.fade);
+            for(auto *slider:{reflectionOpacity,reflectionLength,reflectionGap,reflectionFade})slider->setEnabled(refl.enabled);
+        }
+        if(occlusionEnabled){
+            const auto &ao=view->lighting.occlusion;
+            occlusionEnabled->setChecked(ao.enabled);occlusionStrength->setValue(ao.strength);
+            occlusionRadius->setValue(ao.radius);occlusionStrength->setEnabled(ao.enabled);occlusionRadius->setEnabled(ao.enabled);
+        }
         lightSync=false;
     }
     QList<QImage> previewCache;
@@ -2701,7 +4969,7 @@ private:
             edit->blockSignals(false);
         }
         // Presets set defaults directly, even if text remains highlighted.
-        profiles->setCurrentIndex(p.profile);bevel->setValue(p.width);
+        // Update the text defaults directly; never send a template to the currently selected panel.
         view->geometry.depth=p.depth/100.f;view->geometry.profile=p.profile;view->geometry.bevelWidth=p.width/1000.f;
         if(textMode==2){
             // The sample mode replaces the document layout as well as the
@@ -2711,8 +4979,9 @@ private:
             quality->setCurrentIndex(int(MeshQuality::High));
             view->geometry.tracking=100;view->geometry.lineSpacing=p.lineSpacing;view->geometry.align=TextAlign::Center;
             view->geometry.quality=MeshQuality::High;
+            view->geometry.design=DesignSettings{};syncDesignControls();refreshObjectTarget();
         }
-        view->applyLook(p.look);view->setLighting(p.lighting);syncColours();
+        view->backdrop=BackgroundSettings{};view->applyLook(p.look);refreshBackground();view->setLighting(p.lighting);syncEditingTarget();
         view->rx=p.angles.x();view->ry=p.angles.y();view->rz=p.angles.z();view->fit();
         refreshStyleControls();syncText();
         statusBar()->showMessage("Template applied: "+p.name,3000);
@@ -2738,14 +5007,35 @@ private:
         QApplication::restoreOverrideCursor();
         if(!written){QMessageBox::warning(this,"Export failed",error.isEmpty()?"Unable to save the image.":error);return;}
         const QStringList names{"Preview","High","Ultra"};
-        const QString aa=rendered.samples>1?QString("%1× AA").arg(rendered.samples):"no MSAA";
+        const QString aa=rendered.samples>1?QString("%1× AA%2").arg(rendered.samples).arg(rendered.tiles>1?" (tiled)":""):"anti-aliasing off";
         statusBar()->showMessage(QString("Exported %1 · %2 × %3 px · %4 · %5")
             .arg(QFileInfo(path).fileName()).arg(options.size.width()).arg(options.size.height()).arg(names.value(int(rendered.quality)),aa),12000);
     }
     void selectInspector(int i){dock->show();toolbox->setCurrentIndex(i);if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
         if(handles)view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());
         if(i==1||i==6)refreshPartControls();}
+    static QIcon designIcon(int mode){
+        QPixmap pix(48,48);pix.fill(Qt::transparent);QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);
+        const QColor ink("#38bfd8");p.setPen(QPen(ink,2.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        if(mode){
+            if(mode==1||mode==2||mode==3)p.setBrush(QColor("#2b5869"));
+            p.drawRoundedRect(QRectF(3,9,42,30),9,9);
+            if(mode==2)p.drawLine(8,38,38,38);
+            p.setBrush(Qt::NoBrush);
+        }
+        if(mode==3)p.setPen(QPen(QColor("#b3dae4"),2.5,Qt::DashLine,Qt::RoundCap));
+        else if(mode==1)p.setPen(QPen(QColor("#e6f6fa"),2.5,Qt::SolidLine,Qt::RoundCap));
+        const qreal x=mode==0?24:23;
+        if(mode==0||mode==2||mode==4){
+            p.setPen(QPen(QColor("#225b73"),5,Qt::SolidLine,Qt::RoundCap));
+            p.drawLine(QPointF(x-7,18),QPointF(x+9,18));p.drawLine(QPointF(x+1,18),QPointF(x+1,33));
+            p.setPen(QPen(ink,3,Qt::SolidLine,Qt::RoundCap));
+        }
+        p.drawLine(QPointF(x-8,16),QPointF(x+8,16));p.drawLine(QPointF(x,16),QPointF(x,31));
+        return QIcon(pix);
+    }
     static QIcon toolIcon(int i){
+        if(i==9)return designIcon(4);
         // Original simple line icons rather than assets from another product.
         QPixmap pix(48,48);pix.fill(Qt::transparent);QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);
         QPen pen(QColor("#38bfd8"),3.2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);p.setPen(pen);
@@ -2754,6 +5044,14 @@ private:
         case 1:{QPolygonF cube({QPointF(24,5),{40,14},{40,33},{24,43},{8,33},{8,14},{24,5}});p.drawPolyline(cube);p.drawLine(8,14,24,24);p.drawLine(40,14,24,24);p.drawLine(24,24,24,43);break;}
         case 2:{QPolygonF a({QPointF(5,15),{15,5},{33,5},{43,15},{43,33},{33,43},{15,43},{5,33},{5,15}});p.drawPolyline(a);p.drawRect(15,15,18,18);break;}
         case 3:{p.setBrush(QColor("#38bfd8"));p.drawEllipse(QPointF(17,18),9,9);p.setBrush(QColor("#f3b76c"));p.drawEllipse(QPointF(31,18),9,9);p.setBrush(QColor("#c9a3ed"));p.drawEllipse(QPointF(24,31),9,9);break;}
+        case 13:{p.drawRoundedRect(QRectF(6,7,36,34),4,4);p.drawEllipse(QPointF(30,17),5,5);p.drawPolyline(QPolygonF({QPointF(7,33),{18,20},{30,32},{36,25},{42,32}}));break;}
+        case 12:{p.drawRoundedRect(QRectF(6,7,36,34),4,4);
+            p.setPen(QPen(QColor("#327282"),3,Qt::SolidLine,Qt::RoundCap));
+            for(int i=0;i<3;++i)p.drawArc(QRectF(11+i*5,12+i*5,26-i*5,25-i*5),180*16,90*16);
+            p.setPen(QPen(QColor("#38bfd8"),3,Qt::SolidLine,Qt::RoundCap));p.drawLine(12,15,12,34);p.drawLine(12,34,34,34);break;}
+        case 11:{p.drawLine(5,24,43,24);p.drawRoundedRect(QRectF(10,5,28,14),3,3);
+            p.setPen(QPen(QColor("#327282"),3,Qt::DashLine,Qt::RoundCap));p.drawRoundedRect(QRectF(10,29,28,11),3,3);break;}
+        case 10:{p.setBrush(QColor("#327282"));p.drawEllipse(QRectF(17,23,27,17));p.setBrush(QColor("#38bfd8"));p.drawEllipse(QRectF(5,8,25,20));break;}
         case 8:{p.drawRect(7,7,34,34);p.drawLine(7,19,41,19);p.drawLine(7,30,41,30);p.drawLine(19,7,19,41);p.drawLine(30,7,30,41);break;}
         case 7:{p.drawEllipse(QRectF(7,7,34,34));p.drawArc(QRectF(10,10,28,28),25*16,145*16);p.drawLine(23,9,23,39);break;}
         case 6:{p.drawRect(8,9,32,30);p.drawLine(16,6,16,42);p.drawLine(32,6,32,42);p.drawLine(4,18,43,18);p.drawLine(4,30,43,30);break;}
@@ -2764,34 +5062,293 @@ private:
         return QIcon(pix);
     }
     QComboBox *align,*profiles,*quality,*finishBox;QLabel *effective,*bevelReadout;
-    QComboBox *textureTarget=nullptr,*texturePresets=nullptr;
-    QCheckBox *textureEnabled=nullptr;
-    QLabel *textureThumbnail=nullptr,*textureName=nullptr;
+    std::array<QToolButton*,5> designButtons{};
+    QComboBox *designModeBox=nullptr,*designShapeBox=nullptr,*designFinishBox=nullptr,*designProfile=nullptr;
+    QPushButton *browseShapes=nullptr,*svgImport=nullptr,*svgRemove=nullptr,*svgLibraryButton=nullptr;
+    QToolButton *svgLibraryRail=nullptr;
+    QLabel *svgName=nullptr;QString svgError;
+    bool loadSvgFile(const QString &file){
+        SvgShape asset;
+        if(!importSvgShape(file,asset,svgError))return false;
+        return applySvgAsset(std::move(asset));
+    }
+    void showSvgLibrary(){
+        SvgArtworkGallery gallery(this,view->geometry.design.customShape);
+        if(gallery.exec()!=QDialog::Accepted||gallery.selected()<0)return;
+        SvgShape asset;
+        if(!loadSvgArtwork(gallery.selected(),asset,svgError)||!applySvgAsset(std::move(asset)))
+            QMessageBox::warning(this,"SVG artwork library",svgError);
+    }
+    bool applySvgAsset(SvgShape asset){
+        if(!usableSvgShape(asset)){
+            svgError="No usable filled outline at all mesh qualities, or the outline is too complex. Simplify the SVG paths.";return false;
+        }
+        checkpointHistory();auto &d=view->geometry.design;
+        d.customShape=std::move(asset);d.useCustomShape=true;
+        const bool wasText=d.mode==DesignMode::Text;if(wasText)d.mode=DesignMode::Board;
+        syncDesignControls();refreshObjectTarget(wasText);syncEditingTarget();view->rebuild();selectInspector(9);checkpointHistory();
+        return true;
+    }
+    QWidget *objectTargetRow=nullptr;QComboBox *objectTarget=nullptr;
+    QSpinBox *designPadding=nullptr,*designThickness=nullptr,*designBorder=nullptr,*designBevel=nullptr;
+    QPushButton *designColour=nullptr,*resetPanelColours=nullptr;QLabel *designHint=nullptr;bool designSync=false;
+    void syncDesignControls(){
+        if(!designModeBox)return;
+        designSync=true;const auto &d=view->geometry.design;const int mode=int(d.mode);
+        designModeBox->setCurrentIndex(mode);designButtons[size_t(mode)]->setChecked(true);
+        const int customIndex=int(DesignShape::Count);
+        if(d.customShape.valid()){
+            if(designShapeBox->count()==customIndex)designShapeBox->addItem("Custom SVG");
+            designShapeBox->setItemIcon(customIndex,svgShapeIcon(d.customShape,palette(),QSize(28,22)));
+            svgName->setText(d.customShape.name);svgName->setToolTip(d.customShape.name);
+        }else if(designShapeBox->count()>customIndex)designShapeBox->removeItem(customIndex);
+        svgName->setVisible(d.customShape.valid());svgRemove->setVisible(d.customShape.valid());
+        designShapeBox->setCurrentIndex(d.useCustomShape?customIndex:int(d.shape));designPadding->setValue(d.padding);designThickness->setValue(d.thickness);
+        designBorder->setValue(d.borderWidth);designBevel->setValue(d.bevel);designFinishBox->setCurrentIndex(d.finish);designProfile->setCurrentIndex(d.profile);
+        const bool panel=d.mode!=DesignMode::Text;
+        for(QWidget *field:std::initializer_list<QWidget*>{designShapeBox,browseShapes,designPadding,designThickness,designBevel,designColour,designFinishBox,designProfile})
+            field->setEnabled(panel);
+        designBorder->setEnabled(d.mode==DesignMode::Border);if(resetPanelColours)resetPanelColours->setEnabled(panel);
+        designColour->setText(d.colour.name().toUpper());
+        designColour->setStyleSheet(QString("QPushButton { background: %1; color: %2; }").arg(d.colour.name(),d.colour.lightness()>128?"#111111":"#ffffff"));
+        const QStringList hints{"Free-standing 3D text.","Flat lettering on a solid button.","Raised 3D letters on a solid plaque.",
+                                "True holes through the plaque. Letter counters may form separate islands.",
+                                "An open 3D frame surrounding free-standing letters."};
+        designHint->setText(hints.value(mode)+(d.useCustomShape&&panel?" SVG proportions are preserved. Adjust padding to fit lettering.":""));designSync=false;
+    }
+    bool panelTarget()const{return objectTarget&&objectTarget->currentIndex()==1&&view->geometry.design.mode!=DesignMode::Text;}
+    void refreshObjectTarget(bool preferPanel=false){
+        if(!objectTarget)return;
+        const auto mode=view->geometry.design.mode;
+        const QSignalBlocker block(objectTarget);
+        objectTargetRow->setVisible(mode!=DesignMode::Text);
+        objectTarget->setItemText(1,mode==DesignMode::Border?"Frame":"Panel");
+        if(mode==DesignMode::Text)objectTarget->setCurrentIndex(0);
+        else if(preferPanel)objectTarget->setCurrentIndex(1);
+    }
+    AdvancedMaterial &editingMaterial(){return panelTarget()?view->geometry.design.advanced:view->advanced;}
+    int editingFinish()const{return panelTarget()?view->geometry.design.finish:int(view->finish);}
+    // Scope is independent of the surface being edited. The existing object
+    // selector determines only Automatic; an explicit scope takes precedence.
+    enum class SurfaceScope { Automatic, Selection, LetteringDefaults, All };
+    SurfaceScope scopeOf(const QComboBox *box)const{
+        return box?SurfaceScope(box->currentIndex()):SurfaceScope::Automatic;
+    }
+    bool scopePanel(const QComboBox *box)const{return scopeOf(box)==SurfaceScope::Automatic&&panelTarget();}
+    bool scopeSelection(const QComboBox *box)const{
+        return scopeOf(box)==SurfaceScope::Selection||
+            (scopeOf(box)==SurfaceScope::Automatic&&!panelTarget()&&edit->textCursor().hasSelection());
+    }
+    bool scopeAll(const QComboBox *box)const{return scopeOf(box)==SurfaceScope::All;}
+    bool panelExists()const{return view->geometry.design.mode!=DesignMode::Text;}
+    QString scopeCaption(const QComboBox *box)const{
+        if(scopeAll(box))return panelExists()?"Applies to: All lettering and panel/frame":"Applies to: Every letter";
+        if(scopePanel(box))return "Applies to: Panel / frame";
+        if(scopeSelection(box)){
+            if(!edit->textCursor().hasSelection())return "Select text first.";
+            auto selected=edit->textCursor().selectedText().replace(QChar(0x2029),' ').simplified();
+            if(selected.size()>45)selected=selected.left(42)+"…";
+            return "Selected: "+selected;
+        }
+        return "Applies to: All lettering defaults";
+    }
+    QComboBox *colourScope=nullptr;
+    QLabel *colourScopeLabel=nullptr;
+    static int panelColourIndex(ColourTarget target){
+        return target==ColourTarget::GradientEnd?4:target==ColourTarget::Background?-1:
+            target==ColourTarget::All?0:int(target);
+    }
+    static ColourTarget colourSurface(int index){
+        return index==4?ColourTarget::GradientEnd:ColourTarget(index);
+    }
+    QColor editingColour(ColourTarget target){
+        if(target==ColourTarget::All)target=ColourTarget::Front;
+        const int index=panelColourIndex(target);
+        if(index<0)return view->surface(target);
+        if(scopePanel(colourScope))return view->geometry.design.surfaceColour(index);
+        if(scopeSelection(colourScope)&&edit->textCursor().hasSelection())return partDisplayColour(selectedPart(),index);
+        return view->surface(target);
+    }
+    void syncColourControls(){
+        if(!colourInspector||!colourScopeLabel)return;
+        const bool selecting=scopeSelection(colourScope),valid=!selecting||edit->textCursor().hasSelection();
+        colourScopeLabel->setText(scopeCaption(colourScope));
+        colourInspector->setSurfaceEditingEnabled(valid);
+        for(int i=0;i<int(ColourTarget::Count);++i){
+            const auto target=ColourTarget(i);
+            colourInspector->setColour(target,editingColour(target));
+        }
+    }
+    void mergeSurfaceFormat(const QTextCharFormat &fmt,bool all){
+        const auto selection=edit->textCursor();auto cursor=selection;
+        if(all)cursor.select(QTextCursor::Document);
+        if(!cursor.hasSelection())return;
+        {
+            const QSignalBlocker block(edit);
+            cursor.mergeCharFormat(fmt);edit->setTextCursor(selection);
+        }
+        syncText();
+    }
+    void setEditingColour(ColourTarget target,const QColor &c){
+        if(!c.isValid())return;
+        if(target==ColourTarget::Background){view->surface(target)=c;syncColourControls();refreshBackground();return;}
+        const bool all=scopeAll(colourScope),selecting=scopeSelection(colourScope),panel=scopePanel(colourScope);
+        if(selecting&&!edit->textCursor().hasSelection())return;
+        checkpointHistory();
+        const int first=target==ColourTarget::All?0:panelColourIndex(target);
+        const int last=target==ColourTarget::All?4:first;
+        QTextCharFormat fmt;
+        for(int i=first;i<=last;++i){
+            if(panel||(all&&panelExists()))view->geometry.design.setSurfaceColour(i,c);
+            if(!selecting&&!panel)view->surface(colourSurface(i))=c;
+            if(selecting||all)fmt.setProperty(PART_COLOUR+i,selecting?c:QColor());
+        }
+        // All writes the shared colour and clears only the affected
+        // per-character colour overrides; other material/texture settings survive.
+        if(selecting||all)mergeSurfaceFormat(fmt,all);
+        if(panel||(all&&panelExists()))syncDesignControls();
+        syncColourControls();refreshPartControls();
+    }
+    void syncEditingTarget(){
+        refreshExtrusionControl();
+        {
+            const QSignalBlocker a(profiles),b(bevel);
+            profiles->setCurrentIndex(panelTarget()?view->geometry.design.profile:view->geometry.profile);
+            bevel->setValue(panelTarget()?view->geometry.design.bevel:qRound(view->geometry.bevelWidth*1000));
+            bevelReadout->setText(QString::number(bevel->value(),'f',1));
+        }
+        if(panelTarget())effective->setText(view->geometry.design.profile?
+            QString("Applied panel width: %1").arg(view->appliedBevel(true)*1000,0,'f',1):"No panel bevel applied.");
+        else effective->setText(view->geometry.profile?QString("Applied width: %1").arg(view->appliedBevel(false)*1000,0,'f',1):"No bevel applied.");
+        syncColours();
+    }
+    void setDesignMode(DesignMode mode,bool openPanel){
+        const bool changed=view->geometry.design.mode!=mode;
+        if(changed){view->geometry.design.mode=mode;view->rebuild();queueHistoryCheckpoint();}
+        syncDesignControls();refreshObjectTarget(changed||openPanel);syncEditingTarget();
+        if(openPanel)selectInspector(9);
+    }
+    QComboBox *textureTarget=nullptr,*texturePresets=nullptr,*textureScope=nullptr;
+    QCheckBox *textureEnabled=nullptr,*textureTint=nullptr;
+    QLabel *textureThumbnail=nullptr,*textureName=nullptr,*textureScopeLabel=nullptr;
+    QPushButton *textureImportButton=nullptr,*textureApplyButton=nullptr,*textureRemoveButton=nullptr,*textureInheritButton=nullptr;
     QSpinBox *textureScale=nullptr,*textureRotation=nullptr,*textureX=nullptr,*textureY=nullptr,*textureBump=nullptr;
     bool textureSync=false;
     QString textureError;
-    SurfaceTexture &currentTexture(){return view->textures[size_t(textureTarget->currentIndex())];}
+    int textureIndex()const{return std::clamp(textureTarget?textureTarget->currentIndex():0,0,TextureCount-1);}
+    bool allTextureSurfaces()const{return textureTarget&&textureTarget->currentIndex()==TextureCount;}
+    SurfaceTexture &currentTexture(){auto &set=scopePanel(textureScope)?view->geometry.design.textures:view->textures;return set[size_t(textureIndex())];}
+    bool wantsTextureSelection()const{return scopeSelection(textureScope);}
+    SurfaceTexture effectiveTexture(const TextStyleRun &run,int index)const{
+        const auto &o=run.part.textures[size_t(index)];
+        return o.assigned?o.texture:view->textures[size_t(index)];
+    }
+    SurfaceTexture displayTexture(bool &mixed,bool &haveAny,bool &hasOverride){
+        mixed=false;haveAny=false;hasOverride=false;SurfaceTexture t;bool first=true;
+        auto visit=[&](const SurfaceTexture &value){
+            haveAny|=!value.image.isNull();
+            if(first){t=value;first=false;}else{
+                mixed|=t!=value;
+                if(t.image.isNull()&&!value.image.isNull())t=value;
+            }
+        };
+        const auto sel=edit->textCursor();const bool all=scopeAll(textureScope),selecting=wantsTextureSelection();
+        const bool panel=scopePanel(textureScope);
+        const int from=allTextureSurfaces()?0:textureIndex(),to=allTextureSurfaces()?TextureCount-1:from;
+        for(int index=from;index<=to;++index){
+            if(!selecting&&!panel)visit(view->textures[size_t(index)]);
+            if(panel||(all&&panelExists()))visit(view->geometry.design.textures[size_t(index)]);
+            if(all||selecting)for(const auto &run:view->geometry.runs){
+                if(selecting&&(!sel.hasSelection()||run.start>=sel.selectionEnd()||run.start+run.length<=sel.selectionStart()))continue;
+                hasOverride|=run.part.textures[size_t(index)].assigned;visit(effectiveTexture(run,index));
+            }
+        }
+        return t;
+    }
+    void mutateTexture(const std::function<void(SurfaceTexture &)> &fn,bool requireImage=false,bool inherit=false){
+        if(textureSync)return;
+        const bool all=scopeAll(textureScope),selecting=wantsTextureSelection(),panel=scopePanel(textureScope);
+        const auto selection=edit->textCursor();
+        if((selecting&&!selection.hasSelection())||(inherit&&!selecting))return;
+        const int from=allTextureSurfaces()?0:textureIndex(),to=allTextureSurfaces()?TextureCount-1:from;
+        const auto runs=view->geometry.runs;const auto oldDefaults=view->textures;
+        checkpointHistory();
+        auto mutate=[&](SurfaceTexture &t){if(!requireImage||!t.image.isNull())fn(t);};
+        for(int i=from;i<=to;++i){
+            if(!selecting&&!panel)mutate(view->textures[size_t(i)]);
+            if(panel||(all&&panelExists()))mutate(view->geometry.design.textures[size_t(i)]);
+        }
+        if(all||selecting){
+            // Mutate each existing override independently. All scope updates
+            // defaults too, so inherited runs follow without asset duplication.
+            // A selected-only edit materializes just the selected surface(s).
+            {
+                const QSignalBlocker block(edit);
+                for(const auto &run:runs){
+                    const int start=all?run.start:std::max(run.start,selection.selectionStart());
+                    const int end=all?run.start+run.length:std::min(run.start+run.length,selection.selectionEnd());
+                    if(end<=start)continue;
+                    QTextCharFormat fmt;bool changed=false;
+                    for(int i=from;i<=to;++i){
+                        const auto &old=run.part.textures[size_t(i)];
+                        if(all&&!old.assigned)continue;
+                        TextureOverride o;
+                        if(!inherit){
+                            o.assigned=true;o.texture=old.assigned?old.texture:oldDefaults[size_t(i)];
+                            if(requireImage&&o.texture.image.isNull())continue;
+                            fn(o.texture);
+                            // All-scope edits need no override when the new
+                            // texture and mapping exactly match the shared default.
+                            if(all&&o.texture==view->textures[size_t(i)])o=TextureOverride{};
+                        }
+                        if(o==old)continue;
+                        changed=true;fmt.setProperty(PART_TEXTURE+i,QVariant::fromValue(o));
+                    }
+                    if(changed){QTextCursor cursor(edit->document());cursor.setPosition(start);
+                        cursor.setPosition(end,QTextCursor::KeepAnchor);cursor.mergeCharFormat(fmt);}
+                }
+                edit->setTextCursor(selection);
+            }
+            syncText();
+        }else view->update();
+        syncTextureControls();queueHistoryCheckpoint();
+    }
+    void replaceTextureAsset(const SurfaceTexture &asset){
+        mutateTexture([&](SurfaceTexture &t){
+            t.image=asset.image;t.png=asset.png;t.digest=asset.digest;t.name=asset.name;t.enabled=true;
+        });
+    }
     bool loadTextureFile(const QString &path){
-        if(!importSurfaceTexture(path,currentTexture(),textureError))return false;
-        syncTextureControls();view->update();return true;
+        if(wantsTextureSelection()&&!edit->textCursor().hasSelection()){textureError="Select the characters first.";return false;}
+        SurfaceTexture asset;if(!importSurfaceTexture(path,asset,textureError))return false;
+        replaceTextureAsset(asset);return true;
     }
     bool applyTexturePreset(int preset){
-        if(!makeTexturePreset(preset,currentTexture(),textureError))return false;
-        syncTextureControls();view->update();return true;
+        if(wantsTextureSelection()&&!edit->textCursor().hasSelection()){textureError="Select the characters first.";return false;}
+        SurfaceTexture asset;if(!makeTexturePreset(preset,asset,textureError))return false;
+        replaceTextureAsset(asset);return true;
     }
     void syncTextureControls(){
-        if(!textureTarget)return;
-        textureSync=true;const auto &t=currentTexture();
-        const bool have=!t.image.isNull();
-        textureEnabled->setChecked(t.enabled);textureEnabled->setEnabled(have);
+        if(!textureTarget||!textureTint||!textureScopeLabel)return;
+        textureSync=true;bool mixed=false,haveAny=false,hasOverride=false;
+        const auto t=displayTexture(mixed,haveAny,hasOverride);
+        const bool selecting=wantsTextureSelection(),valid=!selecting||edit->textCursor().hasSelection();
+        textureScopeLabel->setText(scopeCaption(textureScope)+(valid&&mixed?" • mixed textures":
+            valid&&selecting?(hasOverride?" • independent texture":" • inherits lettering"):""));
+        textureEnabled->setChecked(t.enabled);textureEnabled->setEnabled(valid&&haveAny);
+        textureTint->setChecked(t.tint);textureTint->setEnabled(valid&&haveAny);
         textureScale->setValue(t.scale);textureRotation->setValue(t.rotation);
         textureX->setValue(t.offsetX);textureY->setValue(t.offsetY);textureBump->setValue(t.bump);
-        for(auto *field:{textureScale,textureRotation,textureX,textureY,textureBump})field->setEnabled(have);
-        if(have){
-            textureThumbnail->setPixmap(QPixmap::fromImage(t.image.scaled(240,100,Qt::KeepAspectRatio,Qt::SmoothTransformation)));
-            textureName->setText(QString("%1 — %2 × %3").arg(t.name).arg(t.image.width()).arg(t.image.height()));
+        for(auto *field:{textureScale,textureRotation,textureX,textureY,textureBump})field->setEnabled(valid&&haveAny);
+        for(auto *button:{textureImportButton,textureApplyButton,textureRemoveButton})button->setEnabled(valid);
+        textureInheritButton->setVisible(selecting);textureInheritButton->setEnabled(valid&&hasOverride);
+        if(!t.image.isNull()){
+            const auto rotated=t.image.scaled(240,100,Qt::KeepAspectRatio,Qt::SmoothTransformation)
+                .transformed(QTransform().rotate(t.rotation),Qt::SmoothTransformation);
+            textureThumbnail->setPixmap(QPixmap::fromImage(rotated.scaled(240,100,Qt::KeepAspectRatio,Qt::SmoothTransformation)));
+            textureName->setText(QString("%1 — %2 × %3%4").arg(t.name).arg(t.image.width()).arg(t.image.height()).arg(mixed?" (mixed)":""));
         }else{
-            textureThumbnail->clear();textureThumbnail->setText("No texture");
+            textureThumbnail->clear();textureThumbnail->setText(mixed?"Mixed textures":"No texture");
             textureName->clear();
         }
         textureSync=false;
@@ -2804,13 +5361,13 @@ private:
         if(!materialFinishBox)return;
         const QSignalBlocker a(materialFinishBox),b(materialRoughness),c(materialGloss),
             d(materialMetalness),e(materialReflections),f(materialTransmission),g(materialIor);
-        const auto &m=view->advanced;
-        materialFinishBox->setCurrentIndex(int(view->finish));materialRoughness->setValue(m.roughness);
+        const auto &m=editingMaterial();
+        materialFinishBox->setCurrentIndex(editingFinish());materialRoughness->setValue(m.roughness);
         materialGloss->setValue(100-m.roughness);materialMetalness->setValue(m.metalness);
         materialReflections->setValue(m.reflections);materialTransmission->setValue(m.transmission);
         materialIor->setValue(m.ior/100.0);
     }
-    ColourInspector *colourInspector;
+    ColourInspector *colourInspector=nullptr;
     bool styleSync=false;
     void applyFormat(const QTextCharFormat &fmt){
         if(styleSync)return;
@@ -2828,6 +5385,10 @@ private:
         size->setValue(fmt.hasProperty(SIZE)?fmt.property(SIZE).toInt():100);
         styleSync=false;
     }
+    void syncCanvasCursor(){
+        if(!edit||!view)return;
+        const auto cursor=edit->textCursor();view->setTextCursorRange(cursor.anchor(),cursor.position());
+    }
     void syncText(){
         view->text=edit->toPlainText();view->geometry.runs.clear();
         for(auto block=edit->document()->begin();block.isValid();block=block.next()){
@@ -2836,10 +5397,20 @@ private:
                 auto fmt=frag.charFormat();TextStyleRun r;
                 r.start=frag.position();r.length=frag.length();r.family=fmt.property(FAMILY).toString();
                 r.sizePercent=fmt.hasProperty(SIZE)?fmt.property(SIZE).toInt():100;
-                r.bold=fmt.fontWeight()>=QFont::Bold;r.italic=fmt.fontItalic();r.part=partFormat(fmt);view->geometry.runs.push_back(r);
+                r.bold=fmt.fontWeight()>=QFont::Bold;r.italic=fmt.fontItalic();r.part=partFormat(fmt);
+                // Ignore editor-only fragmentation (including cleared custom
+                // properties). Use the same contiguous runs before and after
+                // native project serialization.
+                auto &runs=view->geometry.runs;
+                if(!runs.empty()){
+                    auto &last=runs.back();
+                    if(last.start+last.length==r.start&&last.family==r.family&&last.sizePercent==r.sizePercent&&
+                       last.bold==r.bold&&last.italic==r.italic&&last.part==r.part){last.length+=r.length;continue;}
+                }
+                runs.push_back(r);
             }
         }
-        view->rebuild();refreshPartControls();
+        view->rebuild();refreshPartControls();syncColourControls();syncTextureControls();syncCanvasCursor();
     }
     void refreshAngles(){
         // Readout rounding must never feed back into the stored camera state.
@@ -2851,12 +5422,10 @@ private:
         viewSync=false;
     }
     void syncColours(){
-        finishBox->setCurrentIndex(int(view->finish));
+        const QSignalBlocker blocker(finishBox);finishBox->setCurrentIndex(editingFinish());
         syncAdvancedMaterial();
         syncTextureControls();
-        for(int i=0;i<int(ColourTarget::Count);++i){
-            auto target=ColourTarget(i);colourInspector->setColour(target,view->surface(target));
-        }
+        syncColourControls();refreshBackground();
     }
 };
 static int geometryTest(){
@@ -2888,10 +5457,13 @@ static int geometryTest(){
 }
 int main(int argc,char **argv){
     QSurfaceFormat format;format.setVersion(3,3);format.setProfile(QSurfaceFormat::CoreProfile);
-    format.setDepthBufferSize(24);format.setSamples(4);QSurfaceFormat::setDefaultFormat(format);
+    format.setDepthBufferSize(24);format.setStencilBufferSize(8);format.setSamples(4);QSurfaceFormat::setDefaultFormat(format);
     QApplication app(argc,argv);
     app.setStyle(QStyleFactory::create("Fusion"));Window::applyTheme(false);
     if(app.arguments().contains("--geometry-test"))return geometryTest();
+    if(app.arguments().contains("--design-test"))return designTest();
+    if(app.arguments().contains("--svg-test"))return svgShapeTest()||svgGeometryTest();
+    if(app.arguments().contains("--svg-library-test"))return svgLibraryTest();
     if(app.arguments().contains("--camera-test"))return cameraMathTest();
     if(app.arguments().contains("--bevel-test"))return bevelTest();
     if(app.arguments().contains("--typography-test"))return typographyTest();
@@ -2913,14 +5485,41 @@ int main(int argc,char **argv){
     if(args.contains("--export-smoke")){
         const int i=args.indexOf("--export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkExportWorkspace(args.value(i+1))?0:10);});
     }
+    if(args.contains("--text-cursor-smoke")){
+        const int i=args.indexOf("--text-cursor-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTextCursorWorkspace(args.value(i+1))?0:24);});
+    }
+    if(args.contains("--surface-scope-smoke")){
+        const int i=args.indexOf("--surface-scope-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSurfaceScopeWorkspace(args.value(i+1))?0:23);});
+    }
+    if(args.contains("--selected-texture-smoke")){
+        const int i=args.indexOf("--selected-texture-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSelectedTextureWorkspace(args.value(i+1))?0:22);});
+    }
     if(args.contains("--texture-smoke")){
         const int i=args.indexOf("--texture-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTextureWorkspace(args.value(i+1))?0:18);});
     }
     if(args.contains("--material-smoke")){
         const int i=args.indexOf("--material-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkMaterialWorkspace(args.value(i+1))?0:17);});
     }
+    if(args.contains("--shadow-smoke")){
+        const int i=args.indexOf("--shadow-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkShadowWorkspace(args.value(i+1))?0:21);});
+    }
+    if(args.contains("--svg-smoke")){
+        const int i=args.indexOf("--svg-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSvgWorkspace(args.value(i+1))?0:28);});
+        return app.exec();
+    }
+    if(args.contains("--background-smoke")){
+        const int i=args.indexOf("--background-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkBackgroundWorkspace(args.value(i+1))?0:27);});
+    }else if(args.contains("--occlusion-smoke")){
+        const int i=args.indexOf("--occlusion-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkOcclusionWorkspace(args.value(i+1))?0:26);});
+    }
+    if(args.contains("--reflection-smoke")){
+        const int i=args.indexOf("--reflection-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkReflectionWorkspace(args.value(i+1))?0:25);});
+    }
     if(args.contains("--lighting-smoke")){
         const int i=args.indexOf("--lighting-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkLightingWorkspace(args.value(i+1))?0:14);});
+    }
+    if(args.contains("--design-smoke")){
+        const int i=args.indexOf("--design-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkDesignWorkspace(args.value(i+1))?0:20);});
     }
     if(args.contains("--undo-smoke")){
         const int i=args.indexOf("--undo-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkUndoWorkspace(args.value(i+1))?0:19);});
@@ -2971,3 +5570,4 @@ int main(int argc,char **argv){
     return app.exec();
 }
 #include "main.moc"
+
