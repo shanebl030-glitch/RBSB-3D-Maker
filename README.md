@@ -260,3 +260,28 @@ Save As can write a new file. Recovery is not a substitute for normal saves
 and external backups; recent edits since the last successful snapshot can
 be lost. Undo history is session-only. The offline Help Centre now includes
 the recovery workflow.
+
+
+### Graphics diagnostics and render-efficiency pass (0.9.0-dev6)
+
+**Help → Graphics diagnostics…** reports the active OpenGL renderer/vendor,
+driver and shading language, device limits, display scale, editor quality
+and counts of mesh uploads, animation frames and shadow-map reuse. Copy
+the report for support. This is detection, not a change to hybrid GPU
+selection or graphics-driver settings.
+
+Animation export freezes the editable artwork and reuses a single transient
+GPU mesh per clip, including exact selected quality, textures, lighting and
+camera. It renders sampled poses offscreen without moving the editor playhead.
+The buffer is released on completion, cancellation or error. Preview and still
+exports keep independent buffers. Directional shadow depth maps are cached
+by mesh version, pose, light direction, receiver distance and requested map
+resolution; shading-only changes reuse the map. No mesh detail, MSAA,
+shadow resolution or 8K export quality is reduced. The preview catches mesh
+allocation failures and supplies an actionable status rather than crashing.
+
+Focused real-OpenGL QA compares fresh and cached frames pixel-for-pixel,
+checks six same-artwork mesh uploads become one, exercises cache invalidation,
+verifies the diagnostic dialog and checks real encoders and cancellation.
+Software-renderer timing is evidence for the fixture only, not a claim about
+physical Intel/NVIDIA performance.

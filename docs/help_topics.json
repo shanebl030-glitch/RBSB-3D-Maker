@@ -161,6 +161,13 @@
     "body": "Open **View settings** for tilt, turn and roll, zoom and horizontal/vertical offsets. Rotation retains the orthographic fit reference and scale. Fit artwork (Ctrl+0) reframes at the current angle; Reset view restores default angles and framing; Centre artwork clears pan only.\n\n**Mesh quality** controls curved geometry sampling. New projects default to Preview (Fast) for interactive work; High and Ultra provide finer detail. Saved projects retain their choice. Sample templates use High. Export image defaults to Ultra (close-up) independently of the preview setting.\n\nFor slow interaction, use Preview, simplify complicated SVG/letter geometry or temporarily disable demanding effects. For export, select Ultra and Smooth image edges as needed. The hardware and geometry budgets still apply; the app reports when requested detail cannot be generated rather than silently reducing it."
   },
   {
+    "id": "graphics-diagnostics",
+    "category": "View and performance",
+    "title": "Graphics diagnostics and performance",
+    "keywords": "GPU NVIDIA RTX Intel Arc OpenGL renderer driver CPU llvmpipe performance cache diagnostic report hardware software",
+    "body": "Open **Help → Graphics diagnostics…** to see which OpenGL device is actually rendering RBSB 3D Maker. The report identifies the active vendor, renderer, driver version, texture and viewport limits, MSAA limits, display scale and editor mesh quality. It also displays session counts for mesh uploads, rendered animation frames and shadow map reuse. **Copy report** lets you share this information for troubleshooting.\n\nA renderer containing llvmpipe, softpipe, swrast or SwiftShader indicates software rendering rather than a hardware GPU. GPU selection on hybrid Intel/NVIDIA systems depends on Linux and the installed graphics driver; the app does not force a device or change system settings.\n\n**Preview (Fast)** remains the default for a responsive workspace. Image export retains its independent mesh and anti-aliasing settings, including Ultra and tiled 8K. Animation export builds the chosen mesh once per clip and reuses it across frames without changing the editing playhead. Shadow maps are reused when geometry, light direction, receiver distance and pose remain the same; changing colour, shadow softness or zoom does not regenerate the depth map. Export results use the same lighting and materials. Actual speed depends on artwork complexity, resolution, shadows, animation and hardware."
+  },
+  {
     "id": "motion",
     "category": "Animation",
     "title": "Motion templates and animation settings",
@@ -242,6 +249,6 @@
     "category": "Reference and troubleshooting",
     "title": "About this development version",
     "keywords": "offline privacy version limitations support Linux Mint Ubuntu",
-    "body": "RBSB 3D Maker is an original offline 3D typography and design editor for Linux Mint. This guide covers development version 0.9.0-dev5. Artwork, thumbnails and rendering are processed locally; the Help Centre needs no connection.\n\nThe current product is a development preview. Save copies of important work. The examples in this guide describe intended workflows, but external Blender versions, printer firmware and slicers vary. Check model integrity and print suitability before sending a job to hardware. Features marked as approximations are not full physical simulations."
+    "body": "RBSB 3D Maker is an original offline 3D typography and design editor for Linux Mint. This guide covers development version 0.9.0-dev6. Artwork, thumbnails and rendering are processed locally; the Help Centre needs no connection.\n\nThe current product is a development preview. Save copies of important work. The examples in this guide describe intended workflows, but external Blender versions, printer firmware and slicers vary. Check model integrity and print suitability before sending a job to hardware. Features marked as approximations are not full physical simulations."
   }
 ]

@@ -99,3 +99,19 @@ actual killed-process recovery, timer and clean lifecycle, failed saves,
 regression tests and installed Debian candidate. Update categorized offline
 Help. External backups and session-history persistence remain separate;
 no automatic cloud sync, merge or production publication.
+
+
+## Release-readiness pass — v0.9.0-dev6 (render efficiency and diagnostics)
+
+Owner approved moving towards 1.0.0 after the tested project-protection build.
+Reuse one frozen animation export mesh per clip, leaving preview remaining
+static and releasing the transient buffer on completion or cancellation.
+Reuse directional shadow depth maps only when mesh, pose, light direction,
+receiver distance and map resolution match. Preserve preview defaults, native
+project schema, exact rendering and export quality. Add active OpenGL GPU/driver
+diagnostics with a copyable report and updated offline Help. Guard preview
+mesh allocation failures with useful error feedback. Validate actual
+fresh-versus-cached pixels and mesh upload counts, invalidation, encoder
+formats and cancellation, installed package, project recovery and full Linux
+regressions. Physical hybrid-GPU acceptance and additional 1.0 release
+readiness review remain pending; no merge or production release.

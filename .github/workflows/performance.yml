@@ -1,0 +1,54 @@
+name: Render performance candidate QA
+on:
+  push:
+    branches: [dev/animation-foundation]
+    paths:
+      - src/main.cpp
+      - src/ambient_occlusion*
+      - CMakeLists.txt
+      - docs/help_topics.json
+      - .github/workflows/performance.yml
+permissions:
+  contents: read
+jobs:
+  performance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and graphics dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core ffmpeg zlib1g-dev
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+      - name: Automated regression tests
+        run: ctest --test-dir build --output-on-failure --output-junit geometry-results.xml
+      - name: Source render cache, exact frames and encoder regression
+        run: |
+          mkdir -p artifacts/source
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --performance-smoke artifacts/source
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --animation-export-smoke artifacts/source/animation
+      - name: Package development candidate
+        run: |
+          (cd build && cpack -G DEB)
+          cp build/*.deb artifacts/
+          (cd artifacts && sha256sum *.deb > SHA256SUMS)
+      - name: Installed performance, encoder and recovery QA
+        run: |
+          sudo apt-get install -y ./artifacts/*.deb
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --performance-smoke artifacts/installed
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --animation-export-smoke artifacts/installed/animation
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --recovery-smoke artifacts/installed/recovery
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --help-smoke artifacts/installed/help
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-candidate
+          path: |
+            artifacts/
+            build/geometry-results.xml
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn

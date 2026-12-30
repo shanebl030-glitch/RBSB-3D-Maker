@@ -15,6 +15,8 @@
 #include "recovery_store.h"
 #include <QTemporaryDir>
 #include <QTime>
+#include <QElapsedTimer>
+#include <QClipboard>
 #include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -291,7 +293,48 @@ public:
     MeshOptions geometry;
     float rx=15, ry=-25, rz=0, zoom=1;
     bool ready=false, dirty=true;
-    QString failure;
+    QString failure,previewProblem;
+    // Counters count actual successful work, not repaint requests.
+    struct RenderCounters {
+        quint64 previewUploads=0, stillUploads=0, animationUploads=0, animationFrames=0,
+            shadowBuilds=0, shadowHits=0;
+    };
+    RenderCounters renderCounters() const{return counters;}
+    QString graphicsDiagnostics() const{
+        const QString quality=QStringList{"Preview (Fast)","High","Ultra"}.value(int(geometry.quality),"Unknown");
+        return QString("RBSB 3D Maker 0.9.0-dev6\n"
+                       "Graphics status: %1\nVendor: %2\nRenderer: %3\nOpenGL: %4\n"
+                       "Shading language: %5\nRendering path: %6\n"
+                       "Maximum texture size: %7 px\nMaximum renderbuffer size: %8 px\n"
+                       "Maximum MSAA samples: %9\nViewport limits: %10 × %11 px\n"
+                       "Display scaling: %12%\nEditor mesh quality: %13\n"
+                       "Preview mesh uploads: %14\nStill-image mesh uploads: %15\n"
+                       "Animation mesh uploads: %16\nAnimation frames rendered: %17\n"
+                       "Shadow maps generated: %18\nShadow cache hits: %19\n"
+                       "\nGPU selection is managed by the OS/driver. This report identifies the active renderer, not every installed GPU.")
+            .arg(ready?"Ready":failure.isEmpty()?"Not initialized":failure)
+            .arg(glVendor,glRenderer,glVersion,glShading)
+            .arg(softwareRenderer?"Software rendering (CPU)":"OpenGL driver (see renderer above)")
+            .arg(glTextureLimit).arg(glRenderbufferLimit).arg(glSampleLimit)
+            .arg(glViewportLimit.width()).arg(glViewportLimit.height())
+            .arg(qRound(devicePixelRatioF()*100)).arg(quality)
+            .arg(counters.previewUploads).arg(counters.stillUploads).arg(counters.animationUploads).arg(counters.animationFrames)
+            .arg(counters.shadowBuilds).arg(counters.shadowHits);
+    }
+    bool beginAnimationRender(NativeProject project){
+        if(!ready||!context()||!context()->isValid()||animationProject)return false;
+        animationProject=std::make_unique<NativeProject>(std::move(project));
+        return true;
+    }
+    void endAnimationRender(){
+        if(!animationProject)return;
+        // Release the sole cached export buffer with its owning context
+        // active, even after encoder cancellation or an exception.
+        if(context()&&context()->isValid()){
+            makeCurrent();animationBuffer.destroy();doneCurrent();
+        }else animationBuffer.destroy();
+        animationScene=SceneGeometry{};animationProject.reset();update();
+    }
     explicit Viewport(QWidget *parent=nullptr):QOpenGLWidget(parent) {
         // Default interactive artwork to the faster mesh; saved projects restore their own quality.
         geometry.quality=MeshQuality::Preview;
@@ -300,6 +343,7 @@ public:
         lightOverlay=new LightOverlay(this,[this](QPainter &p){paintLightHandles(p);});lightOverlay->setGeometry(rect());
     }
     ~Viewport() override {
+        endAnimationRender();
         if(ready && context() && context()->isValid()) {
             makeCurrent(); glDeleteTextures(2*TextureCount,textureIds.data()); for(const auto &t:gpuTextures)glDeleteTextures(1,&t.id); glDeleteTextures(1,&shadowTexture);glDeleteTextures(1,&backgroundTexture); glDeleteFramebuffers(1,&shadowFbo); depthProgram.removeAllShaders(); backdropProgram.removeAllShaders(); backgroundProgram.removeAllShaders(); ambientOcclusion.destroy(); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
         }
@@ -354,9 +398,10 @@ public:
     }
     void reset(){rx=15;ry=-25;rz=0;fitReference=angles();zoom=1;panOffset={};emit orientationChanged();update();}
     void fit(){fitReference=angles();zoom=1;panOffset={};emit orientationChanged();update();}
-    RasterRenderResult renderExport(const RasterOptions &o,const StylePreset *preset=nullptr,int forcedTileEdge=0){
+    RasterRenderResult renderExport(const RasterOptions &o,const StylePreset *preset=nullptr,int forcedTileEdge=0,const AnimationSample *animationFrame=nullptr){
         RasterRenderResult result;
         if(!ready||!context()||!context()->isValid()){result.error="Graphics engine is not ready.";return result;}
+        if(animationFrame&&(!animationProject||preset)){result.error="No active animation render session.";return result;}
         if(!validRasterSize(o.size)){result.error="The selected image size exceeds the export limit.";return result;}
         makeCurrent();
         if(QOpenGLContext::currentContext()!=context()){result.error="Unable to activate the OpenGL context.";return result;}
@@ -371,25 +416,43 @@ public:
                 glGetIntegerv(GL_MAX_VIEWPORT_DIMS,maxViewport);
                 const int limit=std::min({maxTexture,maxRenderbuffer,maxViewport[0],maxViewport[1]});
                 if(limit<64){r.error="Graphics hardware cannot allocate an export tile.";return r;}
-                MeshOptions opts=preset?presetMesh(*preset):geometry;
+                const auto *frozen=animationFrame?animationProject.get():nullptr;
+                MeshOptions opts=preset?presetMesh(*preset):frozen?frozen->geometry:geometry;
                 if(o.meshQuality>=0)opts.quality=MeshQuality(std::clamp(o.meshQuality,0,2));
-                QOpenGLBuffer exportBuffer(QOpenGLBuffer::VertexBuffer);
-                SceneGeometry scene;
-                if(!exportBuffer.create()||!uploadMesh(exportBuffer,opts,scene,preset?preset->sample:text,preset?presetFont(*preset):font)||scene.count==0){
-                    r.error="No artwork could be rendered, or graphics memory is insufficient.";return r;
+                QOpenGLBuffer singleBuffer(QOpenGLBuffer::VertexBuffer);
+                SceneGeometry singleScene;
+                auto &exportBuffer=frozen?animationBuffer:singleBuffer;
+                auto &scene=frozen?animationScene:singleScene;
+                if(!frozen||!scene.count||animationRequestedQuality!=opts.quality){
+                    if((!exportBuffer.isCreated()&&!exportBuffer.create())||
+                        !uploadMesh(exportBuffer,opts,scene,preset?preset->sample:frozen?frozen->text:text,
+                                    preset?presetFont(*preset):frozen?frozen->font:font)||scene.count==0){
+                        scene=SceneGeometry{};r.error="No artwork could be rendered, or graphics memory is insufficient.";return r;
+                    }
+                    if(frozen){animationRequestedQuality=opts.quality;++counters.animationUploads;}
+                    else ++counters.stillUploads;
                 }
                 r.quality=scene.quality;
                 if(o.meshQuality>=0&&scene.quality!=opts.quality){
                     r.error="The artwork exceeds the requested mesh detail budget. Select High or Match editor explicitly, or simplify the artwork.";return r;
                 }
-                const auto pose=preset?preset->angles:renderAngles();
-                const auto motion=preset?AnimationSample{}:motionSample;
-                const auto reference=preset?pose:motionReference(o.fit?(motion.active?angles():pose):fitReference);
-                const auto pan=preset||o.fit?QPointF{}:panOffset;
-                const float zoomFactor=preset||o.fit?1.f:zoom;
-                const auto style=preset?preset->look:look();
-                const auto rig=preset?preset->lighting:lighting;
-                const auto bg=preset?BackgroundSettings{}:backdrop;
+                const auto motion=preset?AnimationSample{}:animationFrame?*animationFrame:motionSample;
+                const auto baseAngles=frozen?frozen->angles:angles();
+                auto pose=preset?preset->angles:renderAngles();
+                if(frozen){
+                    pose=motion.absolutePose?motion.angles:baseAngles;
+                    if(!motion.absolutePose&&!motion.angles.isNull()){
+                        pose+=motion.angles;
+                        pose={std::remainder(pose.x(),360.f),std::remainder(pose.y(),360.f),std::remainder(pose.z(),360.f)};
+                    }
+                }
+                const auto reference=preset?pose:motion.absolutePose?QVector3D{}:
+                    o.fit?(motion.active?baseAngles:pose):frozen?frozen->fitAngles:fitReference;
+                const auto pan=preset||o.fit?QPointF{}:frozen?frozen->pan:panOffset;
+                const float zoomFactor=preset||o.fit?1.f:frozen?frozen->zoom:zoom;
+                const auto style=preset?preset->look:frozen?frozen->look:look();
+                const auto rig=preset?preset->lighting:frozen?frozen->lighting:lighting;
+                const auto bg=preset?BackgroundSettings{}:frozen?frozen->backdrop:backdrop;
                 if(!o.transparent&&!prepareBackground(bg)){
                     r.error="Unable to allocate the background image on this graphics device.";return r;
                 }
@@ -485,7 +548,10 @@ public:
         // viewport explicitly so offscreen exports cannot disturb the editor.
         glBindFramebuffer(GL_FRAMEBUFFER,defaultFramebufferObject());
         glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
-        doneCurrent();update();return result;
+        doneCurrent();
+        if(animationFrame){if(result.error.isEmpty()&&!result.image.isNull())++counters.animationFrames;}
+        else update();
+        return result;
     }
 signals:
     void orientationChanged();
@@ -497,6 +563,15 @@ signals:
 protected:
     void initializeGL() override {
         if(!initializeOpenGLFunctions()) {failure="OpenGL 3.3 Core unavailable";return;}
+        auto glText=[&](GLenum name){const auto *value=glGetString(name);return value?QString::fromLatin1(reinterpret_cast<const char*>(value)):QString("Unavailable");};
+        glVendor=glText(GL_VENDOR);glRenderer=glText(GL_RENDERER);glVersion=glText(GL_VERSION);glShading=glText(GL_SHADING_LANGUAGE_VERSION);
+        const auto lower=glRenderer.toLower();
+        softwareRenderer=lower.contains("llvmpipe")||lower.contains("softpipe")||lower.contains("swrast")||
+            lower.contains("software rasterizer")||lower.contains("swiftshader");
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE,&glTextureLimit);glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE,&glRenderbufferLimit);
+        glGetIntegerv(GL_MAX_SAMPLES,&glSampleLimit);GLint viewportLimit[2]{};
+        glGetIntegerv(GL_MAX_VIEWPORT_DIMS,viewportLimit);glViewportLimit={viewportLimit[0],viewportLimit[1]};
+        qInfo()<<"Active OpenGL device:"<<glVendor<<glRenderer<<glVersion;
         const char *vs=R"(#version 330 core
 layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
@@ -902,7 +977,15 @@ void main(){
     void paintGL() override {
         if(!ready)return;
         if(dirty){
-            if(!uploadMesh(buffer,geometry,cached,text,font,true))cached=SceneGeometry{};
+            previewProblem.clear();
+            try{
+                if(!uploadMesh(buffer,geometry,cached,text,font,true)){
+                    cached=SceneGeometry{};previewProblem="Unable to upload preview mesh. Reduce mesh quality or simplify the artwork.";
+                }else if(cached.count>0)++counters.previewUploads;
+            }catch(const std::bad_alloc &){
+                cached=SceneGeometry{};previewProblem="Insufficient memory for preview mesh. Reduce mesh quality or simplify the artwork.";
+            }
+            if(!previewProblem.isEmpty())qWarning()<<previewProblem;
             dirty=false;
             emit geometryChanged(cached.effectiveWidth,cached.count,int(cached.quality),int(cached.outlineVertices));
         }
@@ -1195,11 +1278,21 @@ private:
     GLuint shadowTexture=0,shadowFbo=0;
     int shadowSize=0;
     bool shadowReady=false;
+    quint64 shadowMesh=0;
+    QVector3D shadowPose;
+    int shadowAzimuth=0,shadowElevation=0,shadowDistance=0,shadowRequested=0;
     QMatrix4x4 shadowMatrix,receiverMatrix;
     float receiverZ=0;
     bool prepareShadowMap(QOpenGLBuffer &target,const SceneGeometry &scene,QVector3D pose,const ShadowSettings &settings,int requested){
+        if(!settings.enabled||settings.opacity==0||scene.count<=0){shadowReady=false;return true;}
+        // Colour, softness, opacity, other lights, pan and zoom only affect
+        // shading. The depth texture can be reused if its projection and mesh
+        // are identical. Export sizes are keyed separately from preview.
+        if(shadowReady&&shadowMesh==scene.version&&shadowPose==pose&&shadowRequested==requested&&
+           shadowAzimuth==settings.azimuth&&shadowElevation==settings.elevation&&shadowDistance==settings.distance){
+            ++counters.shadowHits;return true;
+        }
         shadowReady=false;
-        if(!settings.enabled||settings.opacity==0||scene.count<=0)return true;
         GLint previousFbo=0,previousRead=0,vp[4],limit=0;
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&previousFbo);glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&previousRead);
         glGetIntegerv(GL_VIEWPORT,vp);glGetIntegerv(GL_MAX_TEXTURE_SIZE,&limit);
@@ -1262,6 +1355,11 @@ private:
         glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(previousFbo));glBindFramebuffer(GL_READ_FRAMEBUFFER,GLuint(previousRead));
         glViewport(vp[0],vp[1],vp[2],vp[3]);
+        if(shadowReady){
+            shadowMesh=scene.version;shadowPose=pose;shadowRequested=requested;
+            shadowAzimuth=settings.azimuth;shadowElevation=settings.elevation;shadowDistance=settings.distance;
+            ++counters.shadowBuilds;
+        }
         return shadowReady;
     }
     void bindShadowUniforms(QOpenGLShaderProgram &shader,const ShadowSettings &s){
@@ -1338,6 +1436,18 @@ private:
         glActiveTexture(GL_TEXTURE0);
     }
     SceneGeometry cached;
+    // Exactly one immutable clip snapshot and one transient export VBO.
+    // Still exports, template thumbnails and the interactive preview always
+    // use independent buffers. Nothing is retained after the clip ends.
+    std::unique_ptr<NativeProject> animationProject;
+    QOpenGLBuffer animationBuffer{QOpenGLBuffer::VertexBuffer};
+    SceneGeometry animationScene;
+    MeshQuality animationRequestedQuality=MeshQuality::Preview;
+    RenderCounters counters;
+    QString glVendor="Unavailable",glRenderer="Unavailable",glVersion="Unavailable",glShading="Unavailable";
+    bool softwareRenderer=false;
+    GLint glTextureLimit=0,glRenderbufferLimit=0,glSampleLimit=0;
+    QSize glViewportLimit;
     quint64 geometryVersion=0;
     AmbientOcclusionRenderer ambientOcclusion;
     QVector3D fitReference{15,-25,0};
@@ -1522,7 +1632,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     explicit Window(const QString &protectionRoot={}) : recovery(protectionRoot) {
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev5");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev6");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -1611,8 +1721,11 @@ public:
         connect(shortcuts,&QAction::triggered,this,[this]{showHelp("shortcuts");});
         auto *printing=help->addAction("3D models and printing");
         connect(printing,&QAction::triggered,this,[this]{showHelp("printing");});
+        auto *diagnostics=help->addAction("Graphics diagnostics…");
+        diagnostics->setObjectName("graphicsDiagnosticsAction");
+        connect(diagnostics,&QAction::triggered,this,[this]{showGraphicsDiagnostics();});
         help->addSeparator();auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev5 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev6 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -1780,7 +1893,10 @@ public:
             view->rebuild();queueHistoryCheckpoint();
         });
         connect(view,&Viewport::geometryChanged,this,[this](float width,int vertices,int usedQuality,int outlineVertices){
-            if(!vertices){effective->setText("No outline to display");statusBar()->showMessage("No geometry");return;}
+            if(!vertices){
+                effective->setText(view->previewProblem.isEmpty()?"No outline to display":view->previewProblem);
+                statusBar()->showMessage(view->previewProblem.isEmpty()?"No geometry":view->previewProblem);return;
+            }
             // Keep topology protection in the mesh engine. Report the actual
             // width calmly rather than displaying a warning during editing.
             if(panelTarget()){
@@ -3831,12 +3947,20 @@ public:
         QString error;AnimationExportOptions o;o.raster.size={320,180};o.raster.meshQuality=0;
         for(auto f:{AnimationFormat::MP4,AnimationFormat::WebM,AnimationFormat::GIF}){
             o.format=f;const auto output=path("title-crawl."+animationExtension(f));
+            const auto counters=view->renderCounters();
             if(!renderAnimationTo(output,clip,o,{},error)||!checkVideo(output))return fail("encoded "+animationExtension(f)+": "+error);
+            const auto after=view->renderCounters();
+            if(after.animationUploads!=counters.animationUploads+1||after.animationFrames-counters.animationFrames!=quint64(animationExportFrames(clip)))
+                return fail("video export did not reuse one clip mesh");
         }
         o.format=AnimationFormat::PNGSequence;o.raster.transparent=true;
         const auto frames=path("png-frames");
+        const auto pngStart=view->renderCounters();
         if(!renderAnimationTo(frames,clip,o,{},error)||QDir(frames).entryList({"*.png"},QDir::Files).size()!=animationExportFrames(clip))
             return fail("PNG frame sequence: "+error);
+        const auto pngEnd=view->renderCounters();
+        if(pngEnd.animationUploads!=pngStart.animationUploads+1||pngEnd.animationFrames-pngStart.animationFrames!=quint64(animationExportFrames(clip)))
+            return fail("PNG sequence did not reuse one clip mesh");
         const QImage middle(QDir(frames).filePath("frame-000004.png"));
         if(middle.size()!=o.raster.size||!middle.hasAlphaChannel()||qAlpha(middle.pixel(0,0))!=0||measure(middle).x()<40)
             return fail("transparent rendered PNG sequence");
@@ -5039,6 +5163,120 @@ protected:
     }
 public:
     void offerRecovery(){showRecovery(true);}
+    bool checkPerformanceWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Performance QA failed:"<<why;return false;};
+        if(!view->ready||folder.isEmpty()||!QDir().mkpath(folder))return fail("graphics or evidence folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto refresh=[&](){view->update();QApplication::processEvents();return view->grabFramebuffer();};
+        resize(1280,800);startNewProject();edit->insertPlainText("RBSB\nPerformance");
+        auto p=captureProject();p.geometry.quality=MeshQuality::Preview;
+        p.geometry.design.mode=DesignMode::Board;p.geometry.design.shape=DesignShape::RoundedRectangle;
+        p.lighting.shadows.enabled=true;p.lighting.shadows.opacity=65;p.lighting.shadows.softness=24;
+        applyNativeState(p);const auto first=refresh();const auto built=view->renderCounters();
+        if(first.isNull()||built.shadowBuilds==0)return fail("shadow preview");
+        const auto repeated=refresh();const auto reuse=view->renderCounters();
+        if(first!=repeated||reuse.shadowBuilds!=built.shadowBuilds||reuse.shadowHits<=built.shadowHits||
+           reuse.previewUploads!=built.previewUploads)return fail("identical preview must reuse mesh and shadow");
+        view->lighting.shadows.opacity=35;view->lighting.shadows.softness=42;
+        view->lighting.shadows.colour=QColor("#303b4f");view->color=QColor("#d6a759");
+        const auto shaded=refresh();const auto shadeStats=view->renderCounters();
+        if(shaded==repeated||shadeStats.shadowBuilds!=reuse.shadowBuilds||shadeStats.previewUploads!=reuse.previewUploads)
+            return fail("shading-only change regenerated the map or failed to change pixels");
+        view->setPanOffset({.03,-.025});view->zoom=.93f;refresh();
+        const auto moved=view->renderCounters();
+        if(moved.shadowBuilds!=shadeStats.shadowBuilds)return fail("pan/zoom invalidated shadow map");
+        view->lighting.shadows.azimuth+=30;refresh();const auto angled=view->renderCounters();
+        if(angled.shadowBuilds!=moved.shadowBuilds+1)return fail("changed shadow direction kept stale map");
+        view->ry+=17;refresh();const auto posed=view->renderCounters();
+        if(posed.shadowBuilds!=angled.shadowBuilds+1)return fail("changed pose kept stale map");
+        view->lighting.shadows.distance+=4;refresh();const auto distance=view->renderCounters();
+        if(distance.shadowBuilds!=posed.shadowBuilds+1)return fail("changed receiver distance kept stale map");
+        view->geometry.depth=.31f;view->rebuild();refresh();const auto mesh=view->renderCounters();
+        if(mesh.shadowBuilds!=distance.shadowBuilds+1||mesh.previewUploads!=distance.previewUploads+1)
+            return fail("changed geometry kept stale map");
+        view->lighting.shadows.enabled=false;refresh();const auto disabled=view->renderCounters();
+        if(disabled.shadowBuilds!=mesh.shadowBuilds)return fail("disabled shadows rendered");
+        view->lighting.shadows.enabled=true;refresh();const auto enabled=view->renderCounters();
+        if(enabled.shadowBuilds!=disabled.shadowBuilds+1)return fail("shadow re-enable failed to refresh");
+        // Compare fresh per-frame meshes against an immutable clip session.
+        // Include relative motion and an absolute perspective title crawl with
+        // non-default camera framing. Use identical raster quality/settings.
+        view->lighting.shadows.enabled=false;
+        view->lighting.reflection.enabled=true;view->lighting.reflection.opacity=30;
+        view->lighting.occlusion.enabled=false;
+        SurfaceTexture tex;QString err;
+        if(!makeTexturePreset(0,tex,err))return fail("texture fixture: "+err);
+        view->textures[0]=tex;view->textures[0].enabled=true;
+        refresh();
+        const auto frozen=captureProject();const auto before=nativeProjectState(frozen);
+        const auto originalSample=view->motionSample;
+        AnimationSettings rotate;rotate.mode=MotionMode::RotateY;rotate.durationMs=1000;rotate.fps=6;
+        AnimationSettings crawl=rotate;crawl.mode=MotionMode::PerspectiveCrawl;
+        const std::vector<AnimationSample> samples{animationSample(rotate,0),animationSample(rotate,1),
+            animationSample(rotate,3),animationSample(crawl,1),animationSample(crawl,2),animationSample(crawl,3)};
+        RasterOptions opt;opt.size={640,360};opt.transparent=true;opt.antialias=true;opt.fit=false;opt.meshQuality=int(MeshQuality::High);
+        std::vector<QImage> reference;QElapsedTimer clock;
+        const auto prior=view->renderCounters();clock.start();
+        for(const auto &sample:samples){
+            view->setAnimationSample(sample);const auto r=view->renderExport(opt);
+            if(r.image.isNull()||!r.error.isEmpty()||r.quality!=MeshQuality::High)return fail("fresh render: "+r.error);
+            reference.push_back(r.image);
+        }
+        const auto freshMs=clock.elapsed();view->setAnimationSample(originalSample);
+        const auto fresh=view->renderCounters();
+        if(fresh.stillUploads-prior.stillUploads!=samples.size())return fail("fresh baseline upload count");
+        if(!view->beginAnimationRender(frozen))return fail("begin clip session");
+        if(view->beginAnimationRender(frozen))return fail("nested clip session accepted");
+        bool match=true;clock.restart();
+        for(size_t i=0;i<samples.size();++i){
+            const auto r=view->renderExport(opt,nullptr,0,&samples[i]);
+            if(r.image.isNull()||!r.error.isEmpty()||r.quality!=MeshQuality::High||r.image!=reference[i]){match=false;break;}
+        }
+        const auto cachedMs=clock.elapsed();const auto endStats=view->renderCounters();
+        // A live edit between frames cannot change already-frozen output.
+        const auto originalColour=view->color;view->color=QColor("#ff4567");
+        const auto frozenFrame=view->renderExport(opt,nullptr,0,&samples.front());
+        view->color=originalColour;view->endAnimationRender();
+        if(!match||frozenFrame.image!=reference.front()||endStats.animationUploads-fresh.animationUploads!=1||
+           endStats.animationFrames-fresh.animationFrames!=samples.size()||
+           nativeProjectState(captureProject())!=before||view->motionSample.angles!=originalSample.angles)
+            return fail("cached frames, frozen state or one-upload invariant");
+        if(view->renderExport(opt,nullptr,0,&samples.front()).error.isEmpty())return fail("clip cache remained available after release");
+        // Reopen with a different quality. Previous clip mesh must not leak.
+        opt.meshQuality=int(MeshQuality::Preview);
+        if(!view->beginAnimationRender(frozen))return fail("second clip session");
+        const auto next=view->renderExport(opt,nullptr,0,&samples.front());
+        view->endAnimationRender();
+        if(next.image.isNull()||next.quality!=MeshQuality::Preview||
+           view->renderCounters().animationUploads!=endStats.animationUploads+1)return fail("new clip did not allocate its own mesh");
+        if(!reference.front().save(path("fresh-frame.png"))||!frozenFrame.image.save(path("cached-frame.png")))return fail("frame evidence");
+        auto *action=findChild<QAction*>("graphicsDiagnosticsAction");if(!action)return fail("diagnostics menu");
+        bool reportValid=false;
+        QTimer::singleShot(120,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(dialog){
+                auto *report=dialog->findChild<QTextEdit*>("graphicsDiagnosticsReport");
+                reportValid=report&&report->isReadOnly()&&report->toPlainText().contains("Renderer:")&&
+                    report->toPlainText().contains("Graphics status: Ready")&&
+                    report->toPlainText().contains("Animation mesh uploads:")&&dialog->grab().save(path("graphics-diagnostics.png"));
+                dialog->reject();
+            }
+        });
+        action->trigger();if(!reportValid)return fail("diagnostics dialog");
+        const QJsonObject evidence{{"frames",int(samples.size())},{"freshMeshUploads",int(fresh.stillUploads-prior.stillUploads)},
+            {"cachedMeshUploads",int(endStats.animationUploads-fresh.animationUploads)},
+            {"freshElapsedMs",double(freshMs)},{"cachedElapsedMs",double(cachedMs)},
+            {"pixelIdentical",true},{"previewShadowHits",double(reuse.shadowHits-built.shadowHits)},
+            {"previewRebuildsDuringShading",double(shadeStats.shadowBuilds-reuse.shadowBuilds)},
+            {"graphics",view->graphicsDiagnostics()}};
+        QFile log(path("performance-results.json"));
+        if(!log.open(QIODevice::WriteOnly))return fail("report file");
+        const auto bytes=QJsonDocument(evidence).toJson(QJsonDocument::Indented);
+        if(log.write(bytes)!=bytes.size())return fail("report write");
+        qInfo()<<"Performance QA passed: fresh vs frozen pixel-identical frames,"<<samples.size()<<"mesh uploads reduced to 1;"
+               <<"fresh"<<freshMs<<"ms; cached"<<cachedMs<<"ms; shadow reuse and invalidation; graphics diagnostics.";
+        return true;
+    }
     bool checkRecoveryWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Recovery integration failed:"<<why;return false;};
         if(!view->ready||!QDir().mkpath(folder))return fail("initial workspace");
@@ -5228,6 +5466,20 @@ private:
             }
         }
     }
+    void showGraphicsDiagnostics(){
+        QDialog dialog(this);dialog.setObjectName("graphicsDiagnosticsDialog");
+        dialog.setWindowTitle("Graphics diagnostics");dialog.resize(650,530);
+        auto *layout=new QVBoxLayout(&dialog);
+        auto *label=new QLabel("Active graphics adapter and render activity for this application session.");
+        label->setWordWrap(true);layout->addWidget(label);
+        auto *report=new QTextEdit;report->setObjectName("graphicsDiagnosticsReport");
+        report->setReadOnly(true);report->setPlainText(view->graphicsDiagnostics());layout->addWidget(report,1);
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close);
+        auto *copy=buttons->addButton("Copy report",QDialogButtonBox::ActionRole);
+        connect(copy,&QPushButton::clicked,&dialog,[&]{QApplication::clipboard()->setText(report->toPlainText());copy->setText("Copied");});
+        connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        layout->addWidget(buttons);dialog.exec();
+    }
     HelpCenter *helpCentre=nullptr;
     void showHelp(const QString &id={}){
         if(!helpCentre)helpCentre=new HelpCenter(this);
@@ -5346,7 +5598,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;recoveredSource=source;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+(recovered?" (recovered)":" (imported)")):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev5 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev6 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -5732,16 +5984,19 @@ private:
     }
     bool renderAnimationTo(const QString &path,const AnimationSettings &settings,const AnimationExportOptions &options,
                            const AnimationExportProgress &progress,QString &error){
-        if(!view->ready){error="The graphics engine is not ready.";return false;}
-        // Export operates on transient sampled poses, never on the native
-        // project state, undo history, camera controls or preview playhead.
-        const auto previous=view->motionSample;
-        struct RestorePose {Viewport *viewport;AnimationSample sample;~RestorePose(){viewport->setAnimationSample(sample);}} restore{view,previous};
-        return writeAnimation(path,settings,options,[&](int frame,QString &reason){
-            view->setAnimationSample(animationSample(settings,frame));
-            const auto result=view->renderExport(options.raster);
-            reason=result.error;return result.image;
-        },progress,error);
+        try{
+            if(!view->beginAnimationRender(captureProject())){error="The graphics engine is not ready, or an export is already active.";return false;}
+            // Freeze the complete clip, then vary only its offscreen pose.
+            // Do not move or repaint the live timeline for every output frame.
+            struct ReleaseSession {Viewport *viewport;~ReleaseSession(){viewport->endAnimationRender();}} release{view};
+            return writeAnimation(path,settings,options,[&](int frame,QString &reason){
+                const auto sample=animationSample(settings,frame);
+                const auto result=view->renderExport(options.raster,nullptr,0,&sample);
+                reason=result.error;return result.image;
+            },progress,error);
+        }catch(const std::bad_alloc &){
+            error="Insufficient memory during animation export. Reduce the export size or mesh quality.";return false;
+        }
     }
     void exportAnimation(){
         if(!animationPanel||!view->ready){QMessageBox::warning(this,"Export animation","The graphics engine is not ready.");return;}
@@ -6313,6 +6568,9 @@ int main(int argc,char **argv){
     if(args.size()==2&&args.at(1).endsWith(".rbsb3d",Qt::CaseInsensitive)&&!w.openNative(args.at(1),true))return 4;
     w.show();
     if(args.size()==1)QTimer::singleShot(650,&w,[&]{w.offerRecovery();});
+    if(args.contains("--performance-smoke")){
+        const int i=args.indexOf("--performance-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkPerformanceWorkspace(args.value(i+1))?0:36);});
+    }
     if(args.contains("--recovery-smoke")){
         const int i=args.indexOf("--recovery-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkRecoveryWorkspace(args.value(i+1))?0:33);});
     }
