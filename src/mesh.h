@@ -2,6 +2,7 @@
 #include <QFont>
 #include <QPolygonF>
 #include "textures.h"
+#include "svg_shape.h"
 #include <QColor>
 #include <array>
 #include <QString>
@@ -27,12 +28,15 @@ enum class DesignShape {
 };
 QStringList designShapeNames();
 QPolygonF designShapePreview(DesignShape shape);
+bool usableSvgShape(const SvgShape &asset);
 struct AdvancedMaterial {
     int roughness=25, metalness=100, reflections=100, transmission=75, ior=145;
 };
 struct DesignSettings {
     DesignMode mode=DesignMode::Text;
     DesignShape shape=DesignShape::Oval;
+    SvgShape customShape;
+    bool useCustomShape=false;
     int padding=18, thickness=12, borderWidth=8, bevel=18;
     QColor colour=QColor("#395469");
     int finish=5; // Satin metal, using the append-only finish IDs.

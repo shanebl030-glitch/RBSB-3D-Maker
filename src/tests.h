@@ -7,3 +7,6 @@ int smoothTest();
 int partTest();
 
 int designTest();
+
+
+int svgGeometryTest();

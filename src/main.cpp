@@ -105,6 +105,16 @@ static QIcon shapeIcon(DesignShape shape,const QPalette &palette,QSize size){
     painter.setPen(pen);painter.setBrush(fill);painter.drawPolygon(polygon);painter.end();
     return QIcon(pix);
 }
+static QIcon svgShapeIcon(const SvgShape &asset,const QPalette &palette,QSize size){
+    QPixmap pix(size);pix.fill(Qt::transparent);
+    if(!asset.valid())return QIcon(pix);
+    QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);
+    const auto b=asset.bounds;const qreal scale=std::min((size.width()-6)/b.width(),(size.height()-6)/b.height());
+    p.translate(size.width()/2.,size.height()/2.);p.scale(scale,scale);p.translate(-b.center());
+    p.setPen(Qt::NoPen);p.setBrush(palette.color(QPalette::Highlight));
+    for(const auto &path:asset.paths)p.drawPath(path);
+    p.end();return QIcon(pix);
+}
 class ShapeGallery final:public QDialog{
 public:
     ShapeGallery(QWidget *parent,DesignShape selected):QDialog(parent){
@@ -1959,6 +1969,17 @@ public:
             ShapeGallery gallery(this,view->geometry.design.shape);
             if(gallery.exec()==QDialog::Accepted&&gallery.selected()>=0)designShapeBox->setCurrentIndex(gallery.selected());
         });
+        svgImport=new QPushButton("Import SVG…");designForm->addRow("",svgImport);
+        svgRemove=new QPushButton("Remove imported SVG");designForm->addRow("",svgRemove);
+        svgName=new QLabel;svgName->setTextFormat(Qt::PlainText);svgName->setWordWrap(true);designForm->addRow(svgName);
+        connect(svgImport,&QPushButton::clicked,this,[this]{
+            const auto path=QFileDialog::getOpenFileName(this,"Import filled SVG shape",QDir::homePath(),"SVG vector artwork (*.svg)");
+            if(!path.isEmpty()&&!loadSvgFile(path))QMessageBox::warning(this,"SVG shape import",svgError);
+        });
+        connect(svgRemove,&QPushButton::clicked,this,[this]{
+            checkpointHistory();auto &d=view->geometry.design;
+            d.useCustomShape=false;d.customShape=SvgShape{};syncDesignControls();view->rebuild();checkpointHistory();
+        });
         auto designSpin=[&](const QString &label,int low,int high,const QString &suffix){
             auto *field=new QSpinBox;field->setRange(low,high);field->setSuffix(suffix);
             field->setKeyboardTracking(false);designForm->addRow(label,field);return field;
@@ -1972,7 +1993,12 @@ public:
         designFinishBox=new QComboBox;designFinishBox->addItems(surfaceFinishNames());designForm->addRow("Panel finish",designFinishBox);
         connect(designModeBox,&QComboBox::currentIndexChanged,this,[this](int i){if(!designSync)setDesignMode(DesignMode(i),false);});
         connect(designShapeBox,&QComboBox::currentIndexChanged,this,[this](int i){
-            if(!designSync&&i>=0&&i<int(DesignShape::Count)){checkpointHistory();view->geometry.design.shape=DesignShape(i);view->rebuild();checkpointHistory();}
+            if(designSync||i<0||i>int(DesignShape::Count))return;
+            auto &d=view->geometry.design;
+            if(i==int(DesignShape::Count)&&!d.customShape.valid())return;
+            checkpointHistory();d.useCustomShape=i==int(DesignShape::Count);
+            if(!d.useCustomShape)d.shape=DesignShape(i);
+            syncDesignControls();view->rebuild();checkpointHistory();
         });
         auto bindDesign=[&](QSpinBox *field,int DesignSettings::*member){
             connect(field,&QSpinBox::valueChanged,this,[this,member](int n){
@@ -3413,6 +3439,56 @@ public:
         qInfo()<<"Cast shadow QA passed: controls, undo/redo, transparency, direction, softness, zero opacity, board surfaces, tile continuity and project persistence."<<"Partial alpha pixels:"<<shadowPixels<<"Surface pixels:"<<changedPixels<<"Tile differences:"<<different;
         return true;
     }
+    bool checkSvgWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"SVG workspace QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("workspace");
+        auto path=[&](const QString &n){return QDir(folder).filePath(n);};
+        auto p=captureProject();p.text="RBSB";p.geometry.runs.clear();TextStyleRun run;
+        run.start=0;run.length=p.text.size();run.family="DejaVu Sans";run.bold=true;p.geometry.runs.push_back(run);
+        p.geometry.design=DesignSettings{};p.geometry.design.padding=65;p.geometry.design.thickness=18;
+        p.geometry.design.bevel=12;p.geometry.design.colour=QColor("#b78c4a");p.geometry.design.finish=int(SurfaceFinish::SatinMetal);
+        p.geometry.quality=MeshQuality::Preview;p.look.finish=SurfaceFinish::PolishedSilver;
+        p.look.background=QColor("#101820");p.geometry.depth=.16f;p.geometry.bevelWidth=.015f;
+        p.geometry.profile=2;p.angles={10,-14,3};p.fitAngles=p.angles;p.zoom=.75f;p.pan={};p.backdrop=BackgroundSettings{};p.lighting=defaultLighting();
+        applyNativeState(p);selectInspector(9);settle();resetHistory();
+        if(!svgImport->isEnabled()||svgRemove->isVisible())return fail("initial controls");
+        const auto state=[&]{return nativeProjectState(captureProject());};
+        const auto initial=state();const auto input=path("import-test.svg");
+        QFile f(input);const QByteArray svg=R"SVG(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 140"><path fill-rule="evenodd" d="M30 8 Q55 0 76 0 H224 Q245 0 270 8 L300 38 V102 L270 132 Q245 140 224 140 H76 Q55 140 30 132 L0 102 V38 Z M10 70 A12 12 0 1 0 34 70 A12 12 0 1 0 10 70 Z M266 70 A12 12 0 1 0 290 70 A12 12 0 1 0 266 70 Z"/></svg>)SVG";
+        if(!f.open(QIODevice::WriteOnly)||f.write(svg)!=svg.size())return fail("fixture");f.close();
+        if(!loadSvgFile(input)||!QFile::remove(input))return fail("import: "+svgError);
+        settle();const auto loaded=state();
+        if(loaded==initial||view->geometry.design.mode!=DesignMode::Board||designShapeBox->currentIndex()!=int(DesignShape::Count)||!svgRemove->isVisible())return fail("import selection");
+        undoAction->trigger();settle();if(state()!=initial)return fail("undo import");
+        redoAction->trigger();settle();if(state()!=loaded)return fail("redo import");
+        designShapeBox->setCurrentIndex(int(DesignShape::Octagon));settle();
+        if(view->geometry.design.useCustomShape||!view->geometry.design.customShape.valid())return fail("retained inactive SVG");
+        designShapeBox->setCurrentIndex(int(DesignShape::Count));settle();
+        if(!view->geometry.design.useCustomShape)return fail("custom re-selection");
+        const auto saved=state();const auto file=path("embedded-custom-shape.rbsb3d");
+        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=saved||view->geometry.design.customShape.source!=svg)return fail("embedded SVG reopened without source");
+        RasterOptions opt;opt.size={1120,630};opt.fit=true;opt.transparent=true;opt.meshQuality=int(MeshQuality::High);
+        for(auto mode:{DesignMode::Button,DesignMode::Board,DesignMode::Cutout,DesignMode::Border}){
+            setDesignMode(mode,true);settle();const auto r=view->renderExport(opt);
+            if(!r.error.isEmpty()||r.image.isNull())return fail("export mode "+QString::number(int(mode))+": "+r.error);
+            qint64 solid=0,empty=0;for(int y=0;y<r.image.height();y+=3)for(int x=0;x<r.image.width();x+=3){
+                const int a=qAlpha(r.image.pixel(x,y));solid+=a>240;empty+=a==0;
+            }
+            if(solid<1000||empty<1000||!r.image.save(path(QString("mode-%1.png").arg(int(mode)))))return fail("transparent rendered silhouette");
+        }
+        setDesignMode(DesignMode::Board,true);settle();if(!grab().save(path("svg-workspace.png")))return fail("workspace screenshot");
+        opt.size={7680,4320};opt.meshQuality=int(MeshQuality::Ultra);
+        const auto high=view->renderExport(opt);
+        if(!high.error.isEmpty()||high.image.size()!=opt.size||high.samples<4||high.tiles<2||
+           !high.image.save(path("svg-8k.png")))return fail("native 8K shape export: "+high.error);
+        const auto before=state();svgRemove->click();settle();
+        if(view->geometry.design.customShape.valid()||view->geometry.design.useCustomShape)return fail("remove");
+        undoAction->trigger();settle();if(state()!=before)return fail("undo remove");
+        startNewProject();settle();if(view->geometry.design.customShape.valid()||view->geometry.design.useCustomShape)return fail("new project");
+        qInfo()<<"SVG workspace QA passed: import, all four panel modes, portable project, shape switching, undo/redo, native 8K and reset.";
+        return true;
+    }
     bool checkBackgroundWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Background QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -4374,6 +4450,8 @@ private:
                 }
             };
             countTexture(p.backdrop.image);
+            const auto &svg=p.geometry.design.customShape;
+            bytes+=svg.source.size();for(const auto &path:svg.paths)bytes+=qint64(path.elementCount())*64;
             for(const auto *set:{&p.look.textures,&p.geometry.design.textures})for(const auto &t:*set)countTexture(t);
             for(const auto &run:p.geometry.runs)for(const auto &o:run.part.textures)if(o.assigned)countTexture(o.texture);
         }
@@ -4859,7 +4937,20 @@ private:
     QComboBox *align,*profiles,*quality,*finishBox;QLabel *effective,*bevelReadout;
     std::array<QToolButton*,5> designButtons{};
     QComboBox *designModeBox=nullptr,*designShapeBox=nullptr,*designFinishBox=nullptr,*designProfile=nullptr;
-    QPushButton *browseShapes=nullptr;
+    QPushButton *browseShapes=nullptr,*svgImport=nullptr,*svgRemove=nullptr;
+    QLabel *svgName=nullptr;QString svgError;
+    bool loadSvgFile(const QString &file){
+        SvgShape asset;
+        if(!importSvgShape(file,asset,svgError))return false;
+        if(!usableSvgShape(asset)){
+            svgError="No usable filled outline at all mesh qualities, or the outline is too complex. Simplify the SVG paths.";return false;
+        }
+        checkpointHistory();auto &d=view->geometry.design;
+        d.customShape=std::move(asset);d.useCustomShape=true;
+        const bool wasText=d.mode==DesignMode::Text;if(wasText)d.mode=DesignMode::Board;
+        syncDesignControls();refreshObjectTarget(wasText);syncEditingTarget();view->rebuild();selectInspector(9);checkpointHistory();
+        return true;
+    }
     QWidget *objectTargetRow=nullptr;QComboBox *objectTarget=nullptr;
     QSpinBox *designPadding=nullptr,*designThickness=nullptr,*designBorder=nullptr,*designBevel=nullptr;
     QPushButton *designColour=nullptr,*resetPanelColours=nullptr;QLabel *designHint=nullptr;bool designSync=false;
@@ -4867,7 +4958,14 @@ private:
         if(!designModeBox)return;
         designSync=true;const auto &d=view->geometry.design;const int mode=int(d.mode);
         designModeBox->setCurrentIndex(mode);designButtons[size_t(mode)]->setChecked(true);
-        designShapeBox->setCurrentIndex(int(d.shape));designPadding->setValue(d.padding);designThickness->setValue(d.thickness);
+        const int customIndex=int(DesignShape::Count);
+        if(d.customShape.valid()){
+            if(designShapeBox->count()==customIndex)designShapeBox->addItem("Imported SVG");
+            designShapeBox->setItemIcon(customIndex,svgShapeIcon(d.customShape,palette(),QSize(28,22)));
+            svgName->setText(d.customShape.name);svgName->setToolTip(d.customShape.name);
+        }else if(designShapeBox->count()>customIndex)designShapeBox->removeItem(customIndex);
+        svgName->setVisible(d.customShape.valid());svgRemove->setVisible(d.customShape.valid());
+        designShapeBox->setCurrentIndex(d.useCustomShape?customIndex:int(d.shape));designPadding->setValue(d.padding);designThickness->setValue(d.thickness);
         designBorder->setValue(d.borderWidth);designBevel->setValue(d.bevel);designFinishBox->setCurrentIndex(d.finish);designProfile->setCurrentIndex(d.profile);
         const bool panel=d.mode!=DesignMode::Text;
         for(QWidget *field:std::initializer_list<QWidget*>{designShapeBox,browseShapes,designPadding,designThickness,designBevel,designColour,designFinishBox,designProfile})
@@ -4878,7 +4976,7 @@ private:
         const QStringList hints{"Free-standing 3D text.","Flat lettering on a solid button.","Raised 3D letters on a solid plaque.",
                                 "True holes through the plaque. Letter counters may form separate islands.",
                                 "An open 3D frame surrounding free-standing letters."};
-        designHint->setText(hints.value(mode));designSync=false;
+        designHint->setText(hints.value(mode)+(d.useCustomShape&&panel?" Imported proportions are preserved. Adjust padding to fit lettering.":""));designSync=false;
     }
     bool panelTarget()const{return objectTarget&&objectTarget->currentIndex()==1&&view->geometry.design.mode!=DesignMode::Text;}
     void refreshObjectTarget(bool preferPanel=false){
@@ -5226,6 +5324,7 @@ int main(int argc,char **argv){
     app.setStyle(QStyleFactory::create("Fusion"));Window::applyTheme(false);
     if(app.arguments().contains("--geometry-test"))return geometryTest();
     if(app.arguments().contains("--design-test"))return designTest();
+    if(app.arguments().contains("--svg-test"))return svgShapeTest()||svgGeometryTest();
     if(app.arguments().contains("--camera-test"))return cameraMathTest();
     if(app.arguments().contains("--bevel-test"))return bevelTest();
     if(app.arguments().contains("--typography-test"))return typographyTest();
@@ -5264,6 +5363,10 @@ int main(int argc,char **argv){
     }
     if(args.contains("--shadow-smoke")){
         const int i=args.indexOf("--shadow-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkShadowWorkspace(args.value(i+1))?0:21);});
+    }
+    if(args.contains("--svg-smoke")){
+        const int i=args.indexOf("--svg-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSvgWorkspace(args.value(i+1))?0:28);});
+        return app.exec();
     }
     if(args.contains("--background-smoke")){
         const int i=args.indexOf("--background-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkBackgroundWorkspace(args.value(i+1))?0:27);});

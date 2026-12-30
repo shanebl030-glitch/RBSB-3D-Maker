@@ -345,3 +345,32 @@ int designTest(){
     return 0;
 }
 
+
+int svgGeometryTest(){
+    QFont f("DejaVu Sans",12,QFont::Bold);MeshOptions o;o.design.mode=DesignMode::Board;
+    o.design.useCustomShape=true;o.design.bevel=0;o.design.padding=20;o.design.thickness=18;
+    QString error;const QByteArray fixture=R"SVG(<svg><path fill-rule="evenodd" d="M0 0 H200 V100 H0 Z M15 35 H45 V65 H15 Z"/><rect x="180" y="0" width="20" height="100"/></svg>)SVG";
+    if(!parseSvgShape(fixture,"fixture.svg",o.design.customShape,error)||!usableSvgShape(o.design.customShape))return fail("SVG fixture");
+    for(auto q:{MeshQuality::Preview,MeshQuality::High,MeshQuality::Ultra}){
+        o.quality=q;auto m=makeTextMesh("",f,o);
+        if(!valid(m.vertices)||m.batches.size()!=1||!m.batches[0].support)return fail("SVG board mesh");
+        float x=0,y=0;for(const auto &v:m.vertices){x=std::max(x,std::abs(v.px));y=std::max(y,std::abs(v.py));}
+        if(std::abs(x/y-2.f)>.0001f)return fail("SVG aspect ratio");
+        for(bool front:{true,false}){
+            if(!capCovers(m,m.batches[0],0,0,front)||capCovers(m,m.batches[0],-.7f*x,0,front)||
+               !capCovers(m,m.batches[0],.9f*x,0,front))return fail("SVG filled geometry, overlap and through-hole");
+        }
+    }
+    for(auto mode:{DesignMode::Button,DesignMode::Board,DesignMode::Cutout,DesignMode::Border}){
+        o.design.mode=mode;o.quality=MeshQuality::High;
+        const auto m=makeTextMesh("I",f,o);
+        if(!valid(m.vertices)||m.batches.size()!=(mode==DesignMode::Cutout?1:2)||
+           (mode==DesignMode::Border&&capCovers(m,m.batches[0],0,0,true))||
+           (mode==DesignMode::Cutout&&capCovers(m,m.batches[0],0,0,true)))return fail("custom SVG design mode");
+    }
+    o.design.mode=DesignMode::Board;o.design.bevel=12;
+    auto curved=makeTextMesh("RBSB",f,o);
+    if(!valid(curved.vertices)||curved.batches[0].effectiveBevel<=0)return fail("custom SVG bevel");
+    qInfo()<<"SVG geometry QA passed: all mesh qualities, aspect, overlap union, through-hole, four modes and bevel.";
+    return 0;
+}

@@ -670,14 +670,15 @@ void flattenCubic(Path &out,QPointF a,QPointF b,QPointF c,QPointF d,double toler
     flattenCubic(out,a,ab,abc,mid,toleranceSquared,depth+1);
     flattenCubic(out,mid,bcd,cd,d,toleranceSquared,depth+1);
 }
-Paths flattenPath(const QPainterPath &path,const QRectF &bounds,MeshQuality quality){
+Paths flattenPath(const QPainterPath &path,const QRectF &bounds,MeshQuality quality,size_t limit=0){
+    size_t flushed=0;
     const double scale=2/std::max(bounds.width(),bounds.height());
     const double tolerance=curveTolerance(quality);
     auto normalized=[&](const QPainterPath::Element &e){return QPointF((e.x-bounds.center().x())*scale,(bounds.center().y()-e.y)*scale);};
     Paths result;Path current;QPointF previous;
     auto flush=[&](){
         if(current.size()>1&&current.front()==current.back())current.pop_back();
-        if(current.size()>=3)result.push_back(std::move(current));
+        if(current.size()>=3){flushed+=current.size();result.push_back(std::move(current));}
         current.clear();
     };
     for(int i=0;i<path.elementCount();++i){
@@ -688,6 +689,7 @@ Paths flattenPath(const QPainterPath &path,const QRectF &bounds,MeshQuality qual
             auto a=normalized(e),b=normalized(path.elementAt(i+1)),end=normalized(path.elementAt(i+2));
             flattenCubic(current,previous,a,b,end,tolerance*tolerance);previous=end;i+=2;
         }
+        if(limit&&flushed+current.size()>limit)return {};
     }
     flush();return result;
 }
@@ -991,6 +993,35 @@ static bool designDifference(const Path &outer,const Paths &holes,Paths &result)
     if(!holes.empty())c.AddPaths(holes,ptClip,true);
     return c.Execute(ctDifference,result,pftNonZero,pftNonZero)&&!result.empty();
 }
+// Canonicalise each SVG object's fill independently, then union the
+// silhouettes. Applying even/odd globally would erase overlapping objects.
+static Paths customShapePaths(const SvgShape &asset,MeshQuality quality,double scale){
+    if(!asset.valid()||!std::isfinite(scale)||scale<=0)return {};
+    constexpr size_t budget=24000;
+    Clipper merged;size_t count=0;bool filled=false;
+    for(const auto &path:asset.paths){
+        auto raw=flattenPath(path,asset.bounds,quality,budget);
+        if(raw.empty())return {};
+        count+=outlineCount(raw);if(count>budget)return {};
+        Clipper object;Paths canonical;object.AddPaths(raw,ptSubject,true);
+        const auto fill=path.fillRule()==Qt::OddEvenFill?pftEvenOdd:pftNonZero;
+        if(!object.Execute(ctUnion,canonical,fill,fill))return {};
+        if(!canonical.empty()){merged.AddPaths(canonical,ptSubject,true);filled=true;}
+    }
+    Paths result;
+    if(!filled||!merged.Execute(ctUnion,result,pftNonZero,pftNonZero)||outlineCount(result)>budget)return {};
+    for(auto &path:result)for(auto &point:path){
+        point.X=std::llround(point.X*scale);point.Y=std::llround(point.Y*scale);
+    }
+    return result;
+}
+bool usableSvgShape(const SvgShape &asset){
+    // Reject excessive or empty boolean geometry before changing the editor
+    // or opening an embedded asset. Check both preview and export detail.
+    for(auto quality:{MeshQuality::Preview,MeshQuality::High,MeshQuality::Ultra})
+        if(customShapePaths(asset,quality,1.).empty())return false;
+    return true;
+}
 MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions &o,bool includeCursor){
     MeshResult result;
     const auto &d=o.design;
@@ -1000,7 +1031,7 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
        !std::isfinite(o.lineSpacing)||o.lineSpacing<50||o.lineSpacing>250||o.profile<0||o.profile>=bevelProfiles().size()||
        int(d.mode)<0||int(d.mode)>4||int(d.shape)<0||int(d.shape)>=int(DesignShape::Count)||d.padding<5||d.padding>100||
        d.thickness<2||d.thickness>100||d.borderWidth<2||d.borderWidth>40||d.bevel<0||d.bevel>36||d.profile<0||d.profile>=bevelProfiles().size()||
-       !d.colour.isValid()||d.finish<0||d.finish>11)return result;
+       !d.colour.isValid()||d.finish<0||d.finish>11||(d.useCustomShape&&!d.customShape.valid()))return result;
     const auto parts=shapedText(text,font,o,includeCursor?&result.cursorCells:nullptr);
     QRectF bounds;bool anyBevel=panel&&d.bevel>0&&d.profile>0;
     for(const auto &p:parts){
@@ -1051,8 +1082,8 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
     if(panel){
         const double scale=1/std::max(bounds.width(),bounds.height());
         double rx=std::max(.075,bounds.width()*scale),ry=std::max(.075,bounds.height()*scale);
-        if(d.shape==DesignShape::Circle||d.shape==DesignShape::Square)rx=ry=std::max(rx,ry);
-        if(d.shape==DesignShape::Oval||d.shape==DesignShape::Circle){
+        if(!d.useCustomShape&&(d.shape==DesignShape::Circle||d.shape==DesignShape::Square))rx=ry=std::max(rx,ry);
+        if(!d.useCustomShape&&(d.shape==DesignShape::Oval||d.shape==DesignShape::Circle)){
             // Fit the actual glyph contours rather than blindly clipping
             // the corners of a multiline rectangular text layout.
             double factor=1;
@@ -1061,6 +1092,26 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
             rx*=factor;ry*=factor;
         }
         rx=rx*(1+d.padding/100.)+.045;ry=ry*(1+d.padding/100.)+.045;
+        Paths body;
+        if(d.useCustomShape){
+            const double size=std::max(rx,ry);
+            const auto silhouette=customShapePaths(d.customShape,quality,size);
+            if(silhouette.empty())return {};
+            if(d.mode==DesignMode::Cutout){
+                Clipper c; c.AddPaths(silhouette,ptSubject,true);
+                for(const auto &group:inputs)if(!group.empty())c.AddPaths(group,ptClip,true);
+                if(!c.Execute(ctDifference,body,pftNonZero,pftNonZero)||body.empty())return {};
+            }else if(d.mode==DesignMode::Border){
+                // Offset all filled contours, then subtract the original.
+                // Original holes and separate islands remain part of the frame.
+                const auto b=d.customShape.bounds;
+                const double width=2*size*std::min(b.width(),b.height())/std::max(b.width(),b.height())*d.borderWidth/100.;
+                ClipperOffset co(2.,60.);co.AddPaths(silhouette,jtMiter,etClosedPolygon);
+                Paths outer;co.Execute(outer,width*units);
+                Clipper c;c.AddPaths(outer,ptSubject,true);c.AddPaths(silhouette,ptClip,true);
+                if(!c.Execute(ctDifference,body,pftNonZero,pftNonZero)||body.empty())return {};
+            }else body=silhouette;
+        }else{
         if(d.shape==DesignShape::Square)rx=ry=std::max(rx,ry);
         Path inner=designOutline(d.shape,rx,ry,quality);
         if(int(d.shape)>=4){
@@ -1089,7 +1140,6 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
             rx*=1.15;ry*=1.15;inner=designOutline(d.shape,rx,ry,quality);
         }
         if(!contains())return {};
-        Paths body;
         if(d.mode==DesignMode::Cutout){
             // The complete text outline is a boolean subtraction, including
             // true counters (the centre islands of O, B, etc.).
@@ -1109,6 +1159,7 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
                 if(outer.size()!=1||!designDifference(outer.front(),Paths{inner},body)||topology(body)!=std::make_pair(1,1))return {};
             }
         }else body={inner};
+        }
         MeshOptions support;support.depth=d.thickness/100.f;support.profile=d.bevel?d.profile:0;
         support.bevelWidth=d.bevel/1000.f;
         // Board and button front surfaces sit at z=0. A free-standing
