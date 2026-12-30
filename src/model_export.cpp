@@ -30,7 +30,7 @@
 
 namespace {
 constexpr size_t maxModelTriangles=1500000;
-constexpr double weldScale=10000000.;
+constexpr double weldScale=5000000.;
 struct Key {
     qint64 x,y,z;
     bool operator==(const Key &o)const{return x==o.x&&y==o.y&&z==o.z;}
@@ -86,7 +86,7 @@ void stitchTJunctions(ModelPart &p){
         std::sort(sorted[k].begin(),sorted[k].end(),[&](auto a,auto b){return p.vertices[a][k]<p.vertices[b][k];});
     }
     std::vector<ModelTriangle> result;result.reserve(p.faces.size());
-    constexpr float tolerance=2.5e-7f;
+    constexpr float tolerance=4.e-7f;
     for(const auto &face:p.faces){
         std::vector<std::pair<quint32,QVector3D>> polygon;
         bool split=false;
@@ -400,6 +400,15 @@ bool prepareExportModel(const MeshResult &mesh,const MeshOptions &geometry,const
         auto vertexIndex=[&](const QVector3D &p){
             const Key key{qint64(std::llround(p.x()*weldScale)),qint64(std::llround(p.y()*weldScale)),qint64(std::llround(p.z()*weldScale))};
             auto it=index.find(key);if(it!=index.end())return it->second;
+            // Points on opposite sides of the hash-cell boundary can still
+            // be the same float vertex. Only weld at sub-contour precision.
+            for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
+                if(x==0&&y==0&&z==0)continue;
+                auto neighbour=index.find({key.x+x,key.y+y,key.z+z});
+                if(neighbour!=index.end()&&(part.vertices[neighbour->second]-p).lengthSquared()<9e-14f){
+                    const auto j=neighbour->second;index.emplace(key,j);return j;
+                }
+            }
             const auto i=quint32(part.vertices.size());part.vertices.push_back(p);index.emplace(key,i);return i;
         };
         std::array<int,4> materials{-1,-1,-1,-1};
@@ -421,6 +430,7 @@ bool prepareExportModel(const MeshResult &mesh,const MeshOptions &geometry,const
             part.faces.push_back(t);
         }
         if(part.faces.empty())continue;
+        stitchTJunctions(part);
         stitchTJunctions(part);
         // Remove unused vertices after discarding zero-area triangles.
         std::vector<quint32> remap(part.vertices.size(),std::numeric_limits<quint32>::max());
@@ -522,7 +532,18 @@ int modelExportTest(const QString &directory,bool blenderRequired){
     g.runs={{0,1,font.family(),100,true,false}};g.runs[0].part.colours[0]=QColor("#ff4040");
     if(!build("RBSB")||model.parts.size()<2)return fail("bevelled frame artwork: "+error);
     qInfo()<<"Rounded frame geometry audit"<<model.triangles<<"triangles,"<<model.openEdges<<"boundary,"<<model.badEdges<<"other";
-    if(!model.closed())return fail(QString("rounded frame mesh not closed: %1/%2").arg(model.openEdges).arg(model.badEdges));
+    if(!model.closed()){
+        for(const auto &p:model.parts){
+            size_t count=0;const auto edges=edgesOf(p);
+            for(const auto &e:edges)if(e.second.count==1){
+                if(count<24){const auto a=p.vertices[quint32(e.first>>32)],b=p.vertices[quint32(e.first)];
+                    qInfo()<<"Open edge"<<p.name<<a<<b<<"length mm"<<(a-b).length();}
+                ++count;
+            }
+            qInfo()<<"Part audit"<<p.name<<count;
+        }
+        return fail(QString("rounded frame mesh not closed: %1/%2").arg(model.openEdges).arg(model.badEdges));
+    }
     const auto width=model.dimensions.x();
     for(auto f:{ModelFormat::ThreeMF,ModelFormat::STL,ModelFormat::OBJ,ModelFormat::PLY,ModelFormat::Blend}){
         if(f==ModelFormat::Blend&&QStandardPaths::findExecutable("blender").isEmpty()){
