@@ -124,17 +124,34 @@ void stitchTJunctions(ModelPart &p){
 // display triangle was omitted. Collapse only actual open micro-edges,
 // not every nearby solid vertex (which could erase a deliberate counter).
 size_t collapseMicroSeams(ModelPart &p){
-    constexpr float tol=2.1e-6f;
+    // A few microunits is below the contour tessellation's visible
+    // resolution. Restrict welding to vertices on unpaired edges, so
+    // valid nearby surfaces and real lettering holes are untouched.
+    constexpr float tol=5.e-6f;
     const auto edges=edgesOf(p);
     std::vector<quint32> parent(p.vertices.size());
+    std::vector<bool> boundary(p.vertices.size());
     for(size_t i=0;i<parent.size();++i)parent[i]=quint32(i);
-    auto root=[&](quint32 i){while(parent[i]!=i){parent[i]=parent[parent[i]];i=parent[i];}return i;};
-    size_t collapsed=0;
     for(const auto &e:edges)if(e.second.count==1){
-        const quint32 a=root(quint32(e.first>>32)),b=root(quint32(e.first));
-        if(a!=b&&(p.vertices[a]-p.vertices[b]).lengthSquared()<tol*tol){
-            parent[std::max(a,b)]=std::min(a,b);++collapsed;
+        boundary[quint32(e.first>>32)]=true;boundary[quint32(e.first)]=true;
+    }
+    auto root=[&](quint32 i){while(parent[i]!=i){parent[i]=parent[parent[i]];i=parent[i];}return i;};
+    std::unordered_map<Key,std::vector<quint32>,Hash> cells;
+    size_t collapsed=0;
+    for(quint32 i=0;i<p.vertices.size();++i)if(boundary[i]){
+        const auto v=p.vertices[i];
+        const Key key{qint64(std::floor(v.x()/tol)),qint64(std::floor(v.y()/tol)),qint64(std::floor(v.z()/tol))};
+        quint32 best=i;float distance=tol*tol;
+        for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
+            const auto it=cells.find({key.x+x,key.y+y,key.z+z});
+            if(it==cells.end())continue;
+            for(auto j:it->second){
+                const auto r=root(j);const float d=(v-p.vertices[r]).lengthSquared();
+                if(d<distance){best=r;distance=d;}
+            }
         }
+        if(best!=i){parent[i]=best;++collapsed;}
+        else cells[key].push_back(i);
     }
     if(!collapsed)return 0;
     std::vector<ModelTriangle> faces;faces.reserve(p.faces.size());
