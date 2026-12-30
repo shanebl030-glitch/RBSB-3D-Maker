@@ -362,6 +362,22 @@ int svgGeometryTest(){
                !capCovers(m,m.batches[0],.9f*x,0,front))return fail("SVG filled geometry, overlap and through-hole");
         }
     }
+    // Anisotropic resize is applied to the silhouette, not the text or
+    // extrusion. The actual through-hole must follow both transformed axes.
+    for(auto q:{MeshQuality::Preview,MeshQuality::High,MeshQuality::Ultra}){
+        o.quality=q;o.design.svgSize=SvgSizeSettings{};
+        const auto normal=makeTextMesh("",f,o);const auto a=bounds(normal.vertices);
+        o.design.svgSize={160,125,false};const auto resized=makeTextMesh("",f,o);
+        if(!valid(resized.vertices)||resized.batches.size()!=1)return fail("resized SVG mesh");
+        const auto b=bounds(resized.vertices);
+        if(std::abs((b.right-b.left)/(a.right-a.left)-1.6f)>.0001f||
+           std::abs((b.top-b.bottom)/(a.top-a.bottom)-1.25f)>.0001f||
+           resized.batches[0].depth!=normal.batches[0].depth)return fail("independent SVG axis bounds/depth");
+        for(bool front:{true,false}){
+            if(!capCovers(resized,resized.batches[0],0,0,front)||
+               capCovers(resized,resized.batches[0],-.7f*b.right,0,front))return fail("resized SVG through-hole");
+        }
+    }
     for(auto mode:{DesignMode::Button,DesignMode::Board,DesignMode::Cutout,DesignMode::Border}){
         o.design.mode=mode;o.quality=MeshQuality::High;
         const auto m=makeTextMesh("I",f,o);
@@ -372,6 +388,32 @@ int svgGeometryTest(){
     o.design.mode=DesignMode::Board;o.design.bevel=12;
     auto curved=makeTextMesh("RBSB",f,o);
     if(!valid(curved.vertices)||curved.batches[0].effectiveBevel<=0)return fail("custom SVG bevel");
+    // Reproduce the owner's two-line design and verify the subtitle is
+    // entirely supported by the stretched arrow, not just its centre.
+    MeshOptions arrow;arrow.quality=MeshQuality::High;arrow.design.mode=DesignMode::Board;
+    arrow.design.useCustomShape=true;arrow.design.bevel=0;arrow.tracking=103;arrow.lineSpacing=84;
+    const QString text="RBSB\nRespect Between Solid Brothers";
+    arrow.runs={{0,4,f.family(),100,true,false},{5,int(text.size())-5,f.family(),19,true,false}};
+    bool found=false;for(int i=0;i<svgArtworkLibrary().size();++i)if(svgArtworkLibrary()[i].name=="Arrowhead Sign"){
+        found=loadSvgArtwork(i,arrow.design.customShape,error);break;
+    }
+    if(!found)return fail("arrow library fixture");
+    const auto before=makeTextMesh(text,f,arrow);arrow.design.svgSize={160,150,false};const auto after=makeTextMesh(text,f,arrow);
+    if(!valid(before.vertices)||!valid(after.vertices)||before.batches.size()!=2||after.batches.size()!=2||
+       before.batches[1].count!=after.batches[1].count)return fail("arrow sizing lettering batches");
+    size_t tested=0;
+    for(size_t i=0;i<after.batches[1].count;++i){
+        const auto &a=before.vertices[before.batches[1].first+i],&b=after.vertices[after.batches[1].first+i];
+        if(a.px!=b.px||a.py!=b.py||a.pz!=b.pz||a.nx!=b.nx||a.ny!=b.ny||a.nz!=b.nz)
+            return fail("SVG sizing altered lettering");
+        if(b.side==0&&b.nz>.99f){
+            ++tested;if(!capCovers(after,after.batches[0],b.px,b.py,true))return fail("fitted arrow must support every letter cap vertex");
+        }
+    }
+    if(!tested)return fail("arrow glyph cap fixture");
+    arrow.design.svgSize.width=MaxSvgScale+1;
+    if(!makeTextMesh(text,f,arrow).vertices.empty())return fail("invalid SVG width");
+    qInfo()<<"SVG sizing geometry QA passed: independent axis bounds, retained holes, unchanged text, all four modes and complete RBSB subtitle supported by fitted arrow ("<<tested<<"letter cap vertices).";
     qInfo()<<"SVG geometry QA passed: all mesh qualities, aspect, overlap union, through-hole, four modes and bevel.";
     return 0;
 }

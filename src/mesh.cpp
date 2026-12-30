@@ -995,8 +995,8 @@ static bool designDifference(const Path &outer,const Paths &holes,Paths &result)
 }
 // Canonicalise each SVG object's fill independently, then union the
 // silhouettes. Applying even/odd globally would erase overlapping objects.
-static Paths customShapePaths(const SvgShape &asset,MeshQuality quality,double scale){
-    if(!asset.valid()||!std::isfinite(scale)||scale<=0)return {};
+static Paths customShapePaths(const SvgShape &asset,MeshQuality quality,double scaleX,double scaleY){
+    if(!asset.valid()||!std::isfinite(scaleX)||!std::isfinite(scaleY)||scaleX<=0||scaleY<=0)return {};
     constexpr size_t budget=24000;
     Clipper merged;size_t count=0;bool filled=false;
     for(const auto &path:asset.paths){
@@ -1011,7 +1011,7 @@ static Paths customShapePaths(const SvgShape &asset,MeshQuality quality,double s
     Paths result;
     if(!filled||!merged.Execute(ctUnion,result,pftNonZero,pftNonZero)||outlineCount(result)>budget)return {};
     for(auto &path:result)for(auto &point:path){
-        point.X=std::llround(point.X*scale);point.Y=std::llround(point.Y*scale);
+        point.X=std::llround(point.X*scaleX);point.Y=std::llround(point.Y*scaleY);
     }
     return result;
 }
@@ -1019,7 +1019,7 @@ bool usableSvgShape(const SvgShape &asset){
     // Reject excessive or empty boolean geometry before changing the editor
     // or opening an embedded asset. Check both preview and export detail.
     for(auto quality:{MeshQuality::Preview,MeshQuality::High,MeshQuality::Ultra})
-        if(customShapePaths(asset,quality,1.).empty())return false;
+        if(customShapePaths(asset,quality,1.,1.).empty())return false;
     return true;
 }
 MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions &o,bool includeCursor){
@@ -1031,7 +1031,7 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
        !std::isfinite(o.lineSpacing)||o.lineSpacing<50||o.lineSpacing>250||o.profile<0||o.profile>=bevelProfiles().size()||
        int(d.mode)<0||int(d.mode)>4||int(d.shape)<0||int(d.shape)>=int(DesignShape::Count)||d.padding<5||d.padding>100||
        d.thickness<2||d.thickness>100||d.borderWidth<2||d.borderWidth>40||d.bevel<0||d.bevel>36||d.profile<0||d.profile>=bevelProfiles().size()||
-       !d.colour.isValid()||d.finish<0||d.finish>11||(d.useCustomShape&&!d.customShape.valid()))return result;
+       !d.colour.isValid()||d.finish<0||d.finish>11||(d.useCustomShape&&!d.customShape.valid())||!d.svgSize.valid())return result;
     const auto parts=shapedText(text,font,o,includeCursor?&result.cursorCells:nullptr);
     QRectF bounds;bool anyBevel=panel&&d.bevel>0&&d.profile>0;
     for(const auto &p:parts){
@@ -1095,7 +1095,11 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         Paths body;
         if(d.useCustomShape){
             const double size=std::max(rx,ry);
-            const auto silhouette=customShapePaths(d.customShape,quality,size);
+            const double sx=d.svgSize.width/100.,sy=d.svgSize.height/100.;
+            // Transform only the filled SVG contours, before cutting letters,
+            // creating the frame wall or generating bevels. Text and depth
+            // stay unchanged; scaling never stretches a finished triangle mesh.
+            const auto silhouette=customShapePaths(d.customShape,quality,size*sx,size*sy);
             if(silhouette.empty())return {};
             if(d.mode==DesignMode::Cutout){
                 Clipper c; c.AddPaths(silhouette,ptSubject,true);
@@ -1105,7 +1109,7 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
                 // Offset all filled contours, then subtract the original.
                 // Original holes and separate islands remain part of the frame.
                 const auto b=d.customShape.bounds;
-                const double width=2*size*std::min(b.width(),b.height())/std::max(b.width(),b.height())*d.borderWidth/100.;
+                const double width=2*size*std::min(b.width()*sx,b.height()*sy)/std::max(b.width(),b.height())*d.borderWidth/100.;
                 ClipperOffset co(2.,60.);co.AddPaths(silhouette,jtMiter,etClosedPolygon);
                 Paths outer;co.Execute(outer,width*units);
                 Clipper c;c.AddPaths(outer,ptSubject,true);c.AddPaths(silhouette,ptClip,true);

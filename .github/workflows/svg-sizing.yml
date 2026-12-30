@@ -1,0 +1,57 @@
+name: SVG sizing candidate QA
+on:
+  push:
+    branches: [dev/animation-foundation]
+    paths:
+      - src/mesh.cpp
+      - src/mesh.h
+      - src/main.cpp
+      - src/tests.cpp
+      - src/project_io.cpp
+      - src/project_io.h
+      - CMakeLists.txt
+      - .github/workflows/svg-sizing.yml
+permissions:
+  contents: read
+jobs:
+  focused-svg-sizing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and graphics dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+      - name: All automated geometry and project tests
+        run: ctest --test-dir build --output-on-failure --output-junit geometry-results.xml
+      - name: SVG sizing real rendering, all modes, project and undo
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --svg-sizing-smoke artifacts/svg-sizing
+      - name: Animation foundation regression
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --animation-smoke artifacts/animation
+      - name: Build Debian candidate
+        run: |
+          (cd build && cpack -G DEB)
+          cp build/*.deb artifacts/
+          (cd artifacts && sha256sum *.deb > SHA256SUMS)
+      - name: Installed SVG sizing and animation QA
+        run: |
+          sudo apt-get install -y ./artifacts/*.deb
+          QT_QPA_PLATFORM=offscreen rbsb-3d-maker --svg-test
+          QT_QPA_PLATFORM=offscreen rbsb-3d-maker --project-test
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --svg-sizing-smoke artifacts/installed-svg-sizing
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --animation-smoke artifacts/installed-animation
+      - name: Upload focused candidate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: svg-sizing-candidate
+          path: |
+            artifacts/
+            build/geometry-results.xml
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn

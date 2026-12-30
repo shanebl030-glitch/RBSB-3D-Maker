@@ -33,6 +33,7 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QTextEdit>
 #include <QTextBlock>
 #include <QTextFragment>
@@ -1503,7 +1504,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev1.1");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -1573,7 +1574,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev1.1 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -2055,7 +2056,43 @@ public:
         });
         connect(svgRemove,&QPushButton::clicked,this,[this]{
             checkpointHistory();auto &d=view->geometry.design;
-            d.useCustomShape=false;d.customShape=SvgShape{};syncDesignControls();view->rebuild();checkpointHistory();
+            d.useCustomShape=false;d.customShape=SvgShape{};d.svgSize=SvgSizeSettings{};syncDesignControls();view->rebuild();checkpointHistory();
+        });
+        svgSizeControls=new QGroupBox("SVG size");svgSizeControls->setObjectName("svgSizeControls");
+        auto *svgSizeForm=new QFormLayout(svgSizeControls);svgSizeForm->setContentsMargins(8,9,8,8);
+        auto svgScaleSpin=[&](const QString &label,const char *name,const QString &tip){
+            auto *field=new QSpinBox;field->setObjectName(name);field->setRange(MinSvgScale,MaxSvgScale);
+            field->setValue(100);field->setSingleStep(5);field->setSuffix(" %");field->setKeyboardTracking(false);
+            field->setToolTip(tip);svgSizeForm->addRow(label,field);return field;
+        };
+        svgWidth=svgScaleSpin("Width (length)","svgWidth","Stretch or shrink the SVG horizontally without resizing the lettering.");
+        svgHeight=svgScaleSpin("Height","svgHeight","Stretch or shrink the SVG vertically without resizing the lettering.");
+        svgLock=new QCheckBox("Lock original proportions");svgLock->setObjectName("svgLock");
+        svgLock->setToolTip("Match height to width to restore the original aspect ratio, then adjust both together.");
+        svgSizeForm->addRow(svgLock);
+        svgSizeReset=new QPushButton("Reset size");svgSizeReset->setObjectName("svgSizeReset");
+        svgSizeForm->addRow(svgSizeReset);designForm->insertRow(2,svgSizeControls);
+        auto adjustSvgSize=[this](bool horizontal,int value){
+            if(designSync)return;
+            auto &size=view->geometry.design.svgSize;
+            if(horizontal)size.width=value;else size.height=value;
+            if(size.lockOriginal){
+                size.width=size.height=value;
+                const QSignalBlocker a(svgWidth),b(svgHeight);svgWidth->setValue(value);svgHeight->setValue(value);
+            }
+            view->rebuild();queueHistoryCheckpoint();
+        };
+        connect(svgWidth,&QSpinBox::valueChanged,this,[adjustSvgSize](int value){adjustSvgSize(true,value);});
+        connect(svgHeight,&QSpinBox::valueChanged,this,[adjustSvgSize](int value){adjustSvgSize(false,value);});
+        connect(svgLock,&QCheckBox::toggled,this,[this](bool lock){
+            if(designSync)return;
+            auto &size=view->geometry.design.svgSize;size.lockOriginal=lock;
+            if(lock){size.height=size.width;const QSignalBlocker block(svgHeight);svgHeight->setValue(size.height);}
+            view->rebuild();queueHistoryCheckpoint();
+        });
+        connect(svgSizeReset,&QPushButton::clicked,this,[this]{
+            auto &size=view->geometry.design.svgSize;size.width=size.height=100;
+            syncDesignControls();view->rebuild();queueHistoryCheckpoint();
         });
         auto designSpin=[&](const QString &label,int low,int high,const QString &suffix){
             auto *field=new QSpinBox;field->setRange(low,high);field->setSuffix(suffix);
@@ -3617,6 +3654,80 @@ public:
         qInfo()<<"Animation workspace QA passed: real frame rendering with texture, lights, frame, shadow, reflection and AO; deterministic scrub, controls, undo/redo, playback, pause, stop, hide, portable save and new.";
         return true;
     }
+    bool checkSvgSizingWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"SVG sizing workspace QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto state=[&]{return nativeProjectState(captureProject());};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output");
+        resize(1700,960);auto p=captureProject();p.text="RBSB\nRespect Between Solid Brothers";
+        p.font=QFont("DejaVu Sans",12,QFont::Bold);p.geometry.runs.clear();
+        p.geometry.runs={{0,4,p.font.family(),100,true,false},{5,int(p.text.size())-5,p.font.family(),19,true,false}};
+        p.geometry.tracking=103;p.geometry.lineSpacing=84;p.geometry.quality=MeshQuality::Preview;
+        p.geometry.depth=.16f;p.geometry.bevelWidth=.015f;p.geometry.profile=2;
+        p.geometry.design=DesignSettings{};p.angles={0,-10,0};p.fitAngles=p.angles;p.zoom=.95f;
+        applyNativeState(p);selectInspector(9);settle();resetHistory();
+        if(svgSizeControls->isVisible())return fail("unavailable controls visible");
+        SvgShape arrow;QString error;const auto &catalog=svgArtworkLibrary();int index=-1;
+        for(int i=0;i<catalog.size();++i)if(catalog[i].name=="Arrowhead Sign"){index=i;break;}
+        if(index<0||!loadSvgArtwork(index,arrow,error)||!applySvgAsset(arrow))return fail("arrow artwork: "+error);
+        settle();checkpointHistory();
+        if(!svgSizeControls->isVisible()||svgWidth->value()!=100||svgHeight->value()!=100||svgLock->isChecked())
+            return fail("default size controls");
+        RasterOptions opt;opt.size={1440,810};opt.transparent=true;opt.fit=true;opt.meshQuality=0;
+        const auto render=[&](){auto r=view->renderExport(opt);if(!r.error.isEmpty())qWarning()<<r.error;return r.image;};
+        const auto initial=state();const auto original=render();
+        if(original.isNull()||!original.save(path("arrow-before.png")))return fail("original arrow");
+        svgWidth->setValue(160);settle();checkpointHistory();
+        const auto wide=state();const auto wider=render();
+        if(wide==initial||svgHeight->value()!=100||wider.isNull()||wider==original)return fail("independent width");
+        svgHeight->setValue(150);settle();checkpointHistory();
+        const auto fitted=state();const auto fitImage=render();
+        if(fitted==wide||svgWidth->value()!=160||fitImage.isNull()||fitImage==wider||
+           view->text!=p.text||view->geometry.depth!=p.geometry.depth||view->geometry.bevelWidth!=p.geometry.bevelWidth)
+            return fail("independent height or altered lettering");
+        if(!fitImage.save(path("arrow-fitted.png"))||!grab().save(path("svg-sizing-workspace.png")))return fail("fitted preview");
+        undoAction->trigger();settle();
+        if(state()!=wide||svgWidth->value()!=160||svgHeight->value()!=100)return fail("undo height");
+        redoAction->trigger();settle();
+        if(state()!=fitted||svgHeight->value()!=150)return fail("redo height");
+        svgLock->setChecked(true);settle();checkpointHistory();
+        if(svgHeight->value()!=160)return fail("lock restores source proportions");
+        svgHeight->setValue(130);settle();checkpointHistory();
+        if(svgWidth->value()!=130||svgHeight->value()!=130)return fail("locked resize");
+        svgSizeReset->click();settle();checkpointHistory();
+        if(svgWidth->value()!=100||svgHeight->value()!=100||!svgLock->isChecked())return fail("reset");
+        svgLock->setChecked(false);svgWidth->setValue(160);svgHeight->setValue(150);settle();checkpointHistory();
+        if(state()!=fitted)return fail("return to exact fitted state");
+        for(const auto mode:{DesignMode::Button,DesignMode::Board,DesignMode::Cutout,DesignMode::Border}){
+            setDesignMode(mode,true);settle();
+            if(!svgSizeControls->isVisible()||svgWidth->value()!=160||svgHeight->value()!=150||render().isNull())
+                return fail("mode sizing "+QString::number(int(mode)));
+        }
+        setDesignMode(DesignMode::Board,true);settle();
+        designShapeBox->setCurrentIndex(int(DesignShape::Octagon));settle();
+        if(svgSizeControls->isVisible()||view->geometry.design.svgSize.width!=160)return fail("built-in shape isolation");
+        designShapeBox->setCurrentIndex(int(DesignShape::Count));settle();
+        if(state()!=fitted||!svgSizeControls->isVisible()||svgWidth->value()!=160)return fail("SVG size retained when switching");
+        const auto file=path("arrow-fitted.rbsb3d");
+        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=fitted||render()!=fitImage)return fail("portable sized SVG");
+        const auto source=path("external.svg");QFile svg(source);
+        const QByteArray fixture="<svg><rect width='220' height='100' rx='12'/></svg>";
+        if(!svg.open(QIODevice::WriteOnly)||svg.write(fixture)!=fixture.size())return fail("external fixture");
+        svg.close();if(!loadSvgFile(source)||!QFile::remove(source))return fail("external sizing import");
+        settle();
+        if(svgWidth->value()!=100||svgHeight->value()!=100||svgLock->isChecked())return fail("new asset starts at 100%");
+        svgWidth->setValue(135);svgHeight->setValue(85);settle();checkpointHistory();
+        if(render().isNull())return fail("external SVG independent sizing");
+        const auto resizedExternal=state();svgRemove->click();settle();
+        if(svgSizeControls->isVisible()||!(view->geometry.design.svgSize==SvgSizeSettings{}))return fail("remove resets size");
+        undoAction->trigger();settle();
+        if(state()!=resizedExternal||svgWidth->value()!=135||svgHeight->value()!=85)return fail("undo remove resized SVG");
+        startNewProject();settle();
+        if(!(view->geometry.design.svgSize==SvgSizeSettings{}))return fail("new project reset");
+        qInfo()<<"SVG sizing workspace QA passed: exact RBSB subtitle, independent width and height, source proportions lock, reset, four modes, shape switching, portable render, library and external SVG, undo/redo.";
+        return true;
+    }
     bool checkSvgWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"SVG workspace QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -4762,7 +4873,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev1.1 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -5184,6 +5295,9 @@ private:
     QPushButton *browseShapes=nullptr,*svgImport=nullptr,*svgRemove=nullptr,*svgLibraryButton=nullptr;
     QToolButton *svgLibraryRail=nullptr;
     QLabel *svgName=nullptr;QString svgError;
+    QGroupBox *svgSizeControls=nullptr;
+    QSpinBox *svgWidth=nullptr,*svgHeight=nullptr;
+    QCheckBox *svgLock=nullptr;QPushButton *svgSizeReset=nullptr;
     bool loadSvgFile(const QString &file){
         SvgShape asset;
         if(!importSvgShape(file,asset,svgError))return false;
@@ -5202,6 +5316,9 @@ private:
         }
         checkpointHistory();auto &d=view->geometry.design;
         d.customShape=std::move(asset);d.useCustomShape=true;
+        // Each new artwork begins at its source proportions. Using the
+        // shape dropdown to revisit the current SVG keeps its saved sizing.
+        d.svgSize=SvgSizeSettings{};
         const bool wasText=d.mode==DesignMode::Text;if(wasText)d.mode=DesignMode::Board;
         syncDesignControls();refreshObjectTarget(wasText);syncEditingTarget();view->rebuild();selectInspector(9);checkpointHistory();
         return true;
@@ -5223,6 +5340,8 @@ private:
         designShapeBox->setCurrentIndex(d.useCustomShape?customIndex:int(d.shape));designPadding->setValue(d.padding);designThickness->setValue(d.thickness);
         designBorder->setValue(d.borderWidth);designBevel->setValue(d.bevel);designFinishBox->setCurrentIndex(d.finish);designProfile->setCurrentIndex(d.profile);
         const bool panel=d.mode!=DesignMode::Text;
+        svgSizeControls->setVisible(panel&&d.useCustomShape&&d.customShape.valid());
+        svgWidth->setValue(d.svgSize.width);svgHeight->setValue(d.svgSize.height);svgLock->setChecked(d.svgSize.lockOriginal);
         for(QWidget *field:std::initializer_list<QWidget*>{designShapeBox,browseShapes,designPadding,designThickness,designBevel,designColour,designFinishBox,designProfile})
             field->setEnabled(panel);
         designBorder->setEnabled(d.mode==DesignMode::Border);if(resetPanelColours)resetPanelColours->setEnabled(panel);
@@ -5231,7 +5350,7 @@ private:
         const QStringList hints{"Free-standing 3D text.","Flat lettering on a solid button.","Raised 3D letters on a solid plaque.",
                                 "True holes through the plaque. Letter counters may form separate islands.",
                                 "An open 3D frame surrounding free-standing letters."};
-        designHint->setText(hints.value(mode)+(d.useCustomShape&&panel?" SVG proportions are preserved. Adjust padding to fit lettering.":""));designSync=false;
+        designHint->setText(hints.value(mode)+(d.useCustomShape&&panel?" Adjust SVG width and height to fit your lettering.":""));designSync=false;
     }
     bool panelTarget()const{return objectTarget&&objectTarget->currentIndex()==1&&view->geometry.design.mode!=DesignMode::Text;}
     void refreshObjectTarget(bool preferPanel=false){
@@ -5623,6 +5742,10 @@ int main(int argc,char **argv){
     }
     if(args.contains("--animation-smoke")){
         const int i=args.indexOf("--animation-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAnimationWorkspace(args.value(i+1))?0:29);});
+        return app.exec();
+    }
+    if(args.contains("--svg-sizing-smoke")){
+        const int i=args.indexOf("--svg-sizing-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSvgSizingWorkspace(args.value(i+1))?0:30);});
         return app.exec();
     }
     if(args.contains("--svg-smoke")){

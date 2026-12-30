@@ -32,6 +32,17 @@ bool usableSvgShape(const SvgShape &asset);
 struct AdvancedMaterial {
     int roughness=25, metalness=100, reflections=100, transmission=75, ior=145;
 };
+constexpr int MinSvgScale=25,MaxSvgScale=400;
+struct SvgSizeSettings {
+    int width=100,height=100;
+    bool lockOriginal=false;
+    bool operator==(const SvgSizeSettings &o)const{
+        return width==o.width&&height==o.height&&lockOriginal==o.lockOriginal;
+    }
+    bool valid()const{
+        return width>=MinSvgScale&&width<=MaxSvgScale&&height>=MinSvgScale&&height<=MaxSvgScale&&(!lockOriginal||width==height);
+    }
+};
 struct DesignSettings {
     DesignMode mode=DesignMode::Text;
     DesignShape shape=DesignShape::Oval;
@@ -44,6 +55,7 @@ struct DesignSettings {
     TextureSet textures{};
     SvgShape customShape;
     bool useCustomShape=false;
+    SvgSizeSettings svgSize;
     QColor surfaceColour(int index)const{
         if(index==0)return colour;
         if(index<1||index>4)return colour;

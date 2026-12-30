@@ -5,7 +5,7 @@
 #include <QByteArray>
 #include <QPointF>
 
-// Schema 13 adds animation settings. Earlier project schemas remain readable.
+// Schema 14 adds SVG size controls. Earlier project schemas remain readable.
 struct NativeProject {
     QString text;
     QFont font=QFont("DejaVu Sans",12,QFont::Bold);
