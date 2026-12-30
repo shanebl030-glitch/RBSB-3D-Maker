@@ -11,6 +11,7 @@
 #include "animation_panel.h"
 #include "animation_export.h"
 #include "model_export.h"
+#include "help_center.h"
 #include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -1518,7 +1519,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev3");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev4");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -1593,8 +1594,16 @@ public:
         viewMenu->addSeparator();
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
-        auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev3 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        auto *help=menuBar()->addMenu("&Help");
+        auto *helpAction=help->addAction("Help Centre…");
+        helpAction->setObjectName("helpCentreAction");helpAction->setShortcut(QKeySequence("F1"));
+        connect(helpAction,&QAction::triggered,this,[this]{showHelp();});
+        auto *shortcuts=help->addAction("Keyboard shortcuts");
+        connect(shortcuts,&QAction::triggered,this,[this]{showHelp("shortcuts");});
+        auto *printing=help->addAction("3D models and printing");
+        connect(printing,&QAction::triggered,this,[this]{showHelp("printing");});
+        help->addSeparator();auto *about=help->addAction("About RBSB 3D Maker");
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev4 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -5013,7 +5022,34 @@ protected:
     void closeEvent(QCloseEvent *event)override{
         if(maybeSaveChanges())QMainWindow::closeEvent(event);else event->ignore();
     }
+public:
+    bool checkHelpWorkspace(const QString &folder){
+        auto fail=[](const QString &message){qCritical()<<"Help integration failed:"<<message;return false;};
+        const auto before=nativeProjectState(captureProject());const auto title=windowTitle();
+        auto *action=findChild<QAction*>("helpCentreAction");
+        if(!action||action->shortcut()!=QKeySequence("F1"))return fail("F1 help action");
+        action->trigger();QApplication::processEvents();
+        if(!helpCentre||!helpCentre->isVisible()||helpCentre->isModal())return fail("modeless help");
+        helpCentre->openTopic("printing");QApplication::processEvents();
+        if(!folder.isEmpty()){
+            if(!QDir().mkpath(folder)||!helpCentre->grab().save(QDir(folder).filePath("installed-help.png")))
+                return fail("help screenshot");
+        }
+        helpCentre->close();QApplication::processEvents();
+        action->trigger();QApplication::processEvents();
+        if(!helpCentre->isVisible())return fail("reopen");
+        helpCentre->close();
+        if(before!=nativeProjectState(captureProject())||title!=windowTitle())return fail("project changed");
+        qInfo()<<"Help integration passed: F1 action, non-modal Help Centre, reopen and unchanged project.";
+        return true;
+    }
 private:
+    HelpCenter *helpCentre=nullptr;
+    void showHelp(const QString &id={}){
+        if(!helpCentre)helpCentre=new HelpCenter(this);
+        if(!id.isEmpty())helpCentre->openTopic(id);
+        helpCentre->show();helpCentre->raise();helpCentre->activateWindow();
+    }
     AnimationPanel *animationPanel=nullptr;
     QDockWidget *animationDock=nullptr;
     QString projectPath,importName;
@@ -5125,7 +5161,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev3 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev4 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -6064,6 +6100,7 @@ int main(int argc,char **argv){
         auto folder=app.arguments().value(i+1);if(folder.startsWith("--"))folder.clear();
         return modelExportTest(folder,app.arguments().contains("--require-blender"));
     }
+    if(app.arguments().contains("--help-test")){const int i=app.arguments().indexOf("--help-test");return HelpCenter::selfTest(app.arguments().value(i+1));}
     if(app.arguments().contains("--geometry-test"))return geometryTest();
     if(app.arguments().contains("--design-test"))return designTest();
     if(app.arguments().contains("--svg-test"))return svgShapeTest()||svgGeometryTest();
@@ -6084,6 +6121,9 @@ int main(int argc,char **argv){
     // Desktop/file-manager association invokes the binary with a single path.
     if(args.size()==2&&args.at(1).endsWith(".rbsb3d",Qt::CaseInsensitive)&&!w.openNative(args.at(1),true))return 4;
     w.show();
+    if(args.contains("--help-smoke")){
+        const int i=args.indexOf("--help-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkHelpWorkspace(args.value(i+1))?0:32);});
+    }
     if(args.contains("--camera-smoke")){
         const int i=args.indexOf("--camera-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkCameraWorkspace(args.value(i+1),args.value(i+2),args.value(i+3))?0:11);});
     }

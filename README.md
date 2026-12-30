@@ -224,3 +224,18 @@ wall thickness or printability. Separate and overlapping artwork parts are
 not automatically boolean-unioned; check or repair in the intended slicer
 before printing. Model export has a 1.5 million triangle limit and does not
 silently reduce requested mesh quality.
+
+
+### Offline Help Centre (0.9.0-dev4)
+
+Open **Help → Help Centre…** or press **F1**. The non-modal window includes
+34 guided topics in 11 categories, full-text keyword search (Ctrl+F), internal
+links, back/forward history and a return-to-home button. The documentation is
+bundled in the executable, so no network connection or external files are
+required. Help also has direct keyboard shortcut and 3D printing menu entries.
+Topics cover projects, templates, selection, typography, shapes and SVG sizing,
+geometry, materials, textures, lighting and scene effects, mesh/export quality,
+animation, model formats, Blender imports/navigation, slicers and print-job
+transfer. Model exports are geometry, not printer-ready instructions; the
+printer's own slicer and validation remain necessary. Opening, searching and
+closing Help does not modify the artwork or its history.
