@@ -55,6 +55,7 @@ def model3mf(path):
 count,dims,colors,parts=model3mf(root/"model.3mf")
 assert parts>=2 and "#FF4040FF" in colors and "#BD851DFF" in colors
 assert model3mf(root/"cutout.3mf")[3]==1
+assert model3mf(root/"svg-board.3mf")[3]>=2
 
 def stl(path, width):
     data=path.read_bytes()

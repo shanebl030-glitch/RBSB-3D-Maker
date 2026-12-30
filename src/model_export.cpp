@@ -1,4 +1,5 @@
 #include "model_export.h"
+#include "svg_library.h"
 #include <QComboBox>
 #include <QApplication>
 #include <QDoubleSpinBox>
@@ -345,8 +346,8 @@ if positions:
                 space=area.spaces.active
                 space.shading.color_type="MATERIAL"
                 space.region_3d.view_location=(lo+hi)*0.5
-                space.region_3d.view_distance=max((hi-lo).length()*1.6,1)
-                space.clip_end=max(10000,(hi-lo).length()*10)
+                space.region_3d.view_distance=max((hi-lo).length*1.6,1)
+                space.clip_end=max(10000,(hi-lo).length*10)
 bpy.ops.wm.save_as_mainfile(filepath=destination,compress=True)
 )PY";
     QFile py(temp.filePath("write.py"));if(!py.open(QIODevice::WriteOnly)||py.write(script,sizeof(script)-1)!=qint64(sizeof(script)-1)){error="Unable to stage Blender writer.";return false;}py.close();
@@ -544,6 +545,13 @@ int modelExportTest(const QString &directory,bool blenderRequired){
     o.upright=false;o.widthMm=100;g.design.mode=DesignMode::Cutout;g.design.shape=DesignShape::Rectangle;g.profile=0;g.design.bevel=0;g.runs.clear();
     if(!build("O")||model.parts.size()!=1||!model.closed())return fail("cutout solid");
     o.format=ModelFormat::ThreeMF;if(!writeExportModel(model,o,path("cutout.3mf"),error))return fail(error);
+    int arrowIndex=-1;const auto &library=svgArtworkLibrary();
+    for(int i=0;i<library.size();++i)if(library[i].name=="Arrowhead Sign"){arrowIndex=i;break;}
+    if(arrowIndex<0||!loadSvgArtwork(arrowIndex,g.design.customShape,error))return fail("SVG asset: "+error);
+    g.design.mode=DesignMode::Board;g.design.useCustomShape=true;
+    g.design.svgSize.fixedSize=true;g.design.svgSize.width=160;g.design.svgSize.height=85;
+    if(!build("RBSB")||model.parts.size()<2||!model.closed())return fail(QString("independently sized SVG board edge audit: %1/%2").arg(model.openEdges).arg(model.badEdges));
+    if(!writeExportModel(model,o,path("svg-board.3mf"),error))return fail(error);
     ModelExportDialog dialog(nullptr);
     if(dialog.options().quality!=MeshQuality::High||dialog.options().widthMm!=100||dialog.options().format!=ModelFormat::ThreeMF)return fail("dialog defaults");
     dialog.show();QApplication::processEvents();dialog.grab().save(path("model-export-dialog.png"));
