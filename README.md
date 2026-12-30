@@ -161,3 +161,34 @@ Select a library artwork or import an SVG, then open **Design settings → SVG s
 ### SVG transformations — 0.9.0-dev1.2
 
 Under **Design settings → SVG transform**, choose **Fixed artwork size** to specify the SVG's actual unrotated width (length) and height independently (1–800% of the neutral artwork span; 100% = 2 mesh units). Unlike **Relative to SVG**, fixed dimensions ignore the auto-padding setting and do not depend on the source aspect ratio. Switching modes converts the current dimensions to the nearest permitted whole percentage. Lock proportions links the current fixed-size aspect ratio; relative mode retains the existing original-proportions lock. X/Y offsets (±200% of the neutral span) and rotation (±180°, positive counterclockwise) move the SVG in the local artwork plane, not the lettering. Reset size restores the original proportions; Reset transformations returns to the original relative sizing, centred and unrotated. Geometry is transformed before text cuts, border offsets and bevels, preserving editable text, materials, original embedded SVG and export quality. The viewport can still automatically fit the entire scene, so apparent on-screen size may change. New transforms save in schema 15; unchanged projects continue to use the older schema, including schema 14 sizing. A new SVG starts untransformed. Arbitrary shapes may require manual placement to contain all letters.
+
+### Animation templates and animated export (0.9.0-dev2)
+
+The Animation workspace includes 25 motion templates: rotation, tumble,
+swing, rock, slide, zoom, pulse, bounce, orbit, spiral, fly-through and
+perspective title crawl. Templates change motion only, retaining the artwork.
+Adjust duration, FPS, strength, easing, loop and direction as applicable.
+Use Play/Pause (Ctrl+Space), first/last frame, previous/next frame and the
+timeline to preview; stop restores the still composition.
+Animation settings are saved with native projects and participate in undo/redo.
+Older native projects retain their previous animation behaviour.
+
+Choose **File → Export animation…**, the Animation menu or the timeline
+export button to render an animation with the same 3D materials, lighting
+and geometry used by still-image export:
+
+- MP4 (H.264), WebM (VP9), animated GIF, or numbered PNG frames.
+- MP4, WebM and PNG sequences support up to 3840 × 2160 at up to 60 FPS
+  (even dimensions for video, within the supported pixel limit).
+- GIF is limited to 720p and 30 FPS; its palette is quantised.
+- PNG sequences support transparent backgrounds.
+- Animation exports are silent; FFmpeg encodes video locally, without a network service.
+- Choose fit-artwork or match-view framing, mesh quality and antialiasing.
+  Output keeps a fixed frame while the artwork moves.
+- Export renders every frame; rendering high-resolution or complex artwork
+  can take considerably longer than playback. Cancelling preserves existing
+  output and discards partial renders.
+
+The Debian package includes FFmpeg as a dependency. Advanced motion settings
+use native format 16; projects using legacy motion and other legacy settings
+retain the earlier compatible format where possible.

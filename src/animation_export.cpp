@@ -1,0 +1,198 @@
+#include "animation_export.h"
+#include <QComboBox>
+#include <QSpinBox>
+#include <QCheckBox>
+#include <QLabel>
+#include <QFormLayout>
+#include <QVBoxLayout>
+#include <QDialogButtonBox>
+#include <QPushButton>
+#include <QFile>
+#include <QFileInfo>
+#include <QDir>
+#include <QTemporaryDir>
+#include <QSaveFile>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QElapsedTimer>
+#include <QSignalBlocker>
+
+QString animationExtension(AnimationFormat f){
+    switch(f){case AnimationFormat::MP4:return "mp4";case AnimationFormat::WebM:return "webm";case AnimationFormat::GIF:return "gif";default:return {};}
+}
+QString animationFormatFilter(AnimationFormat f){
+    switch(f){case AnimationFormat::MP4:return "MP4 video (*.mp4)";case AnimationFormat::WebM:return "WebM video (*.webm)";
+    case AnimationFormat::GIF:return "Animated GIF (*.gif)";default:return "PNG frame sequence";}
+}
+bool validAnimationExport(const AnimationSettings &a,const AnimationExportOptions &o,QString &error){
+    if(!validAnimation(a)||a.mode==MotionMode::None){error="Choose an animation template or motion first.";return false;}
+    if(int(o.format)<0||int(o.format)>3){error="Unsupported animation format.";return false;}
+    const auto s=o.raster.size;
+    const qint64 pixels=qint64(s.width())*s.height();
+    if(s.width()<64||s.height()<64||s.width()>3840||s.height()>3840||pixels>qint64(3840)*2160){
+        error="Animation size must be 64–3840 pixels per axis, up to 4K total pixels.";return false;
+    }
+    if((o.format==AnimationFormat::MP4||o.format==AnimationFormat::WebM)&&(s.width()%2||s.height()%2)){
+        error="MP4 and WebM require even width and height.";return false;
+    }
+    if(o.format==AnimationFormat::GIF&&(pixels>qint64(1280)*720||a.fps>30)){
+        error="GIF export supports up to 720p total pixels and 30 FPS. Reduce the resolution or animation frame rate.";return false;
+    }
+    if(o.raster.transparent&&o.format!=AnimationFormat::PNGSequence){
+        error="For transparency, select PNG frame sequence.";return false;
+    }
+    if(o.raster.meshQuality< -1||o.raster.meshQuality>2){
+        error="Invalid animation mesh quality.";return false;
+    }
+    return true;
+}
+namespace {
+bool copyAtomic(const QString &source,const QString &target,const AnimationExportProgress &progress,int count,QString &error){
+    QFile in(source);QSaveFile out(target);out.setDirectWriteFallback(false);
+    if(!in.open(QIODevice::ReadOnly)||!out.open(QIODevice::WriteOnly)){error="Unable to save the animation to the selected location.";return false;}
+    while(!in.atEnd()){
+        if(progress&&!progress(count,count,"Saving animation…")){error="Export cancelled.";out.cancelWriting();return false;}
+        const auto data=in.read(1024*1024);
+        if(data.isEmpty()||out.write(data)!=data.size()){out.cancelWriting();error="Unable to write the animation file.";return false;}
+    }
+    if(!out.commit()){error="Unable to finish saving the animation file.";return false;}
+    return true;
+}
+}
+bool writeAnimation(const QString &target,const AnimationSettings &a,const AnimationExportOptions &o,
+                    const AnimationFrameRenderer &renderer,const AnimationExportProgress &progress,QString &error){
+    error.clear();
+    if(!validAnimationExport(a,o,error)||target.isEmpty()||!renderer){if(error.isEmpty())error="Invalid animation destination.";return false;}
+    const QFileInfo destination(target);const auto parent=destination.absolutePath();
+    const bool sequence=o.format==AnimationFormat::PNGSequence;
+    if(!sequence&&destination.suffix().toLower()!=animationExtension(o.format)){error="Use the selected animation format extension.";return false;}
+    if(!QDir(parent).exists()||(sequence&&destination.exists())){error="Select an existing parent folder and a new sequence folder.";return false;}
+    QTemporaryDir temp(QDir(parent).filePath(".rbsb-animation-XXXXXX"));
+    if(!temp.isValid()){error="Unable to create a temporary export folder at the destination.";return false;}
+    const int count=animationExportFrames(a);
+    auto report=[&](int n,const QString &message){
+        if(!progress||progress(n,count,message))return true;
+        error="Export cancelled.";return false;
+    };
+    if(sequence){
+        const auto stage=temp.filePath("frames");if(!QDir().mkpath(stage)){error="Unable to create frame folder.";return false;}
+        RasterOptions raster=o.raster;raster.format="png";
+        for(int i=0;i<count;++i){
+            if(!report(i,"Rendering PNG frames…"))return false;
+            auto frame=renderer(i,error);
+            if(!error.isEmpty()||frame.size()!=raster.size){if(error.isEmpty())error="Failed to render animation frame.";return false;}
+            if(!writeRasterImage(frame,QDir(stage).filePath(QString("frame-%1.png").arg(i+1,6,10,QChar('0'))),raster,error))return false;
+        }
+        if(!report(count,"Saving PNG sequence…"))return false;
+        if(!QDir().rename(stage,destination.absoluteFilePath())){error="Unable to publish frame sequence (the destination may already exist).";return false;}
+        return true;
+    }
+    const auto ffmpeg=QStandardPaths::findExecutable("ffmpeg");
+    if(ffmpeg.isEmpty()){error="FFmpeg is required for MP4, WebM and GIF export. Install the Linux ffmpeg package, or use PNG sequence.";return false;}
+    const auto staged=temp.filePath("animation."+animationExtension(o.format));
+    QStringList args{"-hide_banner","-loglevel","error","-nostdin","-y","-f","rawvideo","-pixel_format","rgba",
+        "-video_size",QString("%1x%2").arg(o.raster.size.width()).arg(o.raster.size.height()),"-framerate",QString::number(a.fps),"-i","pipe:0","-an"};
+    if(o.format==AnimationFormat::MP4)
+        args<< "-c:v"<<"libx264"<<"-preset"<<"fast"<<"-crf"<<"18"<<"-pix_fmt"<<"yuv420p"<<"-movflags"<<"+faststart"<<"-threads"<<"4";
+    else if(o.format==AnimationFormat::WebM)
+        args<<"-c:v"<<"libvpx-vp9"<<"-crf"<<"25"<<"-b:v"<<"0"<<"-deadline"<<"good"<<"-cpu-used"<<"4"<<"-pix_fmt"<<"yuv420p"<<"-threads"<<"4";
+    else
+        // A new 256-colour palette for each frame avoids a huge buffered
+        // two-pass global palette. Temporal colour flicker is possible.
+        args<<"-filter_complex_threads"<<"1"<<"-filter_complex"<<"split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1:dither=sierra2_4a"
+            <<"-loop"<<(a.loop?"0":"-1");
+    args<<staged;
+    QProcess encoder;encoder.setProcessChannelMode(QProcess::SeparateChannels);
+    encoder.start(ffmpeg,args,QIODevice::ReadWrite);
+    if(!encoder.waitForStarted(5000)){error="Unable to launch FFmpeg: "+encoder.errorString();return false;}
+    QByteArray diagnostics;
+    auto drain=[&]{
+        diagnostics+=encoder.readAllStandardError();if(diagnostics.size()>8192)diagnostics=diagnostics.right(8192);
+        encoder.readAllStandardOutput();
+    };
+    auto abort=[&](const QString &why){
+        if(encoder.state()!=QProcess::NotRunning){encoder.kill();encoder.waitForFinished(5000);}
+        drain();if(error.isEmpty())error=why+(diagnostics.isEmpty()?QString():"\n"+QString::fromUtf8(diagnostics).trimmed());
+        return false;
+    };
+    for(int i=0;i<count;++i){
+        if(!report(i,"Rendering and encoding frames…"))return abort("Export cancelled.");
+        if(encoder.state()==QProcess::NotRunning)return abort("FFmpeg exited before all frames were encoded.");
+        auto frame=renderer(i,error);
+        if(!error.isEmpty()||frame.size()!=o.raster.size)return abort("Unable to render an animation frame.");
+        const auto rgba=frame.convertToFormat(QImage::Format_RGBA8888);
+        if(rgba.isNull()||encoder.write(reinterpret_cast<const char*>(rgba.constBits()),rgba.sizeInBytes())!=rgba.sizeInBytes())
+            return abort("Unable to send a complete frame to FFmpeg.");
+        QElapsedTimer blocked;blocked.start();
+        qint64 remaining=encoder.bytesToWrite();
+        while(encoder.bytesToWrite()>0){
+            if(!report(i,"Encoding frame…"))return abort("Export cancelled.");
+            encoder.waitForBytesWritten(100);drain();
+            if(encoder.state()==QProcess::NotRunning)return abort("FFmpeg failed while encoding.");
+            if(encoder.bytesToWrite()<remaining){remaining=encoder.bytesToWrite();blocked.restart();}
+            if(blocked.elapsed()>120000)return abort("FFmpeg stopped accepting frames.");
+        }
+        drain();
+    }
+    encoder.closeWriteChannel();QElapsedTimer finish;finish.start();
+    while(encoder.state()!=QProcess::NotRunning){
+        if(!report(count,"Finishing animation…"))return abort("Export cancelled.");
+        encoder.waitForFinished(100);drain();
+        if(finish.elapsed()>180000)return abort("FFmpeg did not finish encoding in time.");
+    }
+    drain();
+    if(encoder.exitStatus()!=QProcess::NormalExit||encoder.exitCode()!=0||QFileInfo(staged).size()<=0)
+        return abort("FFmpeg could not create the animation.");
+    return copyAtomic(staged,destination.absoluteFilePath(),progress,count,error);
+}
+
+AnimationExportDialog::AnimationExportDialog(QWidget *parent,const AnimationSettings &settings):QDialog(parent),settings_(settings){
+    setWindowTitle("Export animation");setObjectName("animationExportDialog");
+    auto *outer=new QVBoxLayout(this);auto *form=new QFormLayout;outer->addLayout(form);
+    format=new QComboBox;format->setObjectName("animationExportFormat");
+    format->addItems({"MP4 · H.264 video","WebM · VP9 video","Animated GIF","PNG frame sequence"});
+    form->addRow("Format",format);
+    resolution=new QComboBox;resolution->setObjectName("animationExportResolution");
+    resolution->addItems({"480p · 854 × 480","720p · 1280 × 720","1080p · 1920 × 1080","4K · 3840 × 2160","Square · 1080 × 1080","Custom"});
+    resolution->setCurrentIndex(2);form->addRow("Resolution",resolution);
+    width=new QSpinBox;height=new QSpinBox;width->setObjectName("animationExportWidth");height->setObjectName("animationExportHeight");
+    for(auto *v:{width,height}){v->setRange(64,3840);v->setKeyboardTracking(false);v->setSuffix(" px");}
+    width->setValue(1920);height->setValue(1080);form->addRow("Width",width);form->addRow("Height",height);
+    quality=new QComboBox;quality->setObjectName("animationExportMesh");
+    quality->addItems({"Match editor","Preview (Fast)","High","Ultra"});quality->setCurrentIndex(2);form->addRow("Mesh quality",quality);
+    framing=new QComboBox;framing->addItems({"Fit artwork (fixed framing)","Match current view"});form->addRow("Framing",framing);
+    alpha=new QCheckBox("Transparent background (PNG sequence)");form->addRow(alpha);
+    aa=new QCheckBox("Smooth edges (anti-aliasing)");aa->setChecked(true);form->addRow(aa);
+    summary=new QLabel;summary->setWordWrap(true);outer->addWidget(summary);
+    buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);buttons->button(QDialogButtonBox::Ok)->setText("Export…");outer->addWidget(buttons);
+    connect(buttons,&QDialogButtonBox::accepted,this,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,this,&QDialog::reject);
+    connect(resolution,&QComboBox::currentIndexChanged,this,[this](int i){
+        const QSize sizes[]={{854,480},{1280,720},{1920,1080},{3840,2160},{1080,1080}};
+        if(i>=0&&i<5){const QSignalBlocker a(width),b(height);width->setValue(sizes[i].width());height->setValue(sizes[i].height());}
+        refresh();
+    });
+    connect(format,&QComboBox::currentIndexChanged,this,[this](int i){
+        if(i==int(AnimationFormat::GIF)&&qint64(width->value())*height->value()>qint64(1280)*720)resolution->setCurrentIndex(1);
+        if(i!=int(AnimationFormat::PNGSequence))alpha->setChecked(false);
+        refresh();
+    });
+    for(auto *v:{width,height})connect(v,&QSpinBox::valueChanged,this,[this](int){refresh();});
+    connect(alpha,&QCheckBox::toggled,this,[this](bool){refresh();});refresh();
+}
+AnimationExportOptions AnimationExportDialog::options()const{
+    AnimationExportOptions o;o.format=AnimationFormat(format->currentIndex());o.raster.size={width->value(),height->value()};
+    o.raster.meshQuality=quality->currentIndex()-1;o.raster.transparent=alpha->isChecked();
+    o.raster.antialias=aa->isChecked();o.raster.fit=framing->currentIndex()==0;return o;
+}
+void AnimationExportDialog::refresh(){
+    width->setEnabled(resolution->currentIndex()==5);height->setEnabled(resolution->currentIndex()==5);
+    alpha->setEnabled(format->currentIndex()==int(AnimationFormat::PNGSequence));
+    QString error;const auto o=options();bool ok=validAnimationExport(settings_,o,error);
+    if(ok&&o.format!=AnimationFormat::PNGSequence&&QStandardPaths::findExecutable("ffmpeg").isEmpty()){
+        ok=false;error="FFmpeg is not installed. Install the Linux ffmpeg package or export a PNG sequence.";
+    }
+    const int count=animationExportFrames(settings_);
+    summary->setText(ok?QString("%1 frames · %2 FPS · %3 seconds\nOne cycle, silent export. Preview speed does not affect output.")
+        .arg(count).arg(settings_.fps).arg(double(count)/settings_.fps,0,'f',2):error);
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(ok);
+}

@@ -9,6 +9,7 @@
 #include "style_presets.h"
 #include "project_io.h"
 #include "animation_panel.h"
+#include "animation_export.h"
 #include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -44,6 +45,12 @@
 #include <QCheckBox>
 #include <QFileDialog>
 #include <QLineEdit>
+#include <QInputDialog>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
 #include <QColorDialog>
 #include <QProgressDialog>
 #include <QMessageBox>
@@ -319,13 +326,16 @@ public:
         return width;
     }
     QVector3D angles()const{return {rx,ry,rz};}
-    QVector3D motionOffset;
+    QVector3D motionOffset; // retained for the original rotation QA
+    AnimationSample motionSample;
     QVector3D renderAngles()const{
+        if(motionSample.absolutePose)return motionSample.angles;
         if(motionOffset.isNull())return angles();
         const auto pose=angles()+motionOffset;
         return {std::remainder(pose.x(),360.f),std::remainder(pose.y(),360.f),std::remainder(pose.z(),360.f)};
     }
-    void setMotionOffset(QVector3D offset){motionOffset=offset;update();}
+    void setAnimationSample(const AnimationSample &sample){motionSample=sample;motionOffset=sample.angles;update();}
+    QVector3D motionReference(QVector3D requested)const{return motionSample.absolutePose?QVector3D{}:requested;}
     QVector3D fitAngles()const{return fitReference;}
     void restoreCamera(const NativeProject &p){
         rx=p.angles.x();ry=p.angles.y();rz=p.angles.z();fitReference=p.fitAngles;zoom=p.zoom;panOffset=p.pan;
@@ -368,7 +378,8 @@ public:
                     r.error="The artwork exceeds the requested mesh detail budget. Select High or Match editor explicitly, or simplify the artwork.";return r;
                 }
                 const auto pose=preset?preset->angles:renderAngles();
-                const auto reference=preset||o.fit?pose:fitReference;
+                const auto motion=preset?AnimationSample{}:motionSample;
+                const auto reference=preset?pose:motionReference(o.fit?(motion.active?angles():pose):fitReference);
                 const auto pan=preset||o.fit?QPointF{}:panOffset;
                 const float zoomFactor=preset||o.fit?1.f:zoom;
                 const auto style=preset?preset->look:look();
@@ -405,7 +416,7 @@ public:
                     auto fb=allocate(o.size,requested,o.antialias);
                     if(fb){
                         r.samples=std::max(1,fb->format().samples());
-                        drawScene(exportBuffer,scene,opts,o.size,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg);
+                        drawScene(exportBuffer,scene,opts,o.size,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg,{},{},motion);
                         r.image=fb->toImage(true);
                     }
                 }
@@ -432,7 +443,7 @@ public:
                         for(int x=0;x<o.size.width();x+=tileSize.width()){
                             const QRect tile(QPoint(x,y),tileSize);
                             if(!fb->bind()){r.image={};r.error="Unable to bind an export tile.";return r;}
-                            drawScene(exportBuffer,scene,opts,tileSize*ss,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg,o.size,tile);
+                            drawScene(exportBuffer,scene,opts,tileSize*ss,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg,o.size,tile,motion);
                             // The shader writes premultiplied RGB and alpha.
                             // Downsample within the *same output pixel*, not
                             // across tile boundaries or in straight alpha.
@@ -850,7 +861,8 @@ uniform bool transparentOutput;
 out vec4 FragColor;
 // SHADOW_HELPER
 void main(){
-  vec3 p=(inverseProjection*vec4(ndc,0.0,1.0)).xyz;p.z=receiverZ;
+  vec4 h=inverseProjection*vec4(ndc,0.0,1.0);
+  vec3 p=h.xyz/max(h.w,0.00001);p.z=receiverZ;
   float a=shadowCoverage((receiverMatrix*vec4(p,1.0)).xyz,.0002)*shadowOpacity;
   FragColor=transparentOutput?vec4(shadowTint*a,a):vec4(mix(canvasColour(),shadowTint,a),1.0);
 }
@@ -898,7 +910,7 @@ void main(){
         if(!prepareBackground(bg)){
             bg.mode=BackgroundMode::Solid;qWarning()<<"Background image unavailable; using solid preview";
         }
-        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,renderAngles(),look(),lighting,panOffset,bg);
+        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,motionReference(fitReference),renderAngles(),look(),lighting,panOffset,bg,{},{},motionSample);
         if(textOverlay&&showTextCursor)textOverlay->update();
     }
     void resizeEvent(QResizeEvent *e) override{
@@ -1057,13 +1069,13 @@ private:
         std::vector<ScreenCell> cells;
         if(dirty||cached.cursorCells.empty()||width()<=0||height()<=0)return cells;
         const qreal dpr=devicePixelRatioF();
-        const auto frame=makeCameraFrame(cached.minCorner,cached.maxCorner,renderAngles(),fitReference,
+        const auto frame=makeCameraFrame(cached.minCorner,cached.maxCorner,renderAngles(),motionReference(fitReference),
             QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,panOffset,lighting.reflection);
         const float face=frame.model.mapVector(QVector3D(0,0,1)).z();
         // Edge-on projected cells collapse; leave the artwork orbitable.
         // Text on a solid board/button is not editable from its hidden rear.
         if(std::abs(face)<.075f||(face<0&&(geometry.design.mode==DesignMode::Board||geometry.design.mode==DesignMode::Button)))return cells;
-        const auto mvp=frame.projection*frame.model;
+        const auto mvp=animationProjection(motionSample)*frame.projection*frame.model;
         auto point=[&](float x,float y,float z){
             const auto ndc=mvp.map(QVector3D(x,y,z));
             return QPointF((ndc.x()+1)*width()*.5,(1-ndc.y())*height()*.5);
@@ -1343,7 +1355,7 @@ private:
         const bool ok=target.size()==bytes;
         target.release();return ok;
     }
-    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan,const BackgroundSettings &bg,QSize fullOutput={},QRect tile={}){
+    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan,const BackgroundSettings &bg,QSize fullOutput={},QRect tile={},const AnimationSample &motion={}){
         glViewport(0,0,pixels.width(),pixels.height());
         // Qt's widget compositor and screenshot capture may leave state behind.
         // Establish the same drawing state for the viewport and all offscreen exports.
@@ -1363,7 +1375,8 @@ private:
         if(scene.count<=0){glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);return;}
         const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,fullOutput.isValid()?fullOutput:pixels,viewZoom,pan,rig.reflection);
         if(!target.bind())return;
-        const auto projection=tile.isValid()?exportTileProjection(fullOutput,tile)*frame.projection:frame.projection;
+        const auto posedProjection=animationProjection(motion)*frame.projection;
+        const auto projection=tile.isValid()?exportTileProjection(fullOutput,tile)*posedProjection:posedProjection;
         if(shadowReady&&rig.shadows.backdrop){
             glDisable(GL_DEPTH_TEST);
             glDisableVertexAttribArray(0);glDisableVertexAttribArray(1);glDisableVertexAttribArray(2);
@@ -1504,7 +1517,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev1.2");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev2");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -1541,6 +1554,9 @@ public:
         auto *exportAction=file->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),"Export image…");
         exportAction->setShortcut(QKeySequence("Ctrl+Shift+E"));
         connect(exportAction,&QAction::triggered,this,[this]{exportArtwork();});
+        auto *exportMotion=file->addAction(style()->standardIcon(QStyle::SP_MediaPlay),"Export animation…");
+        exportMotion->setObjectName("exportAnimationAction");exportMotion->setShortcut(QKeySequence("Ctrl+Shift+A"));
+        connect(exportMotion,&QAction::triggered,this,[this]{exportAnimation();});
         file->addSeparator();auto *quit=file->addAction("Quit");quit->setShortcut(QKeySequence::Quit);connect(quit,&QAction::triggered,this,&QWidget::close);
         auto *editMenu=menuBar()->addMenu("&Edit");
         undoAction=editMenu->addAction(QIcon::fromTheme("edit-undo"),"&Undo");
@@ -1574,7 +1590,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev1.2 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev2 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -2315,9 +2331,13 @@ public:
         connect(animatePlay,&QAction::triggered,this,[this]{animationDock->show();animationPanel->play();});
         connect(animatePause,&QAction::triggered,this,[this]{animationPanel->pause();});
         connect(animateStop,&QAction::triggered,this,[this]{animationPanel->stop();});
-        commands->addAction(animationAction);
+        commands->addAction(animationAction);commands->addAction(exportMotion);
+        animationMenu->addSeparator();animationMenu->addAction(exportMotion);
+        auto *togglePreview=animationMenu->addAction("Play / pause preview");togglePreview->setShortcut(QKeySequence("Ctrl+Space"));
+        connect(togglePreview,&QAction::triggered,this,[this]{animationDock->show();if(animationPanel->playing())animationPanel->pause();else animationPanel->play();});
         animationPanel->settingsChanged=[this]{queueHistoryCheckpoint();};
-        animationPanel->poseChanged=[this](QVector3D offset){view->setMotionOffset(offset);};
+        animationPanel->poseChanged=[this](AnimationSample sample){view->setAnimationSample(sample);};
+        animationPanel->exportRequested=[this]{exportAnimation();};
         connect(animationDock,&QDockWidget::visibilityChanged,this,[this](bool on){if(!on)animationPanel->stop();});
         selectInspector(2);
         statusBar()->showMessage("Development preview • OpenGL 3.3");
@@ -3703,6 +3723,110 @@ public:
         qInfo()<<"Animation workspace QA passed: real frame rendering with texture, lights, frame, shadow, reflection and AO; deterministic scrub, controls, undo/redo, playback, pause, stop, hide, portable save and new.";
         return true;
     }
+    bool checkAnimationExportWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Animation export QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto state=[&]{return nativeProjectState(captureProject());};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output");
+        resize(1700,1000);
+        auto p=captureProject();p.text="RBSB 3D MAKER\nNEW HORIZONS\nCreate. Explore. Imagine.\nYour next great design starts here.";
+        p.geometry.design=DesignSettings{};p.geometry.runs.clear();p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        const auto lines=p.text.split('\n');int offset=0;
+        for(int i=0;i<lines.size();++i){
+            p.geometry.runs.push_back({offset,int(lines[i].size()),p.font.family(),i==0?100:i==1?65:42,true,false});
+            offset+=lines[i].size()+1;
+        }
+        p.geometry.quality=MeshQuality::Preview;p.geometry.depth=.045f;p.geometry.bevelWidth=.008f;
+        p.angles=p.fitAngles={0,0,0};p.pan={};p.zoom=1;
+        p.look.front=QColor("#76d6e4");p.look.sides=QColor("#306079");p.look.bevel=QColor("#a1dfeb");
+        p.look.background=QColor("#080d17");p.look.finish=SurfaceFinish::SatinMetal;
+        p.backdrop.mode=BackgroundMode::Radial;p.backdrop.secondary=QColor("#1a3148");
+        p.lighting=defaultLighting();p.animation=AnimationSettings{};
+        applyNativeState(p);settle();resetHistory();animationDock->show();settle();
+        auto *templates=animationPanel->findChild<QComboBox*>("animationPresets");
+        auto *timeline=animationPanel->findChild<QSlider*>("animationTimeline");
+        auto *first=animationPanel->findChild<QPushButton*>("animationFirst");
+        auto *last=animationPanel->findChild<QPushButton*>("animationLast");
+        auto *exportButton=animationPanel->findChild<QPushButton*>("animationExport");
+        auto *duration=animationPanel->findChild<QDoubleSpinBox*>("animationDuration");
+        auto *fps=animationPanel->findChild<QSpinBox*>("animationFPS");
+        auto *strength=animationPanel->findChild<QSpinBox*>("animationStrength");
+        auto *ease=animationPanel->findChild<QComboBox*>("animationEasing");
+        if(!templates||!timeline||!first||!last||!exportButton||!duration||!fps||!strength||!ease||templates->count()!=animationPresets().size()+1)
+            return fail("new template and transport controls");
+        const auto before=state();const int preset=templates->findText("Perspective title crawl");
+        if(preset<=0)return fail("crawl template");
+        templates->setCurrentIndex(preset);QMetaObject::invokeMethod(templates,"activated",Qt::DirectConnection,Q_ARG(int,preset));settle();checkpointHistory();
+        const auto chosen=state();
+        if(chosen==before||animationPanel->settings().mode!=MotionMode::PerspectiveCrawl||!exportButton->isEnabled()||
+           view->text!=p.text||view->angles()!=p.angles||!strength->isEnabled())return fail("template applies motion only");
+        stepHistory(-1);settle();if(state()!=before)return fail("template undo");
+        stepHistory(1);settle();if(state()!=chosen)return fail("template redo");
+        last->click();settle();if(animationPanel->frame()!=animationIntervals(animationPanel->settings()))return fail("jump last");
+        first->click();settle();if(animationPanel->frame()!=0||!animationPanel->previewing())return fail("jump first");
+        RasterOptions preview;preview.size={640,360};preview.transparent=true;preview.fit=true;preview.meshQuality=0;
+        auto measure=[](const QImage &img){
+            qint64 pixels=0,ys=0;
+            for(int y=0;y<img.height();y+=2)for(int x=0;x<img.width();x+=2){
+                if(qAlpha(img.pixel(x,y))>127){++pixels;ys+=y;}
+            }
+            return QPointF(double(pixels),pixels?double(ys)/pixels:0);
+        };
+        timeline->setValue(120);settle();const auto early=view->renderExport(preview).image;
+        timeline->setValue(240);settle();const auto later=view->renderExport(preview).image;
+        const auto a=measure(early),b=measure(later);
+        if(early.isNull()||later.isNull()||a.x()<100||b.x()<40||a.x()<=b.x()||a.y()<=b.y()||
+           view->angles()!=p.angles||state()!=chosen)return fail("real perspective crawl must rise and recede");
+        if(!early.save(path("crawl-early.png"))||!later.save(path("crawl-later.png")))return fail("crawl evidence");
+        timeline->setValue(180);settle();if(!grab().save(path("animation-templates-workspace.png")))return fail("workspace evidence");
+        const auto file=path("opening-title.rbsb3d");
+        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=chosen||animationPanel->previewing())return fail("portable crawl preset");
+        // Use a short cycle to exercise actual encoders without producing a
+        // giant CI artifact. Preview speed intentionally differs from FPS.
+        duration->setValue(1);fps->setValue(6);settle();checkpointHistory();
+        const auto clip=animationPanel->settings();const auto clipState=state();
+        timeline->setValue(3);settle();const auto previewSample=view->motionSample;
+        AnimationExportDialog optionsDialog(this,clip);optionsDialog.show();settle();
+        if(!optionsDialog.grab().save(path("animation-export-dialog.png")))return fail("export dialog evidence");
+        optionsDialog.close();settle();
+        const auto ffprobe=QStandardPaths::findExecutable("ffprobe");if(ffprobe.isEmpty())return fail("FFprobe missing");
+        auto checkVideo=[&](const QString &output){
+            QProcess probe;probe.start(ffprobe,{"-v","error","-count_frames","-select_streams","v:0","-show_entries","stream=width,height,nb_read_frames","-of","json",output});
+            if(!probe.waitForStarted(5000)||!probe.waitForFinished(30000)||probe.exitCode()!=0)return false;
+            const auto streams=QJsonDocument::fromJson(probe.readAllStandardOutput()).object().value("streams").toArray();
+            if(streams.size()!=1)return false;
+            const auto stream=streams[0].toObject();
+            return stream.value("width").toInt()==320&&stream.value("height").toInt()==180&&
+                stream.value("nb_read_frames").toString().toInt()==animationExportFrames(clip);
+        };
+        QString error;AnimationExportOptions o;o.raster.size={320,180};o.raster.meshQuality=0;
+        for(auto f:{AnimationFormat::MP4,AnimationFormat::WebM,AnimationFormat::GIF}){
+            o.format=f;const auto output=path("title-crawl."+animationExtension(f));
+            if(!renderAnimationTo(output,clip,o,{},error)||!checkVideo(output))return fail("encoded "+animationExtension(f)+": "+error);
+        }
+        o.format=AnimationFormat::PNGSequence;o.raster.transparent=true;
+        const auto frames=path("png-frames");
+        if(!renderAnimationTo(frames,clip,o,{},error)||QDir(frames).entryList({"*.png"},QDir::Files).size()!=animationExportFrames(clip))
+            return fail("PNG frame sequence: "+error);
+        const QImage middle(QDir(frames).filePath("frame-000004.png"));
+        if(middle.size()!=o.raster.size||!middle.hasAlphaChannel()||qAlpha(middle.pixel(0,0))!=0||measure(middle).x()<40)
+            return fail("transparent rendered PNG sequence");
+        const auto cancelled=path("cancelled-frames");
+        if(renderAnimationTo(cancelled,clip,o,[](int n,int,const QString &){return n<1;},error)||QFileInfo::exists(cancelled)||error!="Export cancelled.")
+            return fail("cancelled PNG sequence leaves no target");
+        o.format=AnimationFormat::MP4;o.raster.transparent=false;
+        const auto previous=path("preserved.mp4");QFile sentinel(previous);
+        if(!sentinel.open(QIODevice::WriteOnly)||sentinel.write("previous")!=8)return fail("sentinel");sentinel.close();
+        if(renderAnimationTo(previous,clip,o,[](int n,int,const QString &){return n<1;},error)||error!="Export cancelled."||
+           !sentinel.open(QIODevice::ReadOnly)||sentinel.readAll()!="previous")return fail("cancelled video preserves existing output");
+        sentinel.close();QFile::remove(previous);
+        if(state()!=clipState||animationPanel->frame()!=3||view->motionSample.angles!=previewSample.angles||
+           view->motionSample.x!=previewSample.x||view->motionSample.y!=previewSample.y||view->motionSample.scale!=previewSample.scale)
+            return fail("export mutated document or preview");
+        qInfo()<<"Animation export workspace QA passed: 25 templates, real receding title crawl, first/last, undo/redo, portable projects, MP4/WebM/GIF frame counts, transparent PNG sequence, cancellation and preview preservation.";
+        return true;
+    }
     bool checkSvgSizingWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"SVG sizing workspace QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -4997,7 +5121,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev1.2 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev2 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -5335,6 +5459,62 @@ private:
         view->rx=p.angles.x();view->ry=p.angles.y();view->rz=p.angles.z();view->fit();
         refreshStyleControls();syncText();
         statusBar()->showMessage("Template applied: "+p.name,3000);
+    }
+    bool renderAnimationTo(const QString &path,const AnimationSettings &settings,const AnimationExportOptions &options,
+                           const AnimationExportProgress &progress,QString &error){
+        if(!view->ready){error="The graphics engine is not ready.";return false;}
+        // Export operates on transient sampled poses, never on the native
+        // project state, undo history, camera controls or preview playhead.
+        const auto previous=view->motionSample;
+        struct RestorePose {Viewport *viewport;AnimationSample sample;~RestorePose(){viewport->setAnimationSample(sample);}} restore{view,previous};
+        return writeAnimation(path,settings,options,[&](int frame,QString &reason){
+            view->setAnimationSample(animationSample(settings,frame));
+            const auto result=view->renderExport(options.raster);
+            reason=result.error;return result.image;
+        },progress,error);
+    }
+    void exportAnimation(){
+        if(!animationPanel||!view->ready){QMessageBox::warning(this,"Export animation","The graphics engine is not ready.");return;}
+        animationDock->show();animationPanel->pause();
+        const auto settings=animationPanel->settings();
+        if(settings.mode==MotionMode::None){
+            QMessageBox::information(this,"Export animation","Choose an animation template or motion in the Animation timeline first.");return;
+        }
+        AnimationExportDialog dialog(this,settings);if(dialog.exec()!=QDialog::Accepted)return;
+        const auto options=dialog.options();QString path;
+        if(options.format==AnimationFormat::PNGSequence){
+            const auto parent=QFileDialog::getExistingDirectory(this,"Choose a parent folder for the PNG sequence",QDir::homePath());
+            if(parent.isEmpty())return;
+            bool accepted=false;
+            const auto name=QInputDialog::getText(this,"PNG sequence","New folder name:",QLineEdit::Normal,"RBSB-frames",&accepted).trimmed();
+            if(!accepted)return;
+            if(name.isEmpty()||name=="."||name==".."||name.contains('/')||name.contains('\\')){
+                QMessageBox::warning(this,"Export animation","Enter a simple new folder name.");return;
+            }
+            path=QDir(parent).filePath(name);
+        }else{
+            QFileDialog save(this,"Save animation",QDir::homePath(),animationFormatFilter(options.format));
+            save.setAcceptMode(QFileDialog::AcceptSave);save.setFileMode(QFileDialog::AnyFile);
+            save.setDefaultSuffix(animationExtension(options.format));save.selectFile("RBSB-animation."+animationExtension(options.format));
+            if(save.exec()!=QDialog::Accepted||save.selectedFiles().isEmpty())return;
+            path=save.selectedFiles().first();
+        }
+        QString error;const int count=animationExportFrames(settings);
+        QProgressDialog progress("Rendering animation…","Cancel",0,count,this);
+        progress.setWindowTitle("Export animation");progress.setWindowModality(Qt::ApplicationModal);
+        progress.setMinimumDuration(0);progress.setAutoClose(false);progress.setAutoReset(false);progress.show();
+        const bool ok=renderAnimationTo(path,settings,options,[&](int frame,int total,const QString &message){
+            progress.setLabelText(QString("%1\nFrame %2 / %3").arg(message).arg(frame).arg(total));
+            if(progress.value()!=frame)progress.setValue(frame);
+            QApplication::processEvents();return !progress.wasCanceled();
+        },error);
+        progress.close();
+        if(!ok){
+            if(error=="Export cancelled.")statusBar()->showMessage("Animation export cancelled; no partial output saved.",5000);
+            else QMessageBox::warning(this,"Animation export failed",error.isEmpty()?"Unable to render the animation.":error);
+            return;
+        }
+        statusBar()->showMessage(QString("Exported %1 · %2 frames · %3 FPS").arg(QFileInfo(path).fileName()).arg(count).arg(settings.fps),12000);
     }
     void exportArtwork(){
         // Freeze a displayed animation frame through the modal export dialogs.
@@ -5874,7 +6054,9 @@ int main(int argc,char **argv){
     if(args.contains("--shadow-smoke")){
         const int i=args.indexOf("--shadow-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkShadowWorkspace(args.value(i+1))?0:21);});
     }
-    if(args.contains("--animation-smoke")){
+    if(args.contains("--animation-export-smoke")){
+        const int i=args.indexOf("--animation-export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAnimationExportWorkspace(args.value(i+1))?0:31);});
+    }else if(args.contains("--animation-smoke")){
         const int i=args.indexOf("--animation-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAnimationWorkspace(args.value(i+1))?0:29);});
         return app.exec();
     }

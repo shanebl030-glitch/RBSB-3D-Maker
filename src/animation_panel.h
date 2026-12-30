@@ -15,7 +15,8 @@ class AnimationPanel final:public QWidget{
 public:
     explicit AnimationPanel(QWidget *parent=nullptr);
     std::function<void()> settingsChanged;
-    std::function<void(QVector3D)> poseChanged;
+    std::function<void(AnimationSample)> poseChanged;
+    std::function<void()> exportRequested;
     const AnimationSettings &settings()const{return settings_;}
     void setSettings(const AnimationSettings &s);
     void play();
@@ -27,17 +28,18 @@ public:
     bool previewing()const{return preview_;}
 private:
     AnimationSettings settings_;
-    QComboBox *mode=nullptr;
+    QComboBox *mode=nullptr,*presets=nullptr,*easing=nullptr;
     QDoubleSpinBox *duration=nullptr;
-    QSpinBox *fps=nullptr,*start=nullptr,*end=nullptr,*speed=nullptr;
+    QSpinBox *fps=nullptr,*start=nullptr,*end=nullptr,*speed=nullptr,*strength=nullptr;
     QCheckBox *loop=nullptr;
     QSlider *timeline=nullptr;
-    QPushButton *playButton=nullptr,*pauseButton=nullptr,*stopButton=nullptr,*prevButton=nullptr,*nextButton=nullptr;
+    QPushButton *playButton=nullptr,*pauseButton=nullptr,*stopButton=nullptr,*prevButton=nullptr,*nextButton=nullptr,*firstButton=nullptr,*lastButton=nullptr,*exportButton=nullptr;
     QLabel *readout=nullptr;
     QTimer *timer=nullptr;
     QElapsedTimer elapsed;
     int frame_=0,origin_=0;
     bool preview_=false,syncing=false;
+    void applyPreset(int index);
     void readSettings();
     void syncControls();
     void refreshTransport();
