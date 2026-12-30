@@ -45,11 +45,20 @@ struct ReflectionSettings {
         return enabled==o.enabled&&opacity==o.opacity&&length==o.length&&gap==o.gap&&fade==o.fade;
     }
 };
+// Depth/normal-based contact shading, independent of cast shadows.
+struct AmbientOcclusionSettings {
+    bool enabled=false;
+    int strength=75,radius=25;
+    bool operator==(const AmbientOcclusionSettings &o)const{
+        return enabled==o.enabled&&strength==o.strength&&radius==o.radius;
+    }
+};
 struct LightingRig {
     std::array<DirectionalLight,3> lights;
     float ambient=.22f;
     ShadowSettings shadows;
     ReflectionSettings reflection;
+    AmbientOcclusionSettings occlusion;
 };
 inline LightingRig defaultLighting(){
     LightingRig r;
@@ -59,7 +68,7 @@ inline LightingRig defaultLighting(){
     return r;
 }
 inline bool sameLighting(const LightingRig &a,const LightingRig &b){
-    if(a.ambient!=b.ambient||!(a.shadows==b.shadows)||!(a.reflection==b.reflection))return false;
+    if(a.ambient!=b.ambient||!(a.shadows==b.shadows)||!(a.reflection==b.reflection)||!(a.occlusion==b.occlusion))return false;
     for(size_t i=0;i<a.lights.size();++i){
         const auto &x=a.lights[i],&y=b.lights[i];
         if(x.azimuth!=y.azimuth||x.elevation!=y.elevation||x.intensity!=y.intensity||x.colour!=y.colour||x.enabled!=y.enabled)return false;

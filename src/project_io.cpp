@@ -12,7 +12,7 @@
 #include <algorithm>
 
 namespace {
-constexpr int MaxBytes=48*1024*1024, MaxTextUnits=20000, FormatVersion=9;
+constexpr int MaxBytes=48*1024*1024, MaxTextUnits=20000, FormatVersion=10;
 const QString FormatId="RBSB-3D-Maker";
 QJsonValue rgba(const QColor &colour){
     if(!colour.isValid())return QJsonValue(QJsonValue::Null);
@@ -185,8 +185,9 @@ static QByteArray serializeProject(const NativeProject &p,bool embedAssets){
     const auto tinted=[](const TextureSet &set){return std::any_of(set.begin(),set.end(),[](const auto &t){return t.tint;});};
     const bool newer=selectionTextures||tinted(l.textures)||tinted(g.design.textures);
     const bool hasReflection=!(p.lighting.reflection==ReflectionSettings{});
+    const bool hasOcclusion=!(p.lighting.occlusion==AmbientOcclusionSettings{});
     QJsonObject root{
-        {"format",FormatId},{"version",hasReflection?FormatVersion:newer?8:p.lighting.shadows==ShadowSettings{}?(int(g.design.shape)<4?5:6):7},{"text",p.text},
+        {"format",FormatId},{"version",hasOcclusion?FormatVersion:hasReflection?9:newer?8:p.lighting.shadows==ShadowSettings{}?(int(g.design.shape)<4?5:6):7},{"text",p.text},
         {"font",QJsonObject{{"family",p.font.family()},{"weight",int(p.font.weight())},{"italic",p.font.italic()}}},
         {"geometry",QJsonObject{{"depth",double(g.depth)},{"bevelWidth",double(g.bevelWidth)},{"profile",g.profile},
             {"tracking",double(g.tracking)},{"lineSpacing",double(g.lineSpacing)},{"align",int(g.align)},{"quality",int(g.quality)},{"runs",runs}}},
@@ -201,7 +202,7 @@ static QByteArray serializeProject(const NativeProject &p,bool embedAssets){
         {"camera",QJsonObject{{"angles",vector3(p.angles)},{"fitAngles",vector3(p.fitAngles)},{"zoom",double(p.zoom)},
             {"pan",QJsonArray{p.pan.x(),p.pan.y()}}}}
     };
-    if(newer||hasReflection)root["selectedTextureAssets"]=assets;
+    if(newer||hasReflection||hasOcclusion)root["selectedTextureAssets"]=assets;
     const auto &sh=p.lighting.shadows;
     if(!(sh==ShadowSettings{}))root["shadows"]=QJsonObject{
         {"enabled",sh.enabled},{"backdrop",sh.backdrop},{"opacity",sh.opacity},{"softness",sh.softness},
@@ -209,6 +210,10 @@ static QByteArray serializeProject(const NativeProject &p,bool embedAssets){
     if(hasReflection){
         const auto &r=p.lighting.reflection;
         root["reflection"]=QJsonObject{{"enabled",r.enabled},{"opacity",r.opacity},{"length",r.length},{"gap",r.gap},{"fade",r.fade}};
+    }
+    if(hasOcclusion){
+        const auto &a=p.lighting.occlusion;
+        root["occlusion"]=QJsonObject{{"enabled",a.enabled},{"strength",a.strength},{"radius",a.radius}};
     }
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }
@@ -224,7 +229,7 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
     const auto root=doc.object();
     if(root.value("format").toString()!=FormatId){error="Not an RBSB 3D Maker project.";return false;}
     const auto version=root.value("version");
-    if(!version.isDouble()||(version.toDouble()!=1&&version.toDouble()!=2&&version.toDouble()!=3&&version.toDouble()!=4&&version.toDouble()!=5&&version.toDouble()!=6&&version.toDouble()!=7&&version.toDouble()!=8&&version.toDouble()!=FormatVersion)){
+    if(!version.isDouble()||(version.toDouble()!=1&&version.toDouble()!=2&&version.toDouble()!=3&&version.toDouble()!=4&&version.toDouble()!=5&&version.toDouble()!=6&&version.toDouble()!=7&&version.toDouble()!=8&&version.toDouble()!=9&&version.toDouble()!=FormatVersion)){
         error="Unsupported RBSB project version. Open it with a compatible version of RBSB 3D Maker.";return false;
     }
     Reader r;NativeProject p;
@@ -334,7 +339,7 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
         v.elevation=r.integer(sh.value("elevation"),"shadows.elevation",-75,75);
         v.colour=r.colour(sh.value("colour"),"shadows.colour");
     }
-    if(version.toInt()>=9){
+    if(version.toInt()==9||(version.toInt()>=10&&root.contains("reflection"))){
         const auto refl=r.object(root.value("reflection"),"reflection");
         auto &v=p.lighting.reflection;
         v.enabled=r.boolean(refl.value("enabled"),"reflection.enabled");
@@ -342,6 +347,13 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
         v.length=r.integer(refl.value("length"),"reflection.length",10,100);
         v.gap=r.integer(refl.value("gap"),"reflection.gap",0,30);
         v.fade=r.integer(refl.value("fade"),"reflection.fade",0,100);
+    }
+    if(version.toInt()>=10){
+        const auto ao=r.object(root.value("occlusion"),"occlusion");
+        auto &v=p.lighting.occlusion;
+        v.enabled=r.boolean(ao.value("enabled"),"occlusion.enabled");
+        v.strength=r.integer(ao.value("strength"),"occlusion.strength",0,100);
+        v.radius=r.integer(ao.value("radius"),"occlusion.radius",2,60);
     }
     const auto camera=r.object(root.value("camera"),"camera");
     p.angles=r.angles(camera.value("angles"),"camera.angles");p.fitAngles=r.angles(camera.value("fitAngles"),"camera.fitAngles");
@@ -410,7 +422,7 @@ int nativeProjectTest(){
         NativeProject previous=p;QString reason;
         return !decodeNativeProject(bad,previous,reason)&&!reason.isEmpty()&&encodeNativeProject(previous)==bytes;
     };
-    auto changed=root;changed["version"]=10;
+    auto changed=root;changed["version"]=11;
     if(!reject(QJsonDocument(changed).toJson())||!reject(bytes.left(bytes.size()/2))||!reject("{}")||
        !reject(QByteArray(MaxBytes+1,'x')))return fail("corrupt/foreign/future/oversized input");
     auto shadowed=p;shadowed.lighting.shadows={true,false,78,54,35,42,-21,QColor("#302544")};
@@ -453,6 +465,18 @@ int nativeProjectTest(){
     if(!reject(QJsonDocument(reflectedRoot).toJson())||
        !decodeNativeProject(shadowBytes,restored,error)||!(restored.lighting.reflection==ReflectionSettings{}))
         return fail("reflection bounds and legacy defaults");
+    auto occluded=reflecting;occluded.lighting.occlusion={true,86,44};
+    const auto aoBytes=encodeNativeProject(occluded);
+    auto aoRoot=QJsonDocument::fromJson(aoBytes).object();
+    if(aoRoot.value("version").toInt()!=10||!decodeNativeProject(aoBytes,restored,error)||
+       !(restored.lighting.occlusion==occluded.lighting.occlusion)||encodeNativeProject(restored)!=aoBytes)
+        return fail("schema ten occlusion with shadows, reflection and selected textures: "+error);
+    auto aoOnly=p;aoOnly.lighting.occlusion={true,70,30};const auto aoOnlyBytes=encodeNativeProject(aoOnly);
+    if(!decodeNativeProject(aoOnlyBytes,restored,error)||encodeNativeProject(restored)!=aoOnlyBytes||
+       !(restored.lighting.reflection==ReflectionSettings{}))return fail("occlusion alone without reflection or selection textures");
+    auto invalidAo=aoRoot.value("occlusion").toObject();invalidAo["radius"]=61;aoRoot["occlusion"]=invalidAo;
+    if(!reject(QJsonDocument(aoRoot).toJson())||!decodeNativeProject(reflectionBytes,restored,error)||
+       !(restored.lighting.occlusion==AmbientOcclusionSettings{}))return fail("occlusion range and schema nine compatibility");
     auto broken=selectedRoot;broken["selectedTextureAssets"]=QJsonObject{};
     if(!reject(QJsonDocument(broken).toJson()))return fail("missing selected texture asset");
     auto tintOnly=p;tintOnly.look.textures[0].tint=true;

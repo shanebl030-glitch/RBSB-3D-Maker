@@ -4,6 +4,7 @@
 #include "colour_inspector.h"
 #include "image_export.h"
 #include "camera.h"
+#include "ambient_occlusion.h"
 #include "style_presets.h"
 #include "project_io.h"
 #include <QApplication>
@@ -214,7 +215,7 @@ public:
     }
     ~Viewport() override {
         if(ready && context() && context()->isValid()) {
-            makeCurrent(); glDeleteTextures(2*TextureCount,textureIds.data()); for(const auto &t:gpuTextures)glDeleteTextures(1,&t.id); glDeleteTextures(1,&shadowTexture); glDeleteFramebuffers(1,&shadowFbo); depthProgram.removeAllShaders(); backdropProgram.removeAllShaders(); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
+            makeCurrent(); glDeleteTextures(2*TextureCount,textureIds.data()); for(const auto &t:gpuTextures)glDeleteTextures(1,&t.id); glDeleteTextures(1,&shadowTexture); glDeleteFramebuffers(1,&shadowFbo); depthProgram.removeAllShaders(); backdropProgram.removeAllShaders(); ambientOcclusion.destroy(); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
         }
     }
     void rebuild(){dirty=true;update();}
@@ -293,6 +294,9 @@ public:
                 const auto rig=preset?preset->lighting:lighting;
                 if(!prepareShadowMap(exportBuffer,scene,pose,rig.shadows,4096)){
                     r.error="Unable to allocate the shadow map. Disable cast shadows or try another graphics driver.";return r;
+                }
+                if(!ambientOcclusion.prepare(exportBuffer,scene.count,scene.minCorner,scene.maxCorner,pose,scene.version,rig.occlusion,2048)){
+                    r.error="Unable to allocate the ambient occlusion buffers. Disable ambient occlusion or try another graphics driver.";return r;
                 }
                 auto allocate=[&](QSize size,int requested,bool requireMSAA){
                     std::unique_ptr<QOpenGLFramebufferObject> fb;
@@ -498,6 +502,7 @@ uniform bool shadowsEnabled;
 uniform mat4 shadowMatrix;
 uniform vec3 shadowDirection;
 // SHADOW_HELPER
+// AO_HELPER
 out vec4 FragColor;
 float softBand(float x,float center,float width){
     float d=(x-center)/width;return exp(-d*d);
@@ -715,6 +720,9 @@ if(finish!=0){
     }
 }
 c=clamp(c,0.0,1.0);
+// The depth/normal contact estimate is independent of the directional
+// light, background, alpha and the decorative mirror. It only darkens RGB.
+if(aoEnabled)c*=1.0-contactOcclusion(localPosition);
 if(shadowsEnabled){
     vec3 lightClip=(shadowMatrix*vec4(localPosition,1.0)).xyz;
     // Slope bias limits self-shadowing artifacts along shallow bevels.
@@ -734,7 +742,7 @@ else FragColor=vec4(mix(background,c,alpha),1.0);
 }
 )";
         if(!program.addShaderFromSourceCode(QOpenGLShader::Vertex,vs) ||
-           !program.addShaderFromSourceCode(QOpenGLShader::Fragment,QByteArray(fs).replace("// SHADOW_HELPER",shadowGLSL)) || !program.link()){
+           !program.addShaderFromSourceCode(QOpenGLShader::Fragment,QByteArray(fs).replace("// SHADOW_HELPER",shadowGLSL).replace("// AO_HELPER",AmbientOcclusionRenderer::materialGLSL())) || !program.link()){
             failure=program.log();return;
         }
         const char *depthVS=R"(#version 330 core
@@ -768,6 +776,7 @@ void main(){
            !backdropProgram.addShaderFromSourceCode(QOpenGLShader::Fragment,backdropFS)||!backdropProgram.link()){
             failure=depthProgram.log()+backdropProgram.log();return;
         }
+        QString aoError;if(!ambientOcclusion.initialize(aoError))qWarning()<<"Ambient occlusion unavailable:"<<aoError;
         if(!vao.create() || !buffer.create()){failure="Could not allocate OpenGL buffers";return;}
         glGenTextures(2*TextureCount,textureIds.data());
         for(int i=0;i<2*TextureCount;++i){
@@ -793,6 +802,8 @@ void main(){
         const qreal dpr=devicePixelRatioF();
         if(!prepareShadowMap(buffer,cached,angles(),lighting.shadows,1024))
             qWarning()<<"Shadow framebuffer unavailable; showing unshadowed preview";
+        if(!ambientOcclusion.prepare(buffer,cached.count,cached.minCorner,cached.maxCorner,angles(),cached.version,lighting.occlusion,1024))
+            qWarning()<<"Ambient occlusion buffers unavailable; showing unoccluded preview";
         drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting,panOffset);
         if(textOverlay&&showTextCursor)textOverlay->update();
     }
@@ -934,6 +945,7 @@ private:
         }
     }
     struct SceneGeometry{
+        quint64 version=0;
         int count=0;
         float effectiveWidth=0;
         MeshQuality quality=MeshQuality::High;
@@ -1172,11 +1184,13 @@ private:
         glActiveTexture(GL_TEXTURE0);
     }
     SceneGeometry cached;
+    quint64 geometryVersion=0;
+    AmbientOcclusionRenderer ambientOcclusion;
     QVector3D fitReference{15,-25,0};
     QPointF last;
     bool uploadMesh(QOpenGLBuffer &target,const MeshOptions &options,SceneGeometry &scene,const QString &wording,const QFont &typeface,bool includeCursor=false){
         const auto mesh=makeTextMesh(wording,typeface,options,includeCursor);
-        scene=SceneGeometry{};
+        scene=SceneGeometry{};scene.version=++geometryVersion;
         if(mesh.vertices.size()>size_t(std::numeric_limits<int>::max()/sizeof(Vertex)))return false;
         scene.count=int(mesh.vertices.size());scene.effectiveWidth=mesh.effectiveBevel;
         scene.quality=mesh.effectiveQuality;scene.outlineVertices=mesh.outlineVertices;scene.batches=mesh.batches;scene.cursorCells=mesh.cursorCells;
@@ -1220,6 +1234,7 @@ private:
         }
         program.bind();
         bindShadowUniforms(program,rig.shadows);
+        ambientOcclusion.bind(program,rig.occlusion);
         program.setUniformValue("shadowsEnabled",shadowReady);
         program.setUniformValue("shadowMatrix",shadowMatrix);
         program.setUniformValue("shadowDirection",rig.shadows.direction());
@@ -1311,7 +1326,7 @@ private:
         }
         program.setUniformValue("mvp",projection*frame.model);
         drawBatches();
-        unbindSurfaceTextures();glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);program.release();target.release();
+        unbindSurfaceTextures();ambientOcclusion.unbind();glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);program.release();target.release();
     }
 };
 namespace {
@@ -1477,7 +1492,7 @@ public:
         }
         designButtons[0]->setChecked(true);rail->addWidget(designGroup);rail->addSeparator();
         auto *group=new QActionGroup(this);group->setExclusive(true);
-        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures","Design","Shadows","Reflection"};
+        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures","Design","Shadows","Reflection","Occlusion"};
         for(int i=0;i<names.size();++i){
             auto *a=rail->addAction(toolIcon(i),names[i]);a->setCheckable(true);group->addAction(a);quick.push_back(a);
             a->setToolTip(names[i]+" properties");connect(a,&QAction::triggered,this,[this,i]{selectInspector(i);});
@@ -1738,7 +1753,7 @@ public:
             if(chosen.isValid())setLightColour(chosen);
         });
         connect(handles,&QCheckBox::toggled,this,[this](bool on){view->setLightHandles(on&&toolbox->currentIndex()==5&&dock->isVisible());});
-        connect(resetLights,&QPushButton::clicked,this,[this]{auto rig=defaultLighting();rig.shadows=view->lighting.shadows;rig.reflection=view->lighting.reflection;view->setLighting(rig);queueHistoryCheckpoint();});
+        connect(resetLights,&QPushButton::clicked,this,[this]{auto rig=defaultLighting();rig.shadows=view->lighting.shadows;rig.reflection=view->lighting.reflection;rig.occlusion=view->lighting.occlusion;view->setLighting(rig);queueHistoryCheckpoint();});
         connect(view,&Viewport::lightSelected,this,[this](int i){lightSelector->setCurrentIndex(i);refreshLighting();});
         connect(view,&Viewport::lightingChanged,this,[this]{refreshLighting();});
         refreshLighting();
@@ -1952,6 +1967,29 @@ public:
             view->lighting.reflection.enabled=on;refreshLighting();view->update();queueHistoryCheckpoint();
         });
         connect(resetReflection,&QPushButton::clicked,this,[this]{view->lighting.reflection=ReflectionSettings{};refreshLighting();view->update();queueHistoryCheckpoint();});
+        auto *occlusionPanel=page(12,"Ambient occlusion");
+        auto *occlusionForm=new QFormLayout;occlusionPanel->addLayout(occlusionForm);
+        occlusionEnabled=new QCheckBox("Enable ambient occlusion");occlusionForm->addRow(occlusionEnabled);
+        occlusionStrength=slider(occlusionForm,"Strength %",0,100,75);
+        occlusionRadius=slider(occlusionForm,"Radius %",2,60,25);
+        occlusionRadius->setToolTip("Contact shading radius as a percentage of the artwork height.");
+        occlusionStrength->setToolTip("Adjust the amount of contact shading without changing the scene lights or alpha.");
+        auto *aoHint=new QLabel("Adds depth where nearby surfaces block ambient light. Adjust radius for tight creases or broader contact shading.");
+        aoHint->setWordWrap(true);occlusionPanel->addWidget(aoHint);
+        auto *resetOcclusion=new QPushButton("Reset occlusion");occlusionPanel->addWidget(resetOcclusion);occlusionPanel->addStretch();
+        auto bindOcclusion=[&](QSlider *control,int AmbientOcclusionSettings::*member){
+            connect(control,&QSlider::valueChanged,this,[this,member](int value){
+                if(lightSync)return;
+                view->lighting.occlusion.*member=value;view->update();queueHistoryCheckpoint();
+            });
+        };
+        bindOcclusion(occlusionStrength,&AmbientOcclusionSettings::strength);
+        bindOcclusion(occlusionRadius,&AmbientOcclusionSettings::radius);
+        connect(occlusionEnabled,&QCheckBox::toggled,this,[this](bool on){
+            if(lightSync)return;
+            view->lighting.occlusion.enabled=on;refreshLighting();view->update();queueHistoryCheckpoint();
+        });
+        connect(resetOcclusion,&QPushButton::clicked,this,[this]{view->lighting.occlusion=AmbientOcclusionSettings{};refreshLighting();view->update();queueHistoryCheckpoint();});
         refreshLighting();
         connect(toolbox,&QToolBox::currentChanged,this,[this](int i){
             if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
@@ -3264,6 +3302,119 @@ public:
         qInfo()<<"Cast shadow QA passed: controls, undo/redo, transparency, direction, softness, zero opacity, board surfaces, tile continuity and project persistence."<<"Partial alpha pixels:"<<shadowPixels<<"Surface pixels:"<<changedPixels<<"Tile differences:"<<different;
         return true;
     }
+    bool checkOcclusionWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Ambient occlusion QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or evidence folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(0,2);
+        auto p=captureProject();p.text="RBSB\nRespect Between Solid Brothers";
+        p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        p.geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}},{5,int(p.text.size())-5,"DejaVu Serif",23,true,false,{}}};
+        p.geometry.design.mode=DesignMode::Board;p.geometry.design.shape=DesignShape::RoundedRectangle;
+        p.geometry.design.padding=25;p.geometry.design.thickness=12;p.geometry.design.finish=int(SurfaceFinish::Matte);
+        p.geometry.design.colour=QColor("#e4cfac");p.geometry.design.surfaceOverrides={};
+        p.geometry.profile=2;p.geometry.bevelWidth=.012f;p.geometry.depth=.085f;p.geometry.quality=MeshQuality::High;
+        p.look.front=QColor("#42617f");p.look.sides=QColor("#42617f");p.look.bevel=QColor("#7597b4");p.look.back=p.look.front;
+        p.look.finish=SurfaceFinish::Matte;p.look.background=QColor("#111923");p.look.textures=TextureSet{};
+        p.angles={8,-15,2};p.fitAngles=p.angles;p.zoom=1;p.pan={};
+        p.lighting=defaultLighting();p.lighting.ambient=.36f;
+        applyNativeState(p);selectInspector(12);settle();resetHistory();
+        if(!occlusionEnabled->isVisible()||occlusionEnabled->isChecked()||occlusionStrength->isEnabled()||
+           !quick[12]->isChecked()||toolbox->currentIndex()!=12)return fail("inspector access or defaults");
+        auto state=[&]{return nativeProjectState(captureProject());};
+        RasterOptions opt;opt.size={960,540};opt.transparent=true;opt.meshQuality=int(MeshQuality::Ultra);
+        auto render=[&](const QString &name=QString(),int tile=0){
+            const auto r=view->renderExport(opt,nullptr,tile);
+            if(!r.error.isEmpty()||r.image.isNull()){qCritical()<<r.error;return QImage();}
+            if(!name.isEmpty()&&!r.image.save(path(name)))return QImage();
+            return r.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        };
+        const auto initial=state();const auto plain=render("board-without-ao.png");
+        if(plain.isNull())return fail("default render");
+        occlusionEnabled->setChecked(true);settle();checkpointHistory();const auto enabled=state();
+        if(initial==enabled||!occlusionStrength->isEnabled())return fail("enable/history");
+        undoAction->trigger();settle();if(state()!=initial||occlusionEnabled->isChecked())return fail("undo");
+        redoAction->trigger();settle();if(state()!=enabled||!occlusionEnabled->isChecked())return fail("redo");
+        occlusionStrength->setValue(100);occlusionRadius->setValue(36);settle();
+        const auto ao=render("board-with-ao.png");
+        if(ao.isNull())return fail("AO export");
+        int shaded=0,boardShaded=0,boardUnchanged=0,brightened=0,alphaDifferences=0,clear=0,maxDelta=0;
+        for(int y=0;y<ao.height();++y)for(int x=0;x<ao.width();++x){
+            const auto a=plain.pixel(x,y),b=ao.pixel(x,y);const int delta=qGray(a)-qGray(b);
+            if(std::abs(qAlpha(a)-qAlpha(b))>4)++alphaDifferences;
+            if(qAlpha(a)==0&&qAlpha(b)==0)++clear;
+            if(qAlpha(a)==255&&qAlpha(b)==255){
+                if(delta>10)++shaded;
+                if(delta<-5)++brightened;
+                maxDelta=std::max(maxDelta,delta);
+                if(qRed(a)>qBlue(a)+15&&qRed(a)>100){
+                    if(delta>10)++boardShaded;
+                    if(std::abs(delta)<=2)++boardUnchanged;
+                }
+            }
+        }
+        qInfo()<<"AO pixels: shaded"<<shaded<<"board contact"<<boardShaded<<"board unaffected"<<boardUnchanged<<"brightened"<<brightened<<"alpha differences"<<alphaDifferences<<"max delta"<<maxDelta;
+        if(shaded<1000||boardShaded<500||boardUnchanged<1000||brightened>150||alphaDifferences>150||clear<1000||maxDelta<25)
+            return fail("missing localized board contact shading, or changed alpha/brightness");
+        occlusionStrength->setValue(0);settle();const auto zero=render();
+        if(zero.isNull())return fail("zero-strength");
+        auto significant=[](const QImage &a,const QImage &b){
+            if(a.isNull()||a.size()!=b.size())return -1;
+            int count=0;for(int y=0;y<a.height();++y)for(int x=0;x<a.width();++x){
+                const auto l=a.pixel(x,y),r=b.pixel(x,y);
+                if(std::max({std::abs(qRed(l)-qRed(r)),std::abs(qGreen(l)-qGreen(r)),std::abs(qBlue(l)-qBlue(r)),std::abs(qAlpha(l)-qAlpha(r))})>16)++count;
+            }return count;
+        };
+        const int zeroDiff=significant(plain,zero);
+        if(zeroDiff<0||zeroDiff>150)return fail("zero strength did not restore unoccluded render");
+        occlusionStrength->setValue(100);occlusionRadius->setValue(5);settle();const auto tight=render("tight-radius.png");
+        if(significant(tight,ao)<500)return fail("radius has no independent effect");
+        occlusionRadius->setValue(36);settle();
+        // Full artwork map is generated once per export, independent of tile partition.
+        const auto tiledA=render(QString(),257),tiledB=render(QString(),509);
+        const int tileDiff=significant(tiledA,tiledB);
+        if(tileDiff<0||qint64(tileDiff)*250>qint64(opt.size.width())*opt.size.height())return fail("tiled occlusion");
+        // Reflect the already shaded original, with identical depth/normal map.
+        view->lighting.reflection={true,50,100,0,0};view->rx=0;view->ry=0;view->rz=0;view->fit();settle();
+        const auto reflected=render("ao-and-reflection.png");
+        if(reflected.isNull())return fail("reflection render");
+        int mirroredOpaque=0,mirroredMatch=0;
+        for(int y=0;y<reflected.height()/2;++y)for(int x=0;x<reflected.width();++x){
+            const auto a=reflected.pixel(x,y),b=reflected.pixel(x,reflected.height()-1-y);
+            if(qAlpha(a)>250){++mirroredOpaque;if(std::abs(qAlpha(b)-128)<=4&&std::abs(qRed(b)*2-qRed(a))<20&&
+                std::abs(qGreen(b)*2-qGreen(a))<20&&std::abs(qBlue(b)*2-qBlue(a))<20)++mirroredMatch;}
+        }
+        if(mirroredOpaque<1000||mirroredMatch*100<mirroredOpaque*95)return fail("mirror did not use identical AO");
+        view->lighting.shadows.enabled=true;view->lighting.shadows.opacity=32;view->lighting.shadows.softness=25;
+        view->lighting.shadows.distance=12;view->update();settle();
+        opt.transparent=false;const auto combined=render("ao-reflection-shadow.png");
+        if(combined.isNull())return fail("AO + directional shadows + reflection");
+        for(int y=0;y<combined.height();y+=4)for(int x=0;x<combined.width();x+=4)
+            if(qAlpha(combined.pixel(x,y))!=255)return fail("opaque alpha changed with effects");
+        const auto saved=state();const auto file=path("ambient-occlusion.rbsb3d");
+        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=saved||!occlusionEnabled->isChecked()||
+           occlusionStrength->value()!=100||occlusionRadius->value()!=36)return fail("native project round trip and inspector restoration");
+        view->lighting.reflection=ReflectionSettings{};view->lighting.shadows=ShadowSettings{};
+        view->rx=p.angles.x();view->ry=p.angles.y();view->rz=p.angles.z();view->fit();refreshLighting();selectInspector(12);settle();
+        if(!grab().save(path("ao-workspace.png")))return fail("workspace evidence");
+        // Validate that the actual full-size export still receives contact
+        // shading, comparing warm opaque board pixels against the same
+        // projection at 1/8 scale without occlusion.
+        RasterOptions large=opt;large.size={7680,4320};large.transparent=true;large.meshQuality=int(MeshQuality::Ultra);
+        const auto high=view->renderExport(large);
+        if(!high.error.isEmpty()||high.image.size()!=large.size||high.samples<4||high.tiles<2)return fail("8K AO: "+high.error);
+        qint64 highContact=0;
+        for(int y=0;y<plain.height();++y)for(int x=0;x<plain.width();++x){
+            const auto a=plain.pixel(x,y),b=high.image.pixel(x*8+4,y*8+4);
+            if(qAlpha(a)==255&&qAlpha(b)==255&&qRed(a)>qBlue(a)+15&&qRed(a)>100&&qGray(a)-qGray(b)>15)++highContact;
+        }
+        if(highContact<500||!high.image.save(path("8k-ambient-occlusion.png")))return fail("native 8K contact shading evidence");
+        occlusionEnabled->setChecked(false);settle();if(view->lighting.occlusion.enabled||occlusionStrength->isEnabled())return fail("disable");
+        startNewProject();settle();if(!(view->lighting.occlusion==AmbientOcclusionSettings{}))return fail("new defaults");
+        qInfo()<<"Ambient occlusion QA passed: localized board contact shading, alpha unchanged, strength/radius, mirror, shadow coexistence, undo/redo, tiled and 8K exports, native project round trip."<<"Board contact"<<boardShaded<<"unaffected board"<<boardUnchanged<<"tile differences"<<tileDiff<<"mirror match"<<mirroredMatch<<"/"<<mirroredOpaque<<"8K contact samples"<<highContact;
+        return true;
+    }
     bool checkReflectionWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Reflection QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -4275,6 +4426,8 @@ private:
     QSlider *shadowOpacity=nullptr,*shadowSoftness=nullptr,*shadowDistance=nullptr,*shadowAzimuth=nullptr,*shadowElevation=nullptr;
     QCheckBox *reflectionEnabled=nullptr;
     QSlider *reflectionOpacity=nullptr,*reflectionLength=nullptr,*reflectionGap=nullptr,*reflectionFade=nullptr;
+    QCheckBox *occlusionEnabled=nullptr;
+    QSlider *occlusionStrength=nullptr,*occlusionRadius=nullptr;
     bool lightSync=false;
     DirectionalLight &currentLight(){return view->lighting.lights[size_t(std::clamp(view->selectedLight,0,2))];}
     void setLightColour(const QColor &colour){
@@ -4313,6 +4466,11 @@ private:
             reflectionOpacity->setValue(refl.opacity);reflectionLength->setValue(refl.length);
             reflectionGap->setValue(refl.gap);reflectionFade->setValue(refl.fade);
             for(auto *slider:{reflectionOpacity,reflectionLength,reflectionGap,reflectionFade})slider->setEnabled(refl.enabled);
+        }
+        if(occlusionEnabled){
+            const auto &ao=view->lighting.occlusion;
+            occlusionEnabled->setChecked(ao.enabled);occlusionStrength->setValue(ao.strength);
+            occlusionRadius->setValue(ao.radius);occlusionStrength->setEnabled(ao.enabled);occlusionRadius->setEnabled(ao.enabled);
         }
         lightSync=false;
     }
@@ -4442,6 +4600,10 @@ private:
         case 1:{QPolygonF cube({QPointF(24,5),{40,14},{40,33},{24,43},{8,33},{8,14},{24,5}});p.drawPolyline(cube);p.drawLine(8,14,24,24);p.drawLine(40,14,24,24);p.drawLine(24,24,24,43);break;}
         case 2:{QPolygonF a({QPointF(5,15),{15,5},{33,5},{43,15},{43,33},{33,43},{15,43},{5,33},{5,15}});p.drawPolyline(a);p.drawRect(15,15,18,18);break;}
         case 3:{p.setBrush(QColor("#38bfd8"));p.drawEllipse(QPointF(17,18),9,9);p.setBrush(QColor("#f3b76c"));p.drawEllipse(QPointF(31,18),9,9);p.setBrush(QColor("#c9a3ed"));p.drawEllipse(QPointF(24,31),9,9);break;}
+        case 12:{p.drawRoundedRect(QRectF(6,7,36,34),4,4);
+            p.setPen(QPen(QColor("#327282"),3,Qt::SolidLine,Qt::RoundCap));
+            for(int i=0;i<3;++i)p.drawArc(QRectF(11+i*5,12+i*5,26-i*5,25-i*5),180*16,90*16);
+            p.setPen(QPen(QColor("#38bfd8"),3,Qt::SolidLine,Qt::RoundCap));p.drawLine(12,15,12,34);p.drawLine(12,34,34,34);break;}
         case 11:{p.drawLine(5,24,43,24);p.drawRoundedRect(QRectF(10,5,28,14),3,3);
             p.setPen(QPen(QColor("#327282"),3,Qt::DashLine,Qt::RoundCap));p.drawRoundedRect(QRectF(10,29,28,11),3,3);break;}
         case 10:{p.setBrush(QColor("#327282"));p.drawEllipse(QRectF(17,23,27,17));p.setBrush(QColor("#38bfd8"));p.drawEllipse(QRectF(5,8,25,20));break;}
@@ -4862,6 +5024,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--shadow-smoke")){
         const int i=args.indexOf("--shadow-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkShadowWorkspace(args.value(i+1))?0:21);});
+    }
+    if(args.contains("--occlusion-smoke")){
+        const int i=args.indexOf("--occlusion-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkOcclusionWorkspace(args.value(i+1))?0:26);});
     }
     if(args.contains("--reflection-smoke")){
         const int i=args.indexOf("--reflection-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkReflectionWorkspace(args.value(i+1))?0:25);});
