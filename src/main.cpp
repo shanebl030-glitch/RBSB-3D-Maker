@@ -3705,15 +3705,39 @@ public:
                 return fail("mode sizing "+QString::number(int(mode)));
         }
         setDesignMode(DesignMode::Board,true);settle();
+        const auto beforeSwitch=captureProject();
+        const auto beforeSwitchMesh=makeTextMesh(view->text,view->font,view->geometry).vertices;
+        const auto beforeSwitchImage=render();
+        if(beforeSwitchImage.isNull()||beforeSwitchMesh.empty())return fail("board restored");
         designShapeBox->setCurrentIndex(int(DesignShape::Octagon));settle();
         if(svgSizeControls->isVisible()||view->geometry.design.svgSize.width!=160)return fail("built-in shape isolation");
         designShapeBox->setCurrentIndex(int(DesignShape::Count));settle();
-        // The last parametric shape ID legitimately changes while browsing
-        // built-in shapes. Compare the active SVG, dimensions and render.
+        // The inactive parametric shape ID legitimately changes. Verify
+        // the complete remaining project state and exact geometry separately
+        // from shaded pixels (GPU/AO caches are refreshed by mode switching).
+        auto restored=captureProject();
+        restored.geometry.design.shape=beforeSwitch.geometry.design.shape;
         if(!svgSizeControls->isVisible()||svgWidth->value()!=160||svgHeight->value()!=150||
-           view->geometry.design.customShape.digest!=arrow.digest||render()!=fitImage)return fail("SVG size retained when switching");
+           !view->geometry.design.useCustomShape||view->geometry.design.customShape.digest!=arrow.digest)
+            return fail("SVG size or artwork retained when switching");
+        if(nativeProjectState(restored)!=nativeProjectState(beforeSwitch))return fail("non-shape project state changed when switching");
+        auto sameMesh=[&]{
+            const auto current=makeTextMesh(view->text,view->font,view->geometry).vertices;
+            return current.size()==beforeSwitchMesh.size()&&std::equal(current.begin(),current.end(),beforeSwitchMesh.begin(),
+                [](const Vertex &a,const Vertex &b){return a.px==b.px&&a.py==b.py&&a.pz==b.pz&&a.nx==b.nx&&a.ny==b.ny&&a.nz==b.nz&&a.side==b.side;});
+        };
+        auto sameSilhouette=[&](const QImage &img){
+            if(img.isNull()||img.size()!=beforeSwitchImage.size())return false;
+            qint64 changed=0;
+            for(int y=0;y<img.height();++y)for(int x=0;x<img.width();++x)
+                changed+=std::abs(qAlpha(img.pixel(x,y))-qAlpha(beforeSwitchImage.pixel(x,y)))>32;
+            return changed<=qint64(img.width())*img.height()/200;
+        };
+        if(!sameMesh())return fail("SVG geometry changed when switching");
+        if(!sameSilhouette(render()))return fail("SVG rendered silhouette changed when switching");
         const auto finalSizedState=state();const auto file=path("arrow-fitted.rbsb3d");
-        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=finalSizedState||render()!=fitImage)return fail("portable sized SVG");
+        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=finalSizedState)return fail("portable sized SVG state");
+        if(!sameMesh()||!sameSilhouette(render()))return fail("portable sized SVG geometry or silhouette");
         const auto source=path("external.svg");QFile svg(source);
         const QByteArray fixture="<svg><rect width='220' height='100' rx='12'/></svg>";
         if(!svg.open(QIODevice::WriteOnly)||svg.write(fixture)!=fixture.size())return fail("external fixture");
