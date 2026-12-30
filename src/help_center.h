@@ -14,7 +14,10 @@ public:
     explicit HelpCenter(QWidget *parent=nullptr);
     void openTopic(const QString &id);
     static int selfTest(const QString &folder={});
+protected:
+    void changeEvent(QEvent *event) override;
 private:
+    void styleArticle();
     struct Topic { QString id, category, title, keywords, body; };
     QVector<Topic> topics;
     QString current;

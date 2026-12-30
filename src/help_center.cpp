@@ -3,6 +3,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -16,6 +17,10 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QTextBrowser>
+#include <QTextBlock>
+#include <QTextFragment>
+#include <QTextList>
+#include <QPalette>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTreeWidget>
@@ -62,9 +67,12 @@ HelpCenter::HelpCenter(QWidget *parent):QDialog(parent){
     tree->setMinimumWidth(165);tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     browser=new QTextBrowser;browser->setObjectName("helpArticle");
     browser->setAccessibleName("Help article");browser->setOpenLinks(false);browser->setOpenExternalLinks(false);
-    browser->document()->setDocumentMargin(18);
+    auto articleFont=browser->font();
+    articleFont.setPointSize(qMax(11,articleFont.pointSize()));
+    browser->setFont(articleFont);
+    browser->document()->setDocumentMargin(20);
     split->addWidget(tree);split->addWidget(browser);
-    split->setStretchFactor(0,0);split->setStretchFactor(1,1);split->setSizes({300,740});
+    split->setStretchFactor(0,0);split->setStretchFactor(1,1);split->setSizes({350,690});
     layout->addWidget(split,1);
     auto *footer=new QHBoxLayout;
     count=new QLabel;count->setObjectName("helpResultCount");footer->addWidget(count);
@@ -84,6 +92,7 @@ HelpCenter::HelpCenter(QWidget *parent):QDialog(parent){
     connect(find,&QShortcut::activated,this,[this]{search->setFocus();search->selectAll();});
     openTopic("welcome");
 }
+
 const HelpCenter::Topic *HelpCenter::findTopic(const QString &id)const{
     for(const auto &topic:topics)if(topic.id==id)return &topic;
     return nullptr;
@@ -137,8 +146,38 @@ void HelpCenter::display(const QString &id,bool record){
         history.append(id);historyIndex=history.size()-1;
     }
     browser->setMarkdown("# "+topic->title+"\n\n"+topic->body);
+    styleArticle();
     browser->moveCursor(QTextCursor::Start);
     updateButtons();
+}
+void HelpCenter::changeEvent(QEvent *event){
+    QDialog::changeEvent(event);
+    if(browser&&event->type()==QEvent::PaletteChange)styleArticle();
+}
+void HelpCenter::styleArticle(){
+    // Markdown anchors have a fixed blue foreground in some Qt versions.
+    // Use a high-contrast theme-aware colour rather than relying on that default.
+    const bool dark=QApplication::palette().color(QPalette::Base).lightness()<128;
+    const QColor linkColour(dark?"#65d8ef":"#005b9b");
+    QVector<QPair<int,int>> anchors;
+    for(auto block=browser->document()->begin();block.isValid();block=block.next()){
+        for(auto it=block.begin();!it.atEnd();++it){
+            const auto fragment=it.fragment();
+            if(fragment.isValid()&&fragment.charFormat().isAnchor())
+                anchors.append({fragment.position(),fragment.length()});
+        }
+        QTextCursor blockCursor(block);
+        auto format=block.blockFormat();
+        format.setBottomMargin(block.textList()?3:8);
+        blockCursor.setBlockFormat(format);
+    }
+    for(const auto &span:anchors){
+        QTextCursor cursor(browser->document());
+        cursor.setPosition(span.first);
+        cursor.setPosition(span.first+span.second,QTextCursor::KeepAnchor);
+        QTextCharFormat format;format.setForeground(linkColour);format.setFontUnderline(true);
+        cursor.mergeCharFormat(format);
+    }
 }
 void HelpCenter::openTopic(const QString &id){
     if(!findTopic(id)){rebuild();return;}
@@ -184,7 +223,17 @@ int HelpCenter::selfTest(const QString &folder){
     if(h.tree->topLevelItemCount()!=0||!h.browser->toPlainText().contains("No matching topics"))return fail("empty search");
     h.search->clear();
     if(h.tree->topLevelItemCount()!=categories.size())return fail("clear filter");
-    h.openTopic("welcome");h.follow(QUrl("help:printing"));
+    h.openTopic("welcome");
+    bool foundPrintingLink=false;
+    for(auto block=h.browser->document()->begin();block.isValid();block=block.next()){
+        for(auto it=block.begin();!it.atEnd();++it){
+            const auto format=it.fragment().charFormat();
+            if(format.isAnchor()&&format.anchorHref()=="help:printing"&&format.foreground().color()==QColor("#65d8ef"))
+                foundPrintingLink=true;
+        }
+    }
+    if(!foundPrintingLink)return fail("markdown link or dark-theme contrast");
+    h.follow(QUrl("help:printing"));
     if(h.current!="printing"||!h.browser->toPlainText().contains("slicer"))return fail("internal link");
     h.back->click();if(h.current!="welcome")return fail("back");
     h.forward->click();if(h.current!="printing")return fail("forward");
