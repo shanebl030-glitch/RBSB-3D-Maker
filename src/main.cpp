@@ -1,4 +1,5 @@
 #include "mesh.h"
+#include "svg_library.h"
 #include "xara_import.h"
 #include "tests.h"
 #include "colour_inspector.h"
@@ -151,6 +152,65 @@ public:
     int selected()const{return shapes->currentItem()&&!shapes->currentItem()->isHidden()?shapes->currentItem()->data(Qt::UserRole).toInt():-1;}
 private:
     QLineEdit *search=nullptr;QListWidget *shapes=nullptr;
+};
+
+// Offline SVG artwork library. These previews come from the same source
+// vectors we apply to the real mesh, including compound-path openings.
+class SvgArtworkGallery final:public QDialog{
+public:
+    SvgArtworkGallery(QWidget *parent,const SvgShape &current):QDialog(parent){
+        setObjectName("svgArtworkGallery");setWindowTitle("SVG artwork library");resize(880,680);
+        auto *layout=new QVBoxLayout(this);
+        auto *filters=new QHBoxLayout;
+        category=new QComboBox;category->setObjectName("svgLibraryCategory");category->addItem("All artwork");category->addItems(svgArtworkCategories());
+        search=new QLineEdit;search->setObjectName("svgLibrarySearch");search->setPlaceholderText("Search artwork…");search->setClearButtonEnabled(true);
+        filters->addWidget(category);filters->addWidget(search,1);layout->addLayout(filters);
+        tiles=new QListWidget;tiles->setObjectName("svgLibraryTiles");tiles->setViewMode(QListView::IconMode);
+        tiles->setMovement(QListView::Static);tiles->setResizeMode(QListView::Adjust);tiles->setWrapping(true);
+        tiles->setWordWrap(true);tiles->setUniformItemSizes(true);tiles->setIconSize(QSize(118,72));tiles->setGridSize(QSize(164,112));
+        layout->addWidget(tiles,1);
+        count=new QLabel;count->setObjectName("svgLibraryCount");layout->addWidget(count);
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        auto *ok=buttons->button(QDialogButtonBox::Ok);ok->setText("Use artwork");ok->setObjectName("svgLibraryApply");
+        layout->addWidget(buttons);
+        const auto &catalog=svgArtworkLibrary();int selectedRow=0;
+        for(int i=0;i<catalog.size();++i){
+            SvgShape asset;QString error;
+            if(!loadSvgArtwork(i,asset,error))continue;
+            auto *item=new QListWidgetItem(svgShapeIcon(asset,palette(),QSize(118,72)),catalog[i].name,tiles);
+            item->setData(Qt::UserRole,i);item->setData(Qt::UserRole+1,catalog[i].category);
+            item->setToolTip(catalog[i].name+" — "+catalog[i].category+(catalog[i].category=="Open frames"?"\nUse Board for the original open silhouette.":""));
+            item->setTextAlignment(Qt::AlignHCenter);item->setFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable);
+            if(current.valid()&&current.digest==asset.digest)selectedRow=tiles->count()-1;
+        }
+        auto selectionChanged=[this,ok]{ok->setEnabled(selected()>=0);};
+        auto updateFilter=[this,selectionChanged]{
+            int visible=0;QListWidgetItem *first=nullptr;const QString query=search->text().trimmed();
+            for(int i=0;i<tiles->count();++i){
+                auto *item=tiles->item(i);const auto group=item->data(Qt::UserRole+1).toString();
+                const bool match=(category->currentIndex()==0||group==category->currentText())&&
+                    (item->text().contains(query,Qt::CaseInsensitive)||group.contains(query,Qt::CaseInsensitive));
+                item->setHidden(!match);
+                if(match){++visible;if(!first)first=item;}
+            }
+            if(!tiles->currentItem()||tiles->currentItem()->isHidden())tiles->setCurrentItem(first);
+            count->setText(visible?QString("%1 artwork%2").arg(visible).arg(visible==1?"":"s"):"No matching artwork");
+            selectionChanged();
+        };
+        connect(category,&QComboBox::currentIndexChanged,this,[updateFilter]{updateFilter();});
+        connect(search,&QLineEdit::textChanged,this,[updateFilter]{updateFilter();});
+        connect(tiles,&QListWidget::currentItemChanged,this,[selectionChanged]{selectionChanged();});
+        connect(buttons,&QDialogButtonBox::accepted,this,[this]{if(selected()>=0)accept();});
+        connect(buttons,&QDialogButtonBox::rejected,this,&QDialog::reject);
+        connect(tiles,&QListWidget::itemDoubleClicked,this,[this](QListWidgetItem *item){if(item&&!item->isHidden())accept();});
+        if(tiles->count())tiles->setCurrentRow(selectedRow);
+        updateFilter();
+    }
+    int selected()const{
+        auto *item=tiles->currentItem();return item&&!item->isHidden()?item->data(Qt::UserRole).toInt():-1;
+    }
+private:
+    QComboBox *category=nullptr;QLineEdit *search=nullptr;QListWidget *tiles=nullptr;QLabel *count=nullptr;
 };
 
 struct RasterRenderResult{
@@ -1563,6 +1623,12 @@ public:
             designChoice->addButton(button,i);designButtons[size_t(i)]=button;designLayout->addWidget(button);
             connect(button,&QToolButton::clicked,this,[this,i]{setDesignMode(DesignMode(i),true);});
         }
+        svgLibraryRail=new QToolButton;svgLibraryRail->setText("SVG library");svgLibraryRail->setIcon(toolIcon(9));
+        svgLibraryRail->setIconSize(QSize(19,19));svgLibraryRail->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        svgLibraryRail->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+        svgLibraryRail->setToolTip("Browse built-in SVG artwork");svgLibraryRail->setAccessibleName("SVG artwork library");
+        svgLibraryRail->setObjectName("svgLibraryRail");designLayout->addWidget(svgLibraryRail);
+        connect(svgLibraryRail,&QToolButton::clicked,this,[this]{showSvgLibrary();});
         designButtons[0]->setChecked(true);rail->addWidget(designGroup);rail->addSeparator();
         auto *group=new QActionGroup(this);group->setExclusive(true);
         const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures","Design","Shadows","Reflection","Occlusion","Background"};
@@ -1969,8 +2035,10 @@ public:
             ShapeGallery gallery(this,view->geometry.design.shape);
             if(gallery.exec()==QDialog::Accepted&&gallery.selected()>=0)designShapeBox->setCurrentIndex(gallery.selected());
         });
+        svgLibraryButton=new QPushButton("SVG artwork library…");svgLibraryButton->setObjectName("svgLibraryButton");designForm->addRow("",svgLibraryButton);
+        connect(svgLibraryButton,&QPushButton::clicked,this,[this]{showSvgLibrary();});
         svgImport=new QPushButton("Import SVG…");designForm->addRow("",svgImport);
-        svgRemove=new QPushButton("Remove imported SVG");designForm->addRow("",svgRemove);
+        svgRemove=new QPushButton("Remove custom SVG");designForm->addRow("",svgRemove);
         svgName=new QLabel;svgName->setTextFormat(Qt::PlainText);svgName->setWordWrap(true);designForm->addRow(svgName);
         connect(svgImport,&QPushButton::clicked,this,[this]{
             const auto path=QFileDialog::getOpenFileName(this,"Import filled SVG shape",QDir::homePath(),"SVG vector artwork (*.svg)");
@@ -3452,9 +3520,68 @@ public:
         p.look.background=QColor("#101820");p.geometry.depth=.16f;p.geometry.bevelWidth=.015f;
         p.geometry.profile=2;p.angles={10,-14,3};p.fitAngles=p.angles;p.zoom=.75f;p.pan={};p.backdrop=BackgroundSettings{};p.lighting=defaultLighting();
         applyNativeState(p);selectInspector(9);settle();resetHistory();
-        if(!svgImport->isEnabled()||svgRemove->isVisible())return fail("initial controls");
+        if(!svgImport->isEnabled()||svgRemove->isVisible()||!svgLibraryButton->isEnabled()||!svgLibraryRail->isEnabled())return fail("initial controls");
         const auto state=[&]{return nativeProjectState(captureProject());};
-        const auto initial=state();const auto input=path("import-test.svg");
+        const auto initial=state();const auto initialHistory=history.size();
+        bool libraryOk=false;
+        // Open directly from the left rail in Text mode; cancellation
+        // and browsing must not alter geometry or the history stack.
+        QTimer::singleShot(100,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog)return;
+            auto *tiles=dialog->findChild<QListWidget*>("svgLibraryTiles");
+            auto *category=dialog->findChild<QComboBox*>("svgLibraryCategory");
+            auto *search=dialog->findChild<QLineEdit*>("svgLibrarySearch");
+            auto *apply=dialog->findChild<QPushButton*>("svgLibraryApply");
+            auto visible=[&]{int n=0;for(int i=0;i<tiles->count();++i)n+=!tiles->item(i)->isHidden();return n;};
+            if(tiles&&category&&search&&apply&&tiles->count()==svgArtworkLibrary().size()){
+                bool icons=true;for(int i=0;i<tiles->count();++i)icons&=!tiles->item(i)->icon().isNull();
+                const bool shot=dialog->grab().save(path("svg-artwork-library.png"));
+                category->setCurrentText("Open frames");const bool frames=visible()==6;
+                search->setText("no-such-artwork");const bool none=visible()==0&&!apply->isEnabled();
+                search->clear();const bool recovered=visible()==6&&apply->isEnabled();
+                libraryOk=icons&&shot&&frames&&none&&recovered;
+            }
+            dialog->reject();
+        });
+        svgLibraryRail->click();settle();
+        if(!libraryOk||state()!=initial||history.size()!=initialHistory)return fail("gallery thumbnails, filtering or cancel");
+        libraryOk=false;
+        QTimer::singleShot(100,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog)return;
+            auto *tiles=dialog->findChild<QListWidget*>("svgLibraryTiles");
+            auto *search=dialog->findChild<QLineEdit*>("svgLibrarySearch");
+            auto *apply=dialog->findChild<QPushButton*>("svgLibraryApply");
+            if(tiles&&search&&apply){
+                search->setText("winged emblem");int visible=0;
+                for(int i=0;i<tiles->count();++i)visible+=!tiles->item(i)->isHidden();
+                libraryOk=visible==1&&tiles->currentItem()&&tiles->currentItem()->text()=="Winged Emblem"&&apply->isEnabled();
+            }
+            if(libraryOk)apply->click();else dialog->reject();
+        });
+        svgLibraryButton->click();settle();
+        if(!libraryOk||!view->geometry.design.useCustomShape||view->geometry.design.customShape.name!="Winged Emblem"||
+           view->geometry.design.mode!=DesignMode::Board||!svgImport->isEnabled())return fail("gallery apply or import retained");
+        const auto libraryState=state();
+        undoAction->trigger();settle();if(state()!=initial)return fail("undo library");
+        redoAction->trigger();settle();if(state()!=libraryState)return fail("redo library");
+        const auto libraryProject=path("library-emblem.rbsb3d");
+        if(!saveNativeTo(libraryProject,false)||!openNative(libraryProject,false)||state()!=libraryState)return fail("portable library artwork");
+        RasterOptions libOpt;libOpt.size={1920,1080};libOpt.fit=true;libOpt.transparent=true;libOpt.meshQuality=int(MeshQuality::Ultra);
+        const auto libraryRender=view->renderExport(libOpt);
+        if(!libraryRender.error.isEmpty()||libraryRender.image.size()!=libOpt.size||
+           !libraryRender.image.save(path("svg-library-winged-emblem.png")))return fail("library artwork export");
+        // Existing file import still replaces library artwork in one undo.
+        const auto replacement=path("library-replacement.svg");
+        QFile replacementFile(replacement);
+        const QByteArray replacementSvg="<svg><rect width='160' height='80' rx='10'/></svg>";
+        if(!replacementFile.open(QIODevice::WriteOnly)||replacementFile.write(replacementSvg)!=replacementSvg.size())return fail("replacement fixture");
+        replacementFile.close();
+        if(!loadSvgFile(replacement)||!QFile::remove(replacement)||view->geometry.design.customShape.source!=replacementSvg)return fail("external import after library");
+        undoAction->trigger();settle();if(state()!=libraryState)return fail("undo external import to library artwork");
+        applyNativeState(p);settle();resetHistory();if(state()!=initial)return fail("reset before external SVG regression");
+        const auto input=path("import-test.svg");
         QFile f(input);const QByteArray svg=R"SVG(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 140"><path fill-rule="evenodd" d="M30 8 Q55 0 76 0 H224 Q245 0 270 8 L300 38 V102 L270 132 Q245 140 224 140 H76 Q55 140 30 132 L0 102 V38 Z M10 70 A12 12 0 1 0 34 70 A12 12 0 1 0 10 70 Z M266 70 A12 12 0 1 0 290 70 A12 12 0 1 0 266 70 Z"/></svg>)SVG";
         if(!f.open(QIODevice::WriteOnly)||f.write(svg)!=svg.size())return fail("fixture");f.close();
         if(!loadSvgFile(input)||!QFile::remove(input))return fail("import: "+svgError);
@@ -3486,7 +3613,7 @@ public:
         if(view->geometry.design.customShape.valid()||view->geometry.design.useCustomShape)return fail("remove");
         undoAction->trigger();settle();if(state()!=before)return fail("undo remove");
         startNewProject();settle();if(view->geometry.design.customShape.valid()||view->geometry.design.useCustomShape)return fail("new project");
-        qInfo()<<"SVG workspace QA passed: import, all four panel modes, portable project, shape switching, undo/redo, native 8K and reset.";
+        qInfo()<<"SVG workspace QA passed: artwork library, categories/search/cancel/apply, external import, all four panel modes, portable projects, shape switching, undo/redo, native 8K and reset.";
         return true;
     }
     bool checkBackgroundWorkspace(const QString &folder){
@@ -4937,11 +5064,22 @@ private:
     QComboBox *align,*profiles,*quality,*finishBox;QLabel *effective,*bevelReadout;
     std::array<QToolButton*,5> designButtons{};
     QComboBox *designModeBox=nullptr,*designShapeBox=nullptr,*designFinishBox=nullptr,*designProfile=nullptr;
-    QPushButton *browseShapes=nullptr,*svgImport=nullptr,*svgRemove=nullptr;
+    QPushButton *browseShapes=nullptr,*svgImport=nullptr,*svgRemove=nullptr,*svgLibraryButton=nullptr;
+    QToolButton *svgLibraryRail=nullptr;
     QLabel *svgName=nullptr;QString svgError;
     bool loadSvgFile(const QString &file){
         SvgShape asset;
         if(!importSvgShape(file,asset,svgError))return false;
+        return applySvgAsset(std::move(asset));
+    }
+    void showSvgLibrary(){
+        SvgArtworkGallery gallery(this,view->geometry.design.customShape);
+        if(gallery.exec()!=QDialog::Accepted||gallery.selected()<0)return;
+        SvgShape asset;
+        if(!loadSvgArtwork(gallery.selected(),asset,svgError)||!applySvgAsset(std::move(asset)))
+            QMessageBox::warning(this,"SVG artwork library",svgError);
+    }
+    bool applySvgAsset(SvgShape asset){
         if(!usableSvgShape(asset)){
             svgError="No usable filled outline at all mesh qualities, or the outline is too complex. Simplify the SVG paths.";return false;
         }
@@ -4960,7 +5098,7 @@ private:
         designModeBox->setCurrentIndex(mode);designButtons[size_t(mode)]->setChecked(true);
         const int customIndex=int(DesignShape::Count);
         if(d.customShape.valid()){
-            if(designShapeBox->count()==customIndex)designShapeBox->addItem("Imported SVG");
+            if(designShapeBox->count()==customIndex)designShapeBox->addItem("Custom SVG");
             designShapeBox->setItemIcon(customIndex,svgShapeIcon(d.customShape,palette(),QSize(28,22)));
             svgName->setText(d.customShape.name);svgName->setToolTip(d.customShape.name);
         }else if(designShapeBox->count()>customIndex)designShapeBox->removeItem(customIndex);
@@ -4976,7 +5114,7 @@ private:
         const QStringList hints{"Free-standing 3D text.","Flat lettering on a solid button.","Raised 3D letters on a solid plaque.",
                                 "True holes through the plaque. Letter counters may form separate islands.",
                                 "An open 3D frame surrounding free-standing letters."};
-        designHint->setText(hints.value(mode)+(d.useCustomShape&&panel?" Imported proportions are preserved. Adjust padding to fit lettering.":""));designSync=false;
+        designHint->setText(hints.value(mode)+(d.useCustomShape&&panel?" SVG proportions are preserved. Adjust padding to fit lettering.":""));designSync=false;
     }
     bool panelTarget()const{return objectTarget&&objectTarget->currentIndex()==1&&view->geometry.design.mode!=DesignMode::Text;}
     void refreshObjectTarget(bool preferPanel=false){
@@ -5325,6 +5463,7 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--geometry-test"))return geometryTest();
     if(app.arguments().contains("--design-test"))return designTest();
     if(app.arguments().contains("--svg-test"))return svgShapeTest()||svgGeometryTest();
+    if(app.arguments().contains("--svg-library-test"))return svgLibraryTest();
     if(app.arguments().contains("--camera-test"))return cameraMathTest();
     if(app.arguments().contains("--bevel-test"))return bevelTest();
     if(app.arguments().contains("--typography-test"))return typographyTest();

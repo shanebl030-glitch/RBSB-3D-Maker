@@ -1,5 +1,6 @@
 #include "tests.h"
 #include "mesh.h"
+#include "svg_library.h"
 #include "xara_import.h"
 #include <QBuffer>
 #include <QDebug>
@@ -372,5 +373,45 @@ int svgGeometryTest(){
     auto curved=makeTextMesh("RBSB",f,o);
     if(!valid(curved.vertices)||curved.batches[0].effectiveBevel<=0)return fail("custom SVG bevel");
     qInfo()<<"SVG geometry QA passed: all mesh qualities, aspect, overlap union, through-hole, four modes and bevel.";
+    return 0;
+}
+
+int svgLibraryTest(){
+    const auto &catalog=svgArtworkLibrary();const auto categories=svgArtworkCategories();
+    if(catalog.size()!=24||categories.size()!=4)return fail("SVG library catalog count");
+    std::set<QString> names,groups;std::set<QByteArray> digests;
+    QFont font("DejaVu Sans",12,QFont::Bold);
+    MeshOptions o;o.design.useCustomShape=true;o.design.bevel=12;o.design.padding=65;o.design.thickness=18;
+    o.profile=2;o.bevelWidth=.015;
+    int meshes=0;
+    for(int i=0;i<catalog.size();++i){
+        const auto &entry=catalog[i];QString error;
+        if(!categories.contains(entry.category)||!names.insert(entry.name).second||
+           !loadSvgArtwork(i,o.design.customShape,error)||!usableSvgShape(o.design.customShape)||
+           !digests.insert(o.design.customShape.digest).second){
+            qCritical()<<"Invalid or duplicated library entry"<<entry.name<<error;return 1;
+        }
+        groups.insert(entry.category);
+        for(auto mode:{DesignMode::Button,DesignMode::Board,DesignMode::Cutout,DesignMode::Border}){
+            o.design.mode=mode;o.quality=MeshQuality::Preview;
+            const auto mesh=makeTextMesh("RBSB",font,o);
+            if(!valid(mesh.vertices)||mesh.batches.size()!=(mode==DesignMode::Cutout?1:2)||!mesh.batches.front().support){
+                qCritical()<<"SVG library artwork/mode failed"<<entry.name<<int(mode);return 1;
+            }
+            ++meshes;
+        }
+        // Open rings must remain genuinely open on both faces. Each
+        // library shape is also exercised at the higher export quality.
+        o.design.mode=DesignMode::Board;o.quality=MeshQuality::High;
+        const auto blank=makeTextMesh("",font,o);
+        if(!valid(blank.vertices)||blank.batches.size()!=1||!blank.batches[0].support||
+           (entry.category=="Open frames"&&(capCovers(blank,blank.batches[0],0,0,true)||capCovers(blank,blank.batches[0],0,0,false)))){
+            qCritical()<<"SVG library blank/export or hole failed"<<entry.name;return 1;
+        }
+        ++meshes;
+    }
+    SvgShape bad;QString error;
+    if(int(groups.size())!=categories.size()||loadSvgArtwork(-1,bad,error)||loadSvgArtwork(catalog.size(),bad,error))return fail("SVG library categories/index validation");
+    qInfo()<<"SVG library QA passed:"<<catalog.size()<<"unique original SVGs,"<<meshes<<"bevelled mesh cases and true open-frame holes.";
     return 0;
 }
