@@ -12,6 +12,9 @@
 #include "animation_export.h"
 #include "model_export.h"
 #include "help_center.h"
+#include "recovery_store.h"
+#include <QTemporaryDir>
+#include <QTime>
 #include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -1518,8 +1521,8 @@ PartStyle partFormat(const QTextCharFormat &fmt){
 class Window final : public QMainWindow {
 public:
     Viewport *view;
-    Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev4");
+    explicit Window(const QString &protectionRoot={}) : recovery(protectionRoot) {
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev5");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -1544,6 +1547,12 @@ public:
         connect(save,&QAction::triggered,this,[this]{saveProject(false);});
         auto *saveAs=file->addAction("Save project as…");saveAs->setShortcut(QKeySequence::SaveAs);
         connect(saveAs,&QAction::triggered,this,[this]{saveProject(true);});
+        auto *recoveryNow=file->addAction("Create recovery copy now");
+        recoveryNow->setObjectName("recoveryNowAction");
+        connect(recoveryNow,&QAction::triggered,this,[this]{autoRecovery(true);});
+        auto *recoveryCentre=file->addAction("Recovery && backups…");
+        recoveryCentre->setObjectName("recoveryCentreAction");
+        connect(recoveryCentre,&QAction::triggered,this,[this]{showRecovery(false);});
         file->addSeparator();
         auto *importAction=file->addAction("Import Xara project…");
         connect(importAction,&QAction::triggered,this,[this]{
@@ -1603,7 +1612,7 @@ public:
         auto *printing=help->addAction("3D models and printing");
         connect(printing,&QAction::triggered,this,[this]{showHelp("printing");});
         help->addSeparator();auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev4 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev5 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -2354,6 +2363,10 @@ public:
         connect(animationDock,&QDockWidget::visibilityChanged,this,[this](bool on){if(!on)animationPanel->stop();});
         selectInspector(2);
         statusBar()->showMessage("Development preview • OpenGL 3.3");
+        recoveryStatus=new QLabel("Recovery: ready");
+        recoveryStatus->setObjectName("recoveryStatus");
+        recoveryStatus->setToolTip("Automatic local recovery copies every 30 seconds for unsaved artwork.");
+        statusBar()->addPermanentWidget(recoveryStatus);
         statusBar()->addPermanentWidget(new QLabel("Drag to rotate · Shift: fine · Ctrl+drag: move · Wheel: zoom"));
         QTimer::singleShot(600,this,[this]{if(!view->ready)statusBar()->showMessage("Graphics initialization failed: "+view->failure);});
         initialProject=captureProject();
@@ -2363,6 +2376,8 @@ public:
         // editable state for the title and always check synchronously before
         // a potentially destructive action.
         resetHistory();
+        recoveryTimer=new QTimer(this);recoveryTimer->setInterval(30000);
+        connect(recoveryTimer,&QTimer::timeout,this,[this]{autoRecovery(false);});recoveryTimer->start();
         qApp->installEventFilter(this);
         auto *dirtyTimer=new QTimer(this);dirtyTimer->setInterval(300);
         connect(dirtyTimer,&QTimer::timeout,this,[this]{
@@ -5020,9 +5035,74 @@ protected:
         return QMainWindow::eventFilter(target,event);
     }
     void closeEvent(QCloseEvent *event)override{
-        if(maybeSaveChanges())QMainWindow::closeEvent(event);else event->ignore();
+        if(maybeSaveChanges()){clearRecovery();QMainWindow::closeEvent(event);}else event->ignore();
     }
 public:
+    void offerRecovery(){showRecovery(true);}
+    bool checkRecoveryWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Recovery integration failed:"<<why;return false;};
+        if(!view->ready||!QDir().mkpath(folder))return fail("initial workspace");
+        const auto path=QDir(folder).filePath("original.rbsb3d");
+        startNewProject();edit->insertPlainText("Original RBSB");
+        if(!saveNativeTo(path,false))return fail("first save");
+        NativeProject original;QString error;
+        if(!readNativeProject(path,original,error))return fail(error);
+        edit->insertPlainText(" — unsaved");checkpointHistory();
+        const auto pending=nativeProjectState(captureProject());
+        const auto index=historyIndex;const auto count=history.size();
+        recoveryTimer->setInterval(40);
+        QEventLoop loop;QTimer::singleShot(180,&loop,&QEventLoop::quit);loop.exec();
+        recoveryTimer->setInterval(30000);
+        if(!QFileInfo::exists(recovery.snapshotPath())||recoveryState!=pending||!hasUnsavedChanges()||
+           historyIndex!=index||history.size()!=count)return fail("automatic timer or history");
+        NativeProject disk;
+        if(!readNativeProject(path,disk,error)||nativeProjectState(disk)!=nativeProjectState(original))return fail("autosave modified native file");
+        if(saveNativeTo(QDir(folder).filePath("missing/fail.rbsb3d"),false)||!QFileInfo::exists(recovery.snapshotPath()))return fail("failed save discarded recovery");
+        const auto copy=recovery.snapshotPath();
+        if(!saveNativeTo(path,false)||hasUnsavedChanges()||QFileInfo::exists(copy))return fail("successful save cleanup");
+        const auto backups=recovery.entries(true);
+        if(backups.size()!=1||!backups.front().backup)return fail("backup list");
+        bool captured=false;
+        QTimer::singleShot(120,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(dialog&&dialog->isVisible()){
+                auto *list=dialog->findChild<QListWidget*>("recoveryEntries");
+                captured=list&&list->count()==1&&dialog->grab().save(QDir(folder).filePath("recovery-centre.png"));
+                dialog->reject();
+            }
+        });
+        showRecovery(false);if(!captured)return fail("recovery centre");
+        if(!restoreEntry(backups.front(),false)||!projectPath.isEmpty()||!hasUnsavedChanges()||
+           !windowTitle().contains("(recovered)")||nativeProjectState(captureProject())!=nativeProjectState(original)||
+           !QFileInfo::exists(recovery.snapshotPath())||!QFileInfo::exists(backups.front().file))return fail("restore saved version as separate unsaved project");
+        const auto restored=recovery.snapshotPath();
+        startNewProject();
+        if(QFileInfo::exists(restored)||hasUnsavedChanges())return fail("new/discard cleanup");
+        qInfo()<<"Recovery integration passed: timer, preserved original, undo history, failed save, saved-version browser, restore and clean discard.";
+        return true;
+    }
+    bool createCrashFixture(const QString &ready){
+        startNewProject();edit->insertPlainText("RBSB CRASH RECOVERY");
+        auto p=captureProject();p.geometry.depth=.33f;p.animation.mode=MotionMode::RotateY;
+        p.look.front=QColor("#c7ab54");
+        applyNativeState(p);
+        if(!autoRecovery(false))return false;
+        QFile marker(ready);
+        const auto bytes=encodeNativeProject(captureProject());
+        return marker.open(QIODevice::WriteOnly)&&marker.write(bytes)==bytes.size()&&marker.flush();
+    }
+    bool checkAfterCrash(const QString &folder,const QString &expected){
+        auto fail=[](const QString &why){qCritical()<<"Process crash recovery failed:"<<why;return false;};
+        NativeProject p;QString error;
+        if(!readNativeProject(expected,p,error))return fail(error);
+        const auto entries=recovery.entries(false);
+        if(entries.size()!=1||!restoreEntry(entries.front(),false))return fail("missing crashed session");
+        if(nativeProjectState(captureProject())!=nativeProjectState(p)||!projectPath.isEmpty()||!hasUnsavedChanges()||
+           QFileInfo::exists(entries.front().file)||!QFileInfo::exists(recovery.snapshotPath()))return fail("recovered state or transition");
+        if(!QDir().mkpath(folder)||!saveNativeTo(QDir(folder).filePath("recovered-artwork.rbsb3d"),false)||hasUnsavedChanges())return fail("save recovered artwork");
+        qInfo()<<"Real process crash recovery passed: stale lock, exact artwork and saved recovered copy.";
+        return true;
+    }
     bool checkHelpWorkspace(const QString &folder){
         auto fail=[](const QString &message){qCritical()<<"Help integration failed:"<<message;return false;};
         const auto before=nativeProjectState(captureProject());const auto title=windowTitle();
@@ -5044,6 +5124,110 @@ public:
         return true;
     }
 private:
+    RecoveryStore recovery;
+    QTimer *recoveryTimer=nullptr;
+    QLabel *recoveryStatus=nullptr;
+    QByteArray recoveryState;
+    QString recoveredSource;
+    void clearRecovery(){
+        recoveryState.clear();
+        QString error;
+        const bool ok=recovery.clear(error);
+        if(recoveryStatus){
+            recoveryStatus->setText(ok?"Recovery: ready":"Recovery: cleanup failed");
+            recoveryStatus->setToolTip(ok?"Automatic local recovery copies every 30 seconds for unsaved artwork.":error);
+        }
+        if(!ok){qWarning()<<error;statusBar()->showMessage(error,9000);}
+    }
+    bool autoRecovery(bool manual){
+        if(!historyReady||historyApplying)return false;
+        const auto p=captureProject();const auto state=nativeProjectState(p);
+        if(!importedUnsaved&&state==savedProjectState){
+            if(!recovery.snapshotPath().isEmpty())clearRecovery();
+            if(manual)statusBar()->showMessage("No unsaved changes to protect.",5000);
+            return true;
+        }
+        if(!manual&&state==recoveryState)return true;
+        const auto source=projectPath.isEmpty()?recoveredSource:projectPath;
+        const auto name=projectPath.isEmpty()?(importName.isEmpty()?QString("Untitled"):importName):QFileInfo(projectPath).completeBaseName();
+        QString error;
+        if(!recovery.snapshot(p,source,name,error)){
+            recoveryStatus->setText("Recovery: failed");
+            recoveryStatus->setToolTip(error);
+            qWarning()<<"Recovery copy failed:"<<error;
+            if(manual)QMessageBox::warning(this,"Recovery copy failed",error+"\nSave your artwork manually. Any previous recovery copy has been retained.");
+            return false;
+        }
+        recoveryState=state;
+        recoveryStatus->setText("Recovery: "+QTime::currentTime().toString("hh:mm:ss"));
+        recoveryStatus->setToolTip("Latest automatic recovery copy. Your saved project has not been changed.");
+        if(manual)statusBar()->showMessage("Recovery copy created; original project unchanged.",5000);
+        return true;
+    }
+    bool restoreEntry(const RecoveryEntry &entry,bool interactive){
+        NativeProject p;QString error;std::unique_ptr<QLockFile> claim;
+        if(!recovery.read(entry,p,claim,error)){
+            qWarning()<<error;
+            if(interactive)QMessageBox::warning(this,"Recovery failed",error);
+            return false;
+        }
+        if(interactive&&!maybeSaveChanges())return false;
+        applyNativeState(p);
+        setProjectIdentity(QString(),true,entry.name,true,entry.source);resetHistory();
+        if(p.animation.mode!=MotionMode::None)animationDock->show();
+        // First protect the restored artwork in this live session, then
+        // consume the old crash copy. Saved-version backups are retained.
+        if(autoRecovery(false)){
+            if(!entry.backup&&!recovery.remove(entry,claim,error)){
+                qWarning()<<error;
+                if(interactive)QMessageBox::warning(this,"Recovery copy retained",error);
+            }
+        }else if(interactive)QMessageBox::warning(this,"Recovered artwork","The artwork is open, but a new recovery copy could not be written. The original protection copy remains; use Save As now.");
+        statusBar()->showMessage("Recovered as unsaved artwork. Use Save As to keep it.",9000);
+        return true;
+    }
+    void showRecovery(bool startup){
+        for(;;){
+            QString warning;
+            const auto entries=recovery.entries(!startup,&warning);
+            if(entries.isEmpty()){
+                if(startup){if(!warning.isEmpty())statusBar()->showMessage(warning,9000);return;}
+                QMessageBox::information(this,"Recovery & backups",
+                    "No inactive recovery copies or saved-version backups are available.\n\nAutomatic recovery protects unsaved work every 30 seconds. Previous saved versions are kept locally (last three per project).\n\n"+recovery.directory()+"\n"+warning);
+                return;
+            }
+            QDialog dialog(this);dialog.setObjectName("recoveryDialog");
+            dialog.setWindowTitle(startup?"Recover unsaved artwork":"Recovery & backups");dialog.resize(670,410);
+            auto *layout=new QVBoxLayout(&dialog);
+            auto *intro=new QLabel(startup?"Unsaved artwork from an earlier session was found. Recover an editable copy or leave it for later.":"Restore an earlier recovery copy or saved version. Recovered artwork opens unsaved; the original is never overwritten.");
+            intro->setWordWrap(true);layout->addWidget(intro);
+            auto *list=new QListWidget;list->setObjectName("recoveryEntries");list->setAlternatingRowColors(true);
+            for(const auto &entry:entries){
+                auto *item=new QListWidgetItem(QString("%1 · %2\n%3 — %4").arg(entry.backup?"Saved version":"Unsaved recovery",entry.name,entry.time.toLocalTime().toString("yyyy-MM-dd hh:mm:ss"),entry.source.isEmpty()?"Untitled artwork":entry.source),list);
+                item->setToolTip(entry.file);item->setSizeHint(QSize(0,54));
+            }
+            list->setCurrentRow(0);layout->addWidget(list,1);
+            if(!warning.isEmpty()){auto *note=new QLabel(warning);note->setWordWrap(true);layout->addWidget(note);}
+            auto *buttons=new QDialogButtonBox;
+            auto *restore=buttons->addButton("Recover as unsaved",QDialogButtonBox::AcceptRole);
+            auto *discard=buttons->addButton("Discard recovery copy",QDialogButtonBox::DestructiveRole);
+            auto *later=buttons->addButton(startup?"Later":"Close",QDialogButtonBox::RejectRole);
+            auto select=[&](int row){restore->setEnabled(row>=0);discard->setEnabled(row>=0&&!entries.at(row).backup);};
+            connect(list,&QListWidget::currentRowChanged,&dialog,select);select(0);
+            connect(restore,&QPushButton::clicked,&dialog,[&]{dialog.done(10);});
+            connect(discard,&QPushButton::clicked,&dialog,[&]{dialog.done(11);});
+            connect(later,&QPushButton::clicked,&dialog,&QDialog::reject);
+            layout->addWidget(buttons);
+            const auto result=dialog.exec();const int row=list->currentRow();
+            if(row<0||row>=entries.size())return;
+            if(result==10){restoreEntry(entries.at(row),true);return;}
+            if(result!=11)return;
+            if(QMessageBox::question(this,"Discard recovery copy?","Permanently discard this unsaved recovery copy? Your saved artwork will not be affected.",QMessageBox::Yes|QMessageBox::No,QMessageBox::No)==QMessageBox::Yes){
+                std::unique_ptr<QLockFile> claim;QString error;
+                if(!recovery.remove(entries.at(row),claim,error))QMessageBox::warning(this,"Discard failed",error);
+            }
+        }
+    }
     HelpCenter *helpCentre=nullptr;
     void showHelp(const QString &id={}){
         if(!helpCentre)helpCentre=new HelpCenter(this);
@@ -5157,11 +5341,12 @@ private:
     void updateDirtyIndicator(){
         const bool dirty=hasUnsavedChanges();if(isWindowModified()!=dirty)setWindowModified(dirty);
     }
-    void setProjectIdentity(const QString &path,bool imported,const QString &name={}){
-        projectPath=path;importedUnsaved=imported;importName=name;
+    void setProjectIdentity(const QString &path,bool imported,const QString &name={},bool recovered=false,const QString &source={}){
+        clearRecovery();
+        projectPath=path;importedUnsaved=imported;importName=name;recoveredSource=source;
         savedProjectState=nativeProjectState(captureProject());
-        const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev4 — "+display+"[*]");
+        const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+(recovered?" (recovered)":" (imported)")):QFileInfo(path).fileName();
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev5 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -5206,7 +5391,7 @@ private:
     bool saveNativeTo(const QString &path,bool interactive){
         checkpointHistory();
         QString error;
-        if(!writeNativeProject(path,captureProject(),error)){
+        if(!recovery.saveWithBackup(path,captureProject(),error)){
             qWarning()<<error;
             if(interactive)QMessageBox::warning(this,"Save project failed",error+"\nYour previous saved project has not been replaced.");
             return false;
@@ -6114,13 +6299,31 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--part-test"))return partTest();
     if(app.arguments().contains("--project-test"))return nativeProjectTest();
     if(app.arguments().contains("--texture-test"))return textureTest();
-    Window w;
+    if(app.arguments().contains("--recovery-store-test"))return RecoveryStore::selfTest();
     const auto args=app.arguments();
+    QTemporaryDir temporaryProtection;
+    QString protectionRoot;
+    for(const auto &arg:args)if(arg=="--smoke"||arg.endsWith("-smoke"))protectionRoot=temporaryProtection.path();
+    if(args.contains("--recovery-crash-fixture"))protectionRoot=args.value(args.indexOf("--recovery-crash-fixture")+1);
+    if(args.contains("--recovery-after-crash"))protectionRoot=args.value(args.indexOf("--recovery-after-crash")+1);
+    Window w(protectionRoot);
     if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
     if(args.contains("--open-project")){const int i=args.indexOf("--open-project");if(i+1>=args.size()||!w.openNative(args.at(i+1),false))return 4;}
     // Desktop/file-manager association invokes the binary with a single path.
     if(args.size()==2&&args.at(1).endsWith(".rbsb3d",Qt::CaseInsensitive)&&!w.openNative(args.at(1),true))return 4;
     w.show();
+    if(args.size()==1)QTimer::singleShot(650,&w,[&]{w.offerRecovery();});
+    if(args.contains("--recovery-smoke")){
+        const int i=args.indexOf("--recovery-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkRecoveryWorkspace(args.value(i+1))?0:33);});
+    }
+    if(args.contains("--recovery-crash-fixture")){
+        const int i=args.indexOf("--recovery-crash-fixture");
+        QTimer::singleShot(650,&app,[&,i]{if(!w.createCrashFixture(args.value(i+2)))app.exit(34);});
+    }
+    if(args.contains("--recovery-after-crash")){
+        const int i=args.indexOf("--recovery-after-crash");
+        QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAfterCrash(args.value(i+2),args.value(i+3))?0:35);});
+    }
     if(args.contains("--help-smoke")){
         const int i=args.indexOf("--help-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkHelpWorkspace(args.value(i+1))?0:32);});
     }

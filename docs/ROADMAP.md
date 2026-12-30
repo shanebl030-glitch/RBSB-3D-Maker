@@ -85,3 +85,17 @@ Owner approved moving to the first animation milestone after testing the SVG lib
 ## Owner feedback — v0.9.0-dev1.1 (independent SVG size)
 
 After the SVG artwork library, the owner reported that the two-line RBSB slogan did not fit Arrowhead Sign or some other original artworks. Add independent width (length) and height controls (25–400%) in Design settings for both library and imported SVGs, plus an optional lock of original aspect ratio (enabling it matches height to the current width), and Reset size. Transforms operate on the original filled contour before boolean cuts, bevels and frame offsets so lettering and panel depth are untouched. Keep the size settings when switching temporarily to a parametric shape and reset on replacement/removal. Persist only non-default SVG sizing in schema 14, including animation settings and inactive portable assets; ordinary projects remain in their prior schema. Test exact owner subtitle coverage, unchanged glyph geometry, resized holes, all modes, independent/locked edits, reset, save/reopen, external import, undo/redo and installed render. Continue the animation roadmap after owner acceptance; no release or merge.
+
+
+## Stage 8 follow-up — v0.9.0-dev5 (project protection)
+
+Owner approved local autosave, crash recovery and rolling project backups.
+Create atomic separate recovery copies every 30 seconds for unsaved artwork,
+with manual checkpoint, status feedback and startup recovery offer.
+Keep three previous saved native versions per project, block overwrites
+if backup creation fails, restore as an unsaved editable copy and leave
+the native format unchanged. Validate integrity, active-session locking,
+actual killed-process recovery, timer and clean lifecycle, failed saves,
+regression tests and installed Debian candidate. Update categorized offline
+Help. External backups and session-history persistence remain separate;
+no automatic cloud sync, merge or production publication.

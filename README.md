@@ -80,7 +80,7 @@ Saving or Save As retains the history and returning to the saved state clears th
 
 Use **File → New project** (Ctrl+N), **Open project** (Ctrl+O), **Save project** (Ctrl+S), and **Save project as** (Ctrl+Shift+S). Native `.rbsb3d` files contain versioned JSON with the complete supported editable artwork: text and UTF-16 style runs, fonts/relative size/bold/italic, tracking/line spacing/alignment, mesh quality, default and per-part geometry, exact RGBA colours, material finishes, three-light rig, rotation, fit-reference orientation, zoom and canvas offsets. Fonts are referenced by name, not embedded, and absent fonts use the system fallback. Native projects are distinct from exported raster images. File-manager MIME association and command-line `--open-project path.rbsb3d` are supported.
 
-Save writes atomically without direct-write fallback. Opening validates format, schema version, bounds and character runs before replacing the active design; malformed, oversized (over 48 MiB or 20,000 UTF-16 text units) and newer-version files are rejected. Mesh rendering still has its existing 2,000-unit limit. Dirty-state protection covers text, styles, lighting, colour, geometry and camera changes; New/Open/Import/Quit ask to Save, Discard or Cancel when changes are unsaved. **File → Import Xara project** remains experimental, and imported artwork saves to a new native file without modifying the original .x3d. Unsaved crash recovery/autosave and future non-texture asset embedding are not yet implemented.
+Save writes atomically without direct-write fallback. Opening validates format, schema version, bounds and character runs before replacing the active design; malformed, oversized (over 48 MiB or 20,000 UTF-16 text units) and newer-version files are rejected. Mesh rendering still has its existing 2,000-unit limit. Dirty-state protection covers text, styles, lighting, colour, geometry and camera changes; New/Open/Import/Quit ask to Save, Discard or Cancel when changes are unsaved. **File → Import Xara project** remains experimental, and imported artwork saves to a new native file without modifying the original .x3d. See the automatic recovery and backup workflow below.
 
 ## Selection properties
 
@@ -239,3 +239,24 @@ animation, model formats, Blender imports/navigation, slicers and print-job
 transfer. Model exports are geometry, not printer-ready instructions; the
 printer's own slicer and validation remain necessary. Opening, searching and
 closing Help does not modify the artwork or its history.
+
+
+### Automatic recovery and saved-version backups (0.9.0-dev5)
+
+Unsaved artwork receives a separate local recovery copy every 30 seconds
+(or immediately via **File → Create recovery copy now**). A successful save
+clears the active recovery copy; New/Open/Import and normal close clear it
+only after the existing unsaved-work decision. A normal launch offers
+inactive crash copies. **File → Recovery & backups…** lists inactive recovery
+copies and the last three previous saved versions per native project.
+Restore opens editable, unsaved artwork and does not overwrite the source.
+The old recovery copy is removed only after the recovered artwork has a
+new durable recovery copy. Native project schemas are unchanged.
+
+Protection records are local under the XDG user data directory (normally
+`~/.local/share/rbsb-3d-maker`), use atomic writes, validation, checksums and
+session locks. Backup failure prevents overwriting an existing project;
+Save As can write a new file. Recovery is not a substitute for normal saves
+and external backups; recent edits since the last successful snapshot can
+be lost. Undo history is session-only. The offline Help Centre now includes
+the recovery workflow.
