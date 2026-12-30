@@ -576,8 +576,8 @@ int nativeProjectTest(){
         auto invalid=animationRoot;auto anim=invalid.value("animation").toObject();anim.remove(key);invalid["animation"]=anim;
         if(!reject(QJsonDocument(invalid).toJson()))return fail("missing animation field: "+key);
     }
-    auto invalid=animationRoot;auto anim=invalid.value("animation").toObject();anim["fps"]=61;invalid["animation"]=anim;
-    if(!reject(QJsonDocument(invalid).toJson())||!decodeNativeProject(customBytes,restored,error)||
+    auto badAnimation=animationRoot;auto anim=badAnimation.value("animation").toObject();anim["fps"]=61;badAnimation["animation"]=anim;
+    if(!reject(QJsonDocument(badAnimation).toJson())||!decodeNativeProject(customBytes,restored,error)||
        !(restored.animation==AnimationSettings{}))return fail("animation bounds and schema twelve compatibility");
     auto broken=selectedRoot;broken["selectedTextureAssets"]=QJsonObject{};
     if(!reject(QJsonDocument(broken).toJson()))return fail("missing selected texture asset");
