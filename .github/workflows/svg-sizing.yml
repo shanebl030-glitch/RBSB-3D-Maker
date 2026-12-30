@@ -4,6 +4,8 @@ on:
     branches: [dev/animation-foundation]
     paths:
       - src/animation*
+      - src/model_export*
+      - tests/verify_model_exports.py
       - src/mesh.cpp
       - src/mesh.h
       - src/main.cpp
@@ -23,7 +25,7 @@ jobs:
       - name: Install build and graphics dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core ffmpeg
+          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core ffmpeg zlib1g-dev blender
       - name: Configure and build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -36,6 +38,10 @@ jobs:
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --animation-smoke artifacts/animation
       - name: Animation templates and real video export
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --animation-export-smoke artifacts/animation-export
+      - name: Five real model formats and independent file readers
+        run: |
+          QT_QPA_PLATFORM=offscreen ./build/rbsb-3d-maker --model-export-test artifacts/models --require-blender
+          python3 tests/verify_model_exports.py artifacts/models --require-blender
       - name: Build Debian candidate
         run: |
           (cd build && cpack -G DEB)
@@ -49,6 +55,8 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --svg-sizing-smoke artifacts/installed-svg-sizing
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --animation-smoke artifacts/installed-animation
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --animation-export-smoke artifacts/installed-animation-export
+          QT_QPA_PLATFORM=offscreen rbsb-3d-maker --model-export-test artifacts/installed-models --require-blender
+          python3 tests/verify_model_exports.py artifacts/installed-models --require-blender
       - name: Upload focused candidate evidence
         if: always()
         uses: actions/upload-artifact@v4

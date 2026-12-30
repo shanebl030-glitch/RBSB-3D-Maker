@@ -14,13 +14,17 @@ jobs:
       - name: Install build and graphics dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core ffmpeg
+          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core ffmpeg zlib1g-dev
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build
       - name: Geometry tests
         run: ctest --test-dir build --output-on-failure --output-junit geometry-results.xml
+      - name: Native model file verification (Blender optional)
+        run: |
+          QT_QPA_PLATFORM=offscreen ./build/rbsb-3d-maker --model-export-test artifacts/models
+          python3 tests/verify_model_exports.py artifacts/models
       - name: Software OpenGL smoke test
         run: |
           mkdir -p artifacts
@@ -103,6 +107,8 @@ jobs:
           sudo apt-get install -y ./artifacts/*.deb
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" rbsb-3d-maker --smoke artifacts/installed-preview.png
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --export-smoke artifacts/installed-export
+          QT_QPA_PLATFORM=offscreen rbsb-3d-maker --model-export-test artifacts/installed-models
+          python3 tests/verify_model_exports.py artifacts/installed-models
           QT_QPA_PLATFORM=offscreen rbsb-3d-maker --camera-test
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --camera-smoke artifacts/installed-camera-front.png artifacts/installed-camera-turned.png artifacts/installed-camera-position.png
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" rbsb-3d-maker --bevel-control-smoke artifacts/installed-bevel-width.png

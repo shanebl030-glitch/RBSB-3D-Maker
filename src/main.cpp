@@ -10,6 +10,7 @@
 #include "project_io.h"
 #include "animation_panel.h"
 #include "animation_export.h"
+#include "model_export.h"
 #include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -1517,7 +1518,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev2");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev3");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -1557,6 +1558,9 @@ public:
         auto *exportMotion=file->addAction(style()->standardIcon(QStyle::SP_MediaPlay),"Export animation…");
         exportMotion->setObjectName("exportAnimationAction");exportMotion->setShortcut(QKeySequence("Ctrl+Shift+A"));
         connect(exportMotion,&QAction::triggered,this,[this]{exportAnimation();});
+        auto *exportModel=file->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),"Export 3D model…");
+        exportModel->setObjectName("exportModelAction");exportModel->setShortcut(QKeySequence("Ctrl+Shift+M"));
+        connect(exportModel,&QAction::triggered,this,[this]{exportModelArtwork();});
         file->addSeparator();auto *quit=file->addAction("Quit");quit->setShortcut(QKeySequence::Quit);connect(quit,&QAction::triggered,this,&QWidget::close);
         auto *editMenu=menuBar()->addMenu("&Edit");
         undoAction=editMenu->addAction(QIcon::fromTheme("edit-undo"),"&Undo");
@@ -1590,7 +1594,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev2 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev3 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -5121,7 +5125,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev2 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev3 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -5459,6 +5463,51 @@ private:
         view->rx=p.angles.x();view->ry=p.angles.y();view->rz=p.angles.z();view->fit();
         refreshStyleControls();syncText();
         statusBar()->showMessage("Template applied: "+p.name,3000);
+    }
+    void exportModelArtwork(){
+        animationPanel->pause();
+        ModelExportDialog dialog(this);
+        if(dialog.exec()!=QDialog::Accepted)return;
+        const auto options=dialog.options();
+        auto geometry=view->geometry;geometry.quality=options.quality;
+        QString error;ExportModel model;
+        {
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            bool ok=false;
+            try{ok=prepareExportModel(makeTextMesh(view->text,view->font,geometry),geometry,view->look(),options,model,error);}
+            catch(const std::bad_alloc&){error="Insufficient memory. Choose a lower mesh quality or simplify the artwork.";}
+            QApplication::restoreOverrideCursor();
+            if(!ok){QMessageBox::warning(this,"Export 3D model",error);return;}
+        }
+        const auto dims=model.dimensions;
+        QString summary=QString("%1 × %2 × %3 mm · %4 triangles · %5 parts")
+            .arg(dims.x(),0,'f',2).arg(dims.y(),0,'f',2).arg(dims.z(),0,'f',2).arg(model.triangles).arg(model.parts.size());
+        if(!model.closed()){
+            summary+=QString("\n%1 boundary edges, %2 other edge defects. Mesh repair may be needed.").arg(model.openEdges).arg(model.badEdges);
+            if(options.format==ModelFormat::ThreeMF){
+                QMessageBox::warning(this,"3MF mesh validation",summary+"\n3MF requires closed surfaces. Try a simpler bevel or export OBJ for repair.");return;
+            }
+        }
+        if(options.format==ModelFormat::ThreeMF||options.format==ModelFormat::STL){
+            if(model.overlappingPartsPossible)summary+="\nSeparate or intersecting parts may need a boolean union for printing.";
+            summary+="\nEdge validation does not establish self-intersection, minimum wall thickness or printability. Check in your slicer.";
+        }
+        if(QMessageBox::question(this,"Confirm 3D model",summary,QMessageBox::Ok|QMessageBox::Cancel)!=QMessageBox::Ok)return;
+        QFileDialog save(this,"Save 3D model",QDir::homePath(),modelFilter(options.format));
+        save.setAcceptMode(QFileDialog::AcceptSave);save.setFileMode(QFileDialog::AnyFile);
+        save.setDefaultSuffix(modelExtension(options.format));save.selectFile("RBSB-model."+modelExtension(options.format));
+        if(save.exec()!=QDialog::Accepted||save.selectedFiles().isEmpty())return;
+        const auto path=save.selectedFiles().first();QString sidecar;
+        QProgressDialog progress("Writing model…","Cancel",0,0,this);
+        progress.setWindowTitle("Export 3D model");progress.setWindowModality(Qt::ApplicationModal);progress.setMinimumDuration(0);progress.show();
+        bool ok=false;
+        try{ok=writeExportModel(model,options,path,error,[&](const QString &step){
+            progress.setLabelText(step);QApplication::processEvents();return !progress.wasCanceled();
+        },&sidecar);}catch(const std::bad_alloc&){error="Insufficient memory during model export.";}
+        progress.close();
+        if(!ok){if(error!="Export cancelled.")QMessageBox::warning(this,"Export 3D model",error);return;}
+        statusBar()->showMessage("3D model exported: "+QFileInfo(path).fileName(),6000);
+        if(!sidecar.isEmpty())QMessageBox::information(this,"OBJ exported","Keep the companion material file beside the OBJ:\n"+QFileInfo(sidecar).fileName());
     }
     bool renderAnimationTo(const QString &path,const AnimationSettings &settings,const AnimationExportOptions &options,
                            const AnimationExportProgress &progress,QString &error){
@@ -6010,6 +6059,11 @@ int main(int argc,char **argv){
     format.setDepthBufferSize(24);format.setStencilBufferSize(8);format.setSamples(4);QSurfaceFormat::setDefaultFormat(format);
     QApplication app(argc,argv);
     app.setStyle(QStyleFactory::create("Fusion"));Window::applyTheme(false);
+    if(app.arguments().contains("--model-export-test")){
+        const int i=app.arguments().indexOf("--model-export-test");
+        auto folder=app.arguments().value(i+1);if(folder.startsWith("--"))folder.clear();
+        return modelExportTest(folder,app.arguments().contains("--require-blender"));
+    }
     if(app.arguments().contains("--geometry-test"))return geometryTest();
     if(app.arguments().contains("--design-test"))return designTest();
     if(app.arguments().contains("--svg-test"))return svgShapeTest()||svgGeometryTest();

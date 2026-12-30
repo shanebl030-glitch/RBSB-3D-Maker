@@ -192,3 +192,35 @@ and geometry used by still-image export:
 The Debian package includes FFmpeg as a dependency. Advanced motion settings
 use native format 16; projects using legacy motion and other legacy settings
 retain the earlier compatible format where possible.
+
+### Static 3D model export (0.9.0-dev3)
+
+Choose **File → Export 3D model…** (Ctrl+Shift+M) to export the actual
+extruded artwork, not a raster image. Choose High/Ultra detail, a physical
+width in millimetres (default 100 mm), and face-up or upright orientation.
+Geometry is placed with its lowest point at Z=0 and centred in X/Y.
+The view camera and transient animation pose do not change the model.
+
+- **3MF:** standard ZIP-packaged manufacturing model, explicit millimetres
+  and per-face base colours. Requires closed, consistently oriented surfaces.
+- **STL:** binary mesh in millimetre coordinates, including holes and bevels;
+  STL has no units field, materials or colours.
+- **OBJ:** indexed mesh, corner normals and companion MTL for base colours.
+  Keep both files together; existing MTL files are never overwritten.
+- **PLY:** indexed binary little-endian mesh with vertex and per-face colours;
+  colour support varies by reader.
+- **BLEND:** native mesh objects and approximate Principled BSDF materials
+  saved using locally installed Blender in background mode. Install with
+  `sudo apt install blender` if desired. No online service or Blender add-on
+  is required; Blender is optional for all other formats.
+
+Exports retain text geometry, SVG outlines, board/border/cutout geometry,
+individual styles and actual extrusion. They do not recreate the editor's
+procedural textures, lighting, reflection, shadow, camera or animation.
+The model exporter welds coincident vertices, attempts to stitch collinear
+boundary T-junctions, drops degenerate triangles and checks edge orientation.
+Closed edges do not guarantee absence of self-intersections, sufficient
+wall thickness or printability. Separate and overlapping artwork parts are
+not automatically boolean-unioned; check or repair in the intended slicer
+before printing. Model export has a 1.5 million triangle limit and does not
+silently reduce requested mesh quality.
