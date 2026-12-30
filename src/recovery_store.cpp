@@ -221,15 +221,19 @@ int RecoveryStore::selfTest(){
     auto fail=[](const QString &why){qCritical()<<"Recovery store QA failed:"<<why;return 1;};
     QTemporaryDir temp;if(!temp.isValid())return fail("temporary directory");
     const auto root=temp.filePath("protection");RecoveryStore other(root);
-    NativeProject p;p.text="RBSB original";QString error;
+    auto text=[](NativeProject &project,const QString &value){
+        project.text=value;
+        project.geometry.runs={{0,int(value.size()),project.font.family(),100,project.font.bold(),project.font.italic()}};
+    };
+    NativeProject p;text(p,"RBSB original");QString error;
     const auto path=temp.filePath("artwork.rbsb3d");
     NativeProject got;std::unique_ptr<QLockFile> claim;
     if(!other.saveWithBackup(path,p,error))return fail(error);
     {
         RecoveryStore live(root);
-        p.text="Untitled recovery • unsaved";
+        text(p,"Untitled recovery • unsaved");
         if(!live.snapshot(p,{},"Untitled",error)||!other.entries(false).isEmpty())return fail("live lock / untitled");
-        p.text="Latest recovery";p.geometry.depth=.6f;p.animation.mode=MotionMode::RotateY;
+        text(p,"Latest recovery");p.geometry.depth=.6f;p.animation.mode=MotionMode::RotateY;
         if(!live.snapshot(p,path,"artwork",error)||other.entries(false).size()!=0)return fail("snapshot update");
         const auto kept=live.snapshotPath();
         auto invalid=p;invalid.geometry.depth=-1;
@@ -245,7 +249,7 @@ int RecoveryStore::selfTest(){
     QStringList expected;
     for(int i=0;i<5;++i){
         if(!readNativeProject(path,got,error))return fail(error);
-        expected.prepend(got.text);p.text=QString("Saved version %1").arg(i);
+        expected.prepend(got.text);text(p,QString("Saved version %1").arg(i));
         QThread::msleep(3);
         if(!other.saveWithBackup(path,p,error))return fail(error);
     }
@@ -260,7 +264,7 @@ int RecoveryStore::selfTest(){
     if(!other.saveWithBackup(path,p,error)||other.entries(true).size()!=3)return fail("unchanged save");
     const auto brokenRoot=temp.filePath("not-a-directory");QFile broken(brokenRoot);
     if(!broken.open(QIODevice::WriteOnly)||broken.write("blocked")!=7)return fail("failure fixture");
-    broken.close();RecoveryStore blocked(brokenRoot);auto changed=p;changed.text="must not overwrite";
+    broken.close();RecoveryStore blocked(brokenRoot);auto changed=p;text(changed,"must not overwrite");
     if(blocked.saveWithBackup(path,changed,error)||!readNativeProject(path,got,error)||got.text!=p.text)return fail("backup failure protection");
     // Check corruption cannot replace the active project.
     QFile damaged(backups.front().file);
