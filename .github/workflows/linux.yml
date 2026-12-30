@@ -70,6 +70,8 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" ./build/rbsb-3d-maker --open-project artifacts/designs/octagon-frame.rbsb3d --smoke artifacts/designs/octagon-fresh-process.png
       - name: Directional cast shadows, transparent alpha, board receivers and tiled export
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --shadow-smoke artifacts/shadows
+      - name: Floor reflection, composition, alpha, text cursor and 8K export
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --reflection-smoke artifacts/reflections
       - name: Native project save, reopen, edit and render round trip
         run: |
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --project-smoke artifacts/projects
@@ -102,6 +104,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --surface-scope-smoke artifacts/installed-surface-scope
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --text-cursor-smoke artifacts/installed-text-cursor
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --undo-smoke artifacts/installed-history
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --reflection-smoke artifacts/installed-reflections
           QT_QPA_PLATFORM=offscreen rbsb-3d-maker --design-test
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --design-smoke artifacts/installed-designs
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --shadow-smoke artifacts/installed-shadows

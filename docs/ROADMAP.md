@@ -53,3 +53,10 @@ Develop in feature branches and draft pull requests; CI is evidence, not a subst
 ## Owner feedback (v0.6.0-dev4)
 
 - Fix 8K exports: previous version deliberately disabled AA above its MSAA memory budget and defaulted to the editor's fast mesh. Exports now default to Ultra and use tiled, bounded supersampling with optional hardware MSAA; no silent AA downgrade. Double Ultra curved panel detail and verify real native 8K chrome lettering/frame coverage, premultiplied alpha, tile seams, file dimensions and actual one-to-one edge crops. Retain fast interactive Preview by default.
+
+
+## Stage 4B — v0.8.0-dev1 (floor reflection)
+
+Continue the lighting/effects stage after the approved dev6 direct text cursor workflow. Add an original dedicated floor reflection inspector: enable, strength, relative length/gap and distance fade. Use the actual lit/textured mesh with per-character and panel materials, depth-resolved premultiplied compositing, fixed-reference camera composition and shared global tiled export projection. Persist non-default reflection settings in schema 9 and retain schemas 1–8; verify selection cursor projection, transparent and opaque outputs, exact state restoration, shadow coexistence, 8K AA and installed package. This is a planar view-aligned mirror effect rather than physical ray tracing or rough-surface blur. No merge or production publication without owner approval.
+
+Next: ambient occlusion and background/environment options, then custom SVG shapes and animation. The owner may reprioritise any feature.

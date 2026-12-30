@@ -37,10 +37,19 @@ struct ShadowSettings {
             distance==o.distance&&azimuth==o.azimuth&&elevation==o.elevation&&colour==o.colour;
     }
 };
+// A view-aligned mirrored artwork effect, separate from metallic surface reflectivity.
+struct ReflectionSettings {
+    bool enabled=false;
+    int opacity=48, length=48, gap=2, fade=100;
+    bool operator==(const ReflectionSettings &o)const{
+        return enabled==o.enabled&&opacity==o.opacity&&length==o.length&&gap==o.gap&&fade==o.fade;
+    }
+};
 struct LightingRig {
     std::array<DirectionalLight,3> lights;
     float ambient=.22f;
     ShadowSettings shadows;
+    ReflectionSettings reflection;
 };
 inline LightingRig defaultLighting(){
     LightingRig r;
@@ -50,7 +59,7 @@ inline LightingRig defaultLighting(){
     return r;
 }
 inline bool sameLighting(const LightingRig &a,const LightingRig &b){
-    if(a.ambient!=b.ambient||!(a.shadows==b.shadows))return false;
+    if(a.ambient!=b.ambient||!(a.shadows==b.shadows)||!(a.reflection==b.reflection))return false;
     for(size_t i=0;i<a.lights.size();++i){
         const auto &x=a.lights[i],&y=b.lights[i];
         if(x.azimuth!=y.azimuth||x.elevation!=y.elevation||x.intensity!=y.intensity||x.colour!=y.colour||x.enabled!=y.enabled)return false;

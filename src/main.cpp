@@ -22,6 +22,7 @@
 #include <QSurfaceFormat>
 #include <QMatrix4x4>
 #include <QVector4D>
+#include <QVector2D>
 #include <QMouseEvent>
 #include <QKeyEvent>
 #include <QEvent>
@@ -477,6 +478,12 @@ uniform float reflections;
 uniform float transmission;
 uniform float indexOfRefraction;
 uniform bool transparentOutput;
+uniform bool reflectionPass;
+uniform bool reflectionDepthOnly;
+uniform vec3 reflectionYAxis;
+uniform vec2 reflectionRange;
+uniform float reflectionOpacity;
+uniform float reflectionFade;
 uniform vec3 background;
 uniform sampler2D textureFront;
 uniform sampler2D textureBack;
@@ -559,6 +566,7 @@ vec3 perturbedNormal(vec3 n, float height, float strength){
     return normalize(n-grad);
 }
 void main(){
+if(reflectionDepthOnly){FragColor=vec4(0);return;}
 vec3 n=normalize(N);
 // The rounded profile is a quarter-ellipse. Evaluate its normal from
 // the interpolated local height per fragment instead of interpolating
@@ -714,7 +722,14 @@ if(shadowsEnabled){
     float amount=shadowCoverage(lightClip,bias)*shadowOpacity;
     c=mix(c,c*.25+shadowTint*.55,amount);
 }
-if(transparentOutput)FragColor=vec4(c*alpha,alpha);
+if(reflectionPass){
+    // A single premultiplied reflection contribution per visible sample.
+    // Fade from the bottom of the original object towards its top.
+    float t=clamp((dot(reflectionYAxis,localPosition)-reflectionRange.x)/reflectionRange.y,0.0,1.0);
+    float fade=mix(1.0,pow(max(0.0,1.0-t),1.35),reflectionFade);
+    alpha*=reflectionOpacity*fade;
+    FragColor=vec4(c*alpha,alpha);
+}else if(transparentOutput)FragColor=vec4(c*alpha,alpha);
 else FragColor=vec4(mix(background,c,alpha),1.0);
 }
 )";
@@ -937,7 +952,7 @@ private:
         if(dirty||cached.cursorCells.empty()||width()<=0||height()<=0)return cells;
         const qreal dpr=devicePixelRatioF();
         const auto frame=makeCameraFrame(cached.minCorner,cached.maxCorner,angles(),fitReference,
-            QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,panOffset);
+            QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,panOffset,lighting.reflection);
         const float face=frame.model.mapVector(QVector3D(0,0,1)).z();
         // Edge-on projected cells collapse; leave the artwork orbitable.
         // Text on a solid board/button is not editable from its hidden rear.
@@ -1189,7 +1204,7 @@ private:
         else glClearColor(style.background.redF(),style.background.greenF(),style.background.blueF(),1);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         if(scene.count<=0)return;
-        const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,fullOutput.isValid()?fullOutput:pixels,viewZoom,pan);
+        const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,fullOutput.isValid()?fullOutput:pixels,viewZoom,pan,rig.reflection);
         QOpenGLVertexArrayObject::Binder binding(&vao);if(!target.bind())return;
         const auto projection=tile.isValid()?exportTileProjection(fullOutput,tile)*frame.projection:frame.projection;
         if(shadowReady&&rig.shadows.backdrop){
@@ -1208,7 +1223,6 @@ private:
         program.setUniformValue("shadowsEnabled",shadowReady);
         program.setUniformValue("shadowMatrix",shadowMatrix);
         program.setUniformValue("shadowDirection",rig.shadows.direction());
-        program.setUniformValue("mvp",projection*frame.model);
         program.setUniformValue("normalMatrix",frame.model.normalMatrix());
         auto rgb=[](const QColor &c){return QVector3D(c.redF(),c.greenF(),c.blueF());};
         program.setUniformValue("localMin",scene.minCorner);
@@ -1220,10 +1234,13 @@ private:
         program.setUniformValue("ambient",rig.ambient);
         program.setUniformValue("transparentOutput",transparent);
         program.setUniformValue("background",rgb(style.background));
-        int boundTarget=-1;TextureSet boundTextures;bool texturesBound=false;
         program.enableAttributeArray(0);program.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
         program.enableAttributeArray(1);program.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
         program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
+        // Share the exact material/texture/lighting path between the main
+        // artwork and its reflected silhouette, including per-letter overrides.
+        auto drawBatches=[&](){
+        int boundTarget=-1;TextureSet boundTextures;bool texturesBound=false;
         for(const auto &batch:scene.batches){
             const int targetIndex=batch.support?1:0;
             if(boundTarget!=targetIndex){
@@ -1262,6 +1279,38 @@ private:
             program.setUniformValue("finish",batch.support?opts.design.finish:p.finish>=0?p.finish:int(style.finish));
             glDrawArrays(GL_TRIANGLES,GLint(batch.first),GLsizei(batch.count));
         }
+        };
+        const auto &refl=rig.reflection;
+        program.setUniformValue("reflectionPass",false);
+        program.setUniformValue("reflectionDepthOnly",false);
+        if(refl.enabled&&refl.opacity>0){
+            program.setUniformValue("mvp",projection*frame.reflectionModel);
+            program.setUniformValue("reflectionPass",true);
+            program.setUniformValue("reflectionDepthOnly",true);
+            program.setUniformValue("reflectionYAxis",QVector3D(frame.model(1,0),frame.model(1,1),frame.model(1,2)));
+            program.setUniformValue("reflectionRange",QVector2D(frame.reflectionLowY,frame.reflectionSpan));
+            program.setUniformValue("reflectionOpacity",refl.opacity/100.f);
+            program.setUniformValue("reflectionFade",refl.fade/100.f);
+            // Depth prepass resolves overlapping bevels and extrusion before
+            // blending. Stencil prevents double blending at coplanar joins.
+            // The same vertex program and projection are used in both passes.
+            glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
+            glDrawArrays(GL_TRIANGLES,0,scene.count);
+            glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+            program.setUniformValue("reflectionDepthOnly",false);
+            glDepthFunc(GL_EQUAL);glDepthMask(GL_FALSE);
+            glStencilMask(0xff);glClearStencil(0);glClear(GL_STENCIL_BUFFER_BIT);
+            glEnable(GL_STENCIL_TEST);glStencilFunc(GL_EQUAL,0,0xff);glStencilOp(GL_KEEP,GL_KEEP,GL_INCR);
+            glEnable(GL_BLEND);glBlendEquation(GL_FUNC_ADD);glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+            drawBatches();
+            // The reflection lies below the posed object and is not a
+            // real scene occluder. Restore the depth state for the artwork.
+            glDisable(GL_BLEND);glDisable(GL_STENCIL_TEST);
+            glDepthMask(GL_TRUE);glDepthFunc(GL_LESS);glClear(GL_DEPTH_BUFFER_BIT);
+            program.setUniformValue("reflectionPass",false);
+        }
+        program.setUniformValue("mvp",projection*frame.model);
+        drawBatches();
         unbindSurfaceTextures();glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);program.release();target.release();
     }
 };
@@ -1297,7 +1346,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.7.0");
+        setWindowTitle("RBSB 3D Maker • Development 0.8.0");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -1367,7 +1416,7 @@ public:
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.7.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.8.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -1428,7 +1477,7 @@ public:
         }
         designButtons[0]->setChecked(true);rail->addWidget(designGroup);rail->addSeparator();
         auto *group=new QActionGroup(this);group->setExclusive(true);
-        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures","Design","Shadows"};
+        const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures","Design","Shadows","Reflection"};
         for(int i=0;i<names.size();++i){
             auto *a=rail->addAction(toolIcon(i),names[i]);a->setCheckable(true);group->addAction(a);quick.push_back(a);
             a->setToolTip(names[i]+" properties");connect(a,&QAction::triggered,this,[this,i]{selectInspector(i);});
@@ -1689,7 +1738,7 @@ public:
             if(chosen.isValid())setLightColour(chosen);
         });
         connect(handles,&QCheckBox::toggled,this,[this](bool on){view->setLightHandles(on&&toolbox->currentIndex()==5&&dock->isVisible());});
-        connect(resetLights,&QPushButton::clicked,this,[this]{auto rig=defaultLighting();rig.shadows=view->lighting.shadows;view->setLighting(rig);queueHistoryCheckpoint();});
+        connect(resetLights,&QPushButton::clicked,this,[this]{auto rig=defaultLighting();rig.shadows=view->lighting.shadows;rig.reflection=view->lighting.reflection;view->setLighting(rig);queueHistoryCheckpoint();});
         connect(view,&Viewport::lightSelected,this,[this](int i){lightSelector->setCurrentIndex(i);refreshLighting();});
         connect(view,&Viewport::lightingChanged,this,[this]{refreshLighting();});
         refreshLighting();
@@ -1875,6 +1924,35 @@ public:
         connect(objectTarget,&QComboBox::currentIndexChanged,this,[this](int){syncEditingTarget();});
         refreshPartControls();
         toolbox->addItem(shadowScroll,toolIcon(10),"Cast shadows");
+        auto *reflectionPanel=page(11,"Floor reflection");
+        auto *reflectionForm=new QFormLayout;reflectionPanel->addLayout(reflectionForm);
+        reflectionEnabled=new QCheckBox("Enable floor reflection");reflectionForm->addRow(reflectionEnabled);
+        reflectionOpacity=slider(reflectionForm,"Strength %",0,100,48);
+        reflectionLength=slider(reflectionForm,"Length %",10,100,48);
+        reflectionGap=slider(reflectionForm,"Gap %",0,30,2);
+        reflectionFade=slider(reflectionForm,"Fade %",0,100,100);
+        reflectionLength->setToolTip("Mirror height relative to the posed artwork. Fit artwork includes the reflection.");
+        reflectionGap->setToolTip("Space between the artwork and its reflection, relative to artwork height.");
+        reflectionFade->setToolTip("100% fades out the far end; 0% keeps the full reflection at even strength.");
+        auto *reflectionHint=new QLabel("Reflects the actual lettering, board or frame below the artwork. The reflection matches surface colours, textures and lighting, including transparent exports.");
+        reflectionHint->setWordWrap(true);reflectionPanel->addWidget(reflectionHint);
+        auto *resetReflection=new QPushButton("Reset reflection");reflectionPanel->addWidget(resetReflection);reflectionPanel->addStretch();
+        auto bindReflection=[&](QSlider *control,int ReflectionSettings::*member){
+            connect(control,&QSlider::valueChanged,this,[this,member](int value){
+                if(lightSync)return;
+                view->lighting.reflection.*member=value;view->update();queueHistoryCheckpoint();
+            });
+        };
+        bindReflection(reflectionOpacity,&ReflectionSettings::opacity);
+        bindReflection(reflectionLength,&ReflectionSettings::length);
+        bindReflection(reflectionGap,&ReflectionSettings::gap);
+        bindReflection(reflectionFade,&ReflectionSettings::fade);
+        connect(reflectionEnabled,&QCheckBox::toggled,this,[this](bool on){
+            if(lightSync)return;
+            view->lighting.reflection.enabled=on;refreshLighting();view->update();queueHistoryCheckpoint();
+        });
+        connect(resetReflection,&QPushButton::clicked,this,[this]{view->lighting.reflection=ReflectionSettings{};refreshLighting();view->update();queueHistoryCheckpoint();});
+        refreshLighting();
         connect(toolbox,&QToolBox::currentChanged,this,[this](int i){
             if(i>=0&&i<int(quick.size()))quick[size_t(i)]->setChecked(true);
             view->setLightHandles(i==5&&handles->isChecked()&&dock->isVisible());
@@ -3186,6 +3264,128 @@ public:
         qInfo()<<"Cast shadow QA passed: controls, undo/redo, transparency, direction, softness, zero opacity, board surfaces, tile continuity and project persistence."<<"Partial alpha pixels:"<<shadowPixels<<"Surface pixels:"<<changedPixels<<"Tile differences:"<<different;
         return true;
     }
+    bool checkReflectionWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Reflection QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or evidence folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        resize(1600,900);applyPreset(0,2);
+        auto p=captureProject();p.text="RBSB\nRespect Between Solid Brothers";
+        p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        p.geometry.runs={{0,4,"DejaVu Sans",100,true,false,{}},{5,int(p.text.size())-5,"DejaVu Serif",20,true,false,{}}};
+        p.geometry.design.mode=DesignMode::Border;p.geometry.design.shape=DesignShape::RoundedRectangle;
+        p.geometry.design.padding=18;p.geometry.design.borderWidth=9;p.geometry.design.finish=int(SurfaceFinish::Chrome);
+        p.geometry.design.colour=QColor("#82c9de");
+        p.geometry.profile=2;p.geometry.bevelWidth=.016f;
+        p.look.finish=SurfaceFinish::PolishedSilver;p.look.background=QColor("#090e16");
+        p.look.textures=TextureSet{};QString error;
+        if(!makeTexturePreset(1,p.look.textures[0],error))return fail("texture fixture: "+error);
+        p.look.textures[0].bump=0;p.look.textures[0].scale=110;
+        p.angles={0,0,0};p.fitAngles=p.angles;p.zoom=1;p.pan={};
+        p.lighting=defaultLighting();applyNativeState(p);selectInspector(11);settle();resetHistory();
+        if(!reflectionEnabled->isVisible()||reflectionEnabled->isChecked()||reflectionOpacity->isEnabled()||
+           !quick[11]->isChecked()||toolbox->currentIndex()!=11)return fail("inspector access or defaults");
+        auto state=[&]{return nativeProjectState(captureProject());};
+        RasterOptions opt;opt.size={960,540};opt.transparent=true;opt.meshQuality=int(MeshQuality::High);
+        auto render=[&](const QString &name=QString(),int tile=0){
+            const auto r=view->renderExport(opt,nullptr,tile);
+            if(!r.error.isEmpty()||r.image.isNull()){qCritical()<<r.error;return QImage();}
+            if(!name.isEmpty()&&!r.image.save(path(name)))return QImage();
+            return r.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        };
+        const auto initial=state();const auto plain=render();
+        if(plain.isNull())return fail("default render");
+        reflectionEnabled->setChecked(true);settle();checkpointHistory();const auto enabledState=state();
+        if(initial==enabledState||!reflectionOpacity->isEnabled())return fail("enable history");
+        undoAction->trigger();settle();
+        if(state()!=initial||reflectionEnabled->isChecked())return fail("undo reflection enable");
+        redoAction->trigger();settle();
+        if(state()!=enabledState||!reflectionEnabled->isChecked())return fail("redo reflection enable");
+        // At 100% length and zero gap, the original and reflection are exact
+        // inversions about the centre line. Compare premultiplied RGB and
+        // alpha independently; the reflected silhouette may not overblend.
+        reflectionLength->setValue(100);reflectionGap->setValue(0);reflectionFade->setValue(0);
+        reflectionOpacity->setValue(0);settle();
+        const auto zero=render();
+        reflectionOpacity->setValue(50);settle();
+        const auto mirror=render("full-mirror-alpha.png");
+        if(zero.isNull()||mirror.isNull())return fail("full mirror export");
+        int opaque=0,reflected=0,matching=0,overdraw=0,mainChanges=0;
+        const int centre=mirror.height()/2;
+        for(int y=0;y<centre;++y)for(int x=0;x<mirror.width();++x){
+            const auto a=zero.pixel(x,y),b=mirror.pixel(x,y),c=mirror.pixel(x,mirror.height()-1-y);
+            if(std::max({std::abs(qRed(a)-qRed(b)),std::abs(qGreen(a)-qGreen(b)),std::abs(qBlue(a)-qBlue(b)),std::abs(qAlpha(a)-qAlpha(b))})>12)++mainChanges;
+            if(qAlpha(c)>8)++reflected;
+            if(qAlpha(c)>130)++overdraw;
+            if(qAlpha(a)>250){
+                ++opaque;
+                if(std::abs(qAlpha(c)-128)<=4&&
+                   std::abs(qRed(c)*2-qRed(a))<20&&std::abs(qGreen(c)*2-qGreen(a))<20&&std::abs(qBlue(c)*2-qBlue(a))<20)++matching;
+            }
+        }
+        qInfo()<<"Full mirror pixels: opaque"<<opaque<<"reflected"<<reflected<<"matching"<<matching<<"overdraw"<<overdraw<<"main differences"<<mainChanges;
+        if(opaque<1000||reflected<1000||matching*100<opaque*95||overdraw>5||mainChanges>100)
+            return fail("mirror geometry/colour, alpha overdraw or original changed");
+        // Strength, fade and length are independently controllable.
+        reflectionFade->setValue(100);settle();const auto faded=render("faded-mirror-alpha.png");
+        if(faded.isNull())return fail("faded render");
+        qint64 fadeSum=0,fullSum=0;
+        for(int y=centre;y<mirror.height();++y)for(int x=0;x<mirror.width();++x){
+            fadeSum+=qAlpha(faded.pixel(x,y));fullSum+=qAlpha(mirror.pixel(x,y));
+        }
+        if(fadeSum>=fullSum*3/4||fadeSum<fullSum/10)return fail("distance fade");
+        reflectionLength->setValue(48);reflectionGap->setValue(3);reflectionOpacity->setValue(58);
+        view->rx=8;view->ry=-18;view->rz=1;view->fit();settle();
+        const auto tiledA=render(QString(),257),tiledB=render(QString(),509);
+        if(tiledA.isNull()||tiledB.isNull())return fail("tiled reflection");
+        int differences=0;
+        for(int y=0;y<tiledA.height();++y)for(int x=0;x<tiledA.width();++x){
+            const auto a=tiledA.pixel(x,y),b=tiledB.pixel(x,y);
+            if(std::max({std::abs(qRed(a)-qRed(b)),std::abs(qGreen(a)-qGreen(b)),std::abs(qBlue(a)-qBlue(b)),std::abs(qAlpha(a)-qAlpha(b))})>16)++differences;
+        }
+        if(qint64(differences)*250>qint64(opt.size.width())*opt.size.height())return fail("tile subdivision continuity");
+        // Projected text cursor still follows the composed artwork, not its reflection.
+        cursorAction->setChecked(true);settle();const int begin=p.text.indexOf("Between");
+        const auto point=(view->cursorScreenPosition(begin+2)+view->cursorScreenPosition(begin+3))*.5;
+        if(!QRectF(view->rect()).contains(point))return fail("cursor outside reflection composition");
+        QMouseEvent dbl(QEvent::MouseButtonDblClick,point,QPointF(view->mapToGlobal(point.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(view,&dbl);
+        QMouseEvent up(QEvent::MouseButtonRelease,point,QPointF(view->mapToGlobal(point.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(view,&up);settle();
+        if(edit->textCursor().selectedText()!="Between")return fail("text selection with reflection");
+        cursorAction->setChecked(false);settle();
+        opt.transparent=false;const auto opaqueExport=render("reflection-artwork.png");
+        if(opaqueExport.isNull())return fail("opaque background export");
+        for(int y=0;y<opaqueExport.height();y+=3)for(int x=0;x<opaqueExport.width();x+=3)
+            if(qAlpha(opaqueExport.pixel(x,y))!=255)return fail("opaque background alpha");
+        // Check actual shadows + reflections together rather than treating
+        // the reflected artwork as an additional shadow caster.
+        view->lighting.shadows.enabled=true;view->lighting.shadows.opacity=45;view->lighting.shadows.softness=35;
+        view->lighting.shadows.distance=15;view->update();settle();
+        const auto combined=render("reflection-and-shadow.png");
+        if(combined.isNull()||combined==opaqueExport)return fail("reflection and shadows coexist");
+        const auto saved=state();const auto project=path("reflections.rbsb3d");
+        if(!saveNativeTo(project,false)||!openNative(project,false)||state()!=saved||
+           !reflectionEnabled->isChecked()||reflectionLength->value()!=48||reflectionGap->value()!=3||
+           reflectionOpacity->value()!=58||reflectionFade->value()!=100)return fail("exact reflection project round trip");
+        // Visual evidence of the real installed UI, reflection and alpha.
+        selectInspector(11);settle();
+        if(!grab().save(path("reflection-workspace.png")))return fail("workspace evidence");
+        view->lighting.shadows.enabled=false;view->update();settle();
+        RasterOptions large=opt;large.size={7680,4320};large.transparent=true;large.meshQuality=int(MeshQuality::Ultra);
+        const auto high=view->renderExport(large);
+        if(!high.error.isEmpty()||high.image.size()!=large.size||high.samples<4||high.tiles<2)return fail("8K reflection render: "+high.error);
+        qint64 alpha8k=0;
+        for(int y=large.size.height()*3/4;y<large.size.height();y+=8)for(int x=0;x<large.size.width();x+=8){
+            const int a=qAlpha(high.image.pixel(x,y));if(a>0&&a<255)++alpha8k;
+        }
+        if(alpha8k<100||!high.image.save(path("8k-reflection-alpha.png")))return fail("8K reflection alpha evidence");
+        reflectionEnabled->setChecked(false);settle();
+        if(view->lighting.reflection.enabled||reflectionLength->isEnabled())return fail("disable reflection");
+        startNewProject();settle();if(!(view->lighting.reflection==ReflectionSettings{}))return fail("new project defaults");
+        qInfo()<<"Floor reflection QA passed: exact mirrored colours/alpha, no overdraw, strength, length/gap/fade, cursor, tile continuity, shadows, undo/redo, native round trip and smooth 8K."<<"Mirror match"<<matching<<"/"<<opaque<<"tile differences"<<differences<<"8K reflection alpha samples"<<alpha8k;
+        return true;
+    }
     bool checkLightingWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Lighting QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -3895,7 +4095,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.7.0 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.8.0 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -4073,6 +4273,8 @@ private:
     QCheckBox *shadowEnabled=nullptr,*shadowBackdrop=nullptr;
     QPushButton *shadowColour=nullptr;
     QSlider *shadowOpacity=nullptr,*shadowSoftness=nullptr,*shadowDistance=nullptr,*shadowAzimuth=nullptr,*shadowElevation=nullptr;
+    QCheckBox *reflectionEnabled=nullptr;
+    QSlider *reflectionOpacity=nullptr,*reflectionLength=nullptr,*reflectionGap=nullptr,*reflectionFade=nullptr;
     bool lightSync=false;
     DirectionalLight &currentLight(){return view->lighting.lights[size_t(std::clamp(view->selectedLight,0,2))];}
     void setLightColour(const QColor &colour){
@@ -4104,6 +4306,13 @@ private:
             shadowBackdrop->setEnabled(sh.enabled);shadowColour->setEnabled(sh.enabled);
             for(auto *slider:{shadowOpacity,shadowSoftness,shadowAzimuth,shadowElevation})slider->setEnabled(sh.enabled);
             shadowDistance->setEnabled(sh.enabled&&sh.backdrop);
+        }
+        if(reflectionEnabled){
+            const auto &refl=view->lighting.reflection;
+            reflectionEnabled->setChecked(refl.enabled);
+            reflectionOpacity->setValue(refl.opacity);reflectionLength->setValue(refl.length);
+            reflectionGap->setValue(refl.gap);reflectionFade->setValue(refl.fade);
+            for(auto *slider:{reflectionOpacity,reflectionLength,reflectionGap,reflectionFade})slider->setEnabled(refl.enabled);
         }
         lightSync=false;
     }
@@ -4233,6 +4442,8 @@ private:
         case 1:{QPolygonF cube({QPointF(24,5),{40,14},{40,33},{24,43},{8,33},{8,14},{24,5}});p.drawPolyline(cube);p.drawLine(8,14,24,24);p.drawLine(40,14,24,24);p.drawLine(24,24,24,43);break;}
         case 2:{QPolygonF a({QPointF(5,15),{15,5},{33,5},{43,15},{43,33},{33,43},{15,43},{5,33},{5,15}});p.drawPolyline(a);p.drawRect(15,15,18,18);break;}
         case 3:{p.setBrush(QColor("#38bfd8"));p.drawEllipse(QPointF(17,18),9,9);p.setBrush(QColor("#f3b76c"));p.drawEllipse(QPointF(31,18),9,9);p.setBrush(QColor("#c9a3ed"));p.drawEllipse(QPointF(24,31),9,9);break;}
+        case 11:{p.drawLine(5,24,43,24);p.drawRoundedRect(QRectF(10,5,28,14),3,3);
+            p.setPen(QPen(QColor("#327282"),3,Qt::DashLine,Qt::RoundCap));p.drawRoundedRect(QRectF(10,29,28,11),3,3);break;}
         case 10:{p.setBrush(QColor("#327282"));p.drawEllipse(QRectF(17,23,27,17));p.setBrush(QColor("#38bfd8"));p.drawEllipse(QRectF(5,8,25,20));break;}
         case 8:{p.drawRect(7,7,34,34);p.drawLine(7,19,41,19);p.drawLine(7,30,41,30);p.drawLine(19,7,19,41);p.drawLine(30,7,30,41);break;}
         case 7:{p.drawEllipse(QRectF(7,7,34,34));p.drawArc(QRectF(10,10,28,28),25*16,145*16);p.drawLine(23,9,23,39);break;}
@@ -4608,7 +4819,7 @@ static int geometryTest(){
 }
 int main(int argc,char **argv){
     QSurfaceFormat format;format.setVersion(3,3);format.setProfile(QSurfaceFormat::CoreProfile);
-    format.setDepthBufferSize(24);format.setSamples(4);QSurfaceFormat::setDefaultFormat(format);
+    format.setDepthBufferSize(24);format.setStencilBufferSize(8);format.setSamples(4);QSurfaceFormat::setDefaultFormat(format);
     QApplication app(argc,argv);
     app.setStyle(QStyleFactory::create("Fusion"));Window::applyTheme(false);
     if(app.arguments().contains("--geometry-test"))return geometryTest();
@@ -4651,6 +4862,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--shadow-smoke")){
         const int i=args.indexOf("--shadow-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkShadowWorkspace(args.value(i+1))?0:21);});
+    }
+    if(args.contains("--reflection-smoke")){
+        const int i=args.indexOf("--reflection-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkReflectionWorkspace(args.value(i+1))?0:25);});
     }
     if(args.contains("--lighting-smoke")){
         const int i=args.indexOf("--lighting-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkLightingWorkspace(args.value(i+1))?0:14);});

@@ -3,7 +3,7 @@
 #include <QByteArray>
 #include <QPointF>
 
-// Schema 8 adds selected-surface textures and tint. Earlier project schemas remain readable.
+// Schema 9 adds the mirrored floor effect. Earlier project schemas remain readable.
 struct NativeProject {
     QString text;
     QFont font=QFont("DejaVu Sans",12,QFont::Bold);
