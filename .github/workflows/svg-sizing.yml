@@ -19,7 +19,7 @@ permissions:
 jobs:
   focused-svg-sizing:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install build and graphics dependencies
@@ -34,6 +34,8 @@ jobs:
         run: ctest --test-dir build --output-on-failure --output-junit geometry-results.xml
       - name: SVG sizing real rendering, all modes, project and undo
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --svg-sizing-smoke artifacts/svg-sizing
+      - name: Independent lettering controls and transformed exports
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --lettering-smoke artifacts/lettering
       - name: Animation foundation regression
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --animation-smoke artifacts/animation
       - name: Animation templates and real video export
@@ -51,6 +53,7 @@ jobs:
         run: |
           sudo apt-get install -y ./artifacts/*.deb
           QT_QPA_PLATFORM=offscreen rbsb-3d-maker --svg-test
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --lettering-smoke artifacts/installed-lettering
           QT_QPA_PLATFORM=offscreen rbsb-3d-maker --project-test
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --svg-sizing-smoke artifacts/installed-svg-sizing
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --animation-smoke artifacts/installed-animation

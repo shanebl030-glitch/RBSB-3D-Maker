@@ -170,3 +170,7 @@ Independent hierarchical lettering and panel tracks, camera and three lights, ke
 
 ## Approved 0.9.0-dev11 multi-scene and object-layer foundation
 Add a separate Production Studio with editable nested artwork layers, XYZ transforms, shared 3D depth and lighting, per-scene and per-layer motion/timeline, overlapping scene transitions, bounded portable documents and full production video/sequence export. Preserve dev10 designer and existing native project format. The cancelled animation browser expansion is not included. Candidate QA: headless persistence and timing, real GL shared-depth and SVG/text regression, widget editing, export, installed package; previous regressions and physical Intel/RTX verification are still required before release. Initial limits and remaining production-specific recovery/full designer integration are documented in Help.
+
+## Approved 0.9.0-dev12 independent lettering transformations
+
+The owner reported that rotating a custom SVG arrow did not rotate the raised lettering. Add a dedicated main designer panel for independent lettering width/height, X/Y position, in-plane rotation, original proportions lock, one-click copying the SVG angle, and reset. Keep support sizing stable; remap text cursor, cut-out contours and animation-group pivots. Test old and new project schemas, undo/redo, image/model/animation exports, and installed candidate. Physical GPU validation remains a separate step.

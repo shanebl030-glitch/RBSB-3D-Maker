@@ -326,7 +326,7 @@ public:
     }
     QString graphicsDiagnostics() const{
         const QString quality=QStringList{"Preview (Fast)","High","Ultra"}.value(int(geometry.quality),"Unknown");
-        return QString("RBSB 3D Maker 0.9.0-dev11\n"
+        return QString("RBSB 3D Maker 0.9.0-dev12\n"
                        "Graphics status: %1\nVendor: %2\nRenderer: %3\nOpenGL: %4\n"
                        "Shading language: %5\nRendering path: %6\n"
                        "Maximum texture size: %7 px\nMaximum renderbuffer size: %8 px\n"
@@ -1406,8 +1406,10 @@ private:
         // Text on a solid board/button is not editable from its hidden rear.
         if(std::abs(face)<.075f||(face<0&&(geometry.design.mode==DesignMode::Board||geometry.design.mode==DesignMode::Button)))return cells;
         const auto mvp=animationProjection(motionSample)*frame.projection*frame.model;
+        const auto letteringMatrix=geometry.lettering.matrix();
         auto point=[&](float x,float y,float z){
-            const auto ndc=mvp.map(QVector3D(x,y,z));
+            const auto p=letteringMatrix.map(QPointF(x,y));
+            const auto ndc=mvp.map(QVector3D(float(p.x()),float(p.y()),z));
             return QPointF((ndc.x()+1)*width()*.5,(1-ndc.y())*height()*.5);
         };
         cells.reserve(cached.cursorCells.size());
@@ -2129,7 +2131,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     explicit Window(const QString &protectionRoot={}) : recovery(protectionRoot) {
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev11");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev12");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -2223,7 +2225,7 @@ public:
         auto *advancedBenchmark=help->addAction("Advanced graphics benchmark…");advancedBenchmark->setObjectName("advancedGraphicsBenchmarkAction");
         connect(advancedBenchmark,&QAction::triggered,this,[this]{showAdvancedGraphicsBenchmark();});
         help->addSeparator();auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev11 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev12 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -2794,6 +2796,50 @@ public:
         connect(svgTransformReset,&QPushButton::clicked,this,[this]{
             view->geometry.design.svgSize=SvgSizeSettings{};
             syncDesignControls();view->rebuild();queueHistoryCheckpoint();
+        });
+        auto *letteringGroup=new QGroupBox("Lettering transformations");letteringGroup->setObjectName("letteringTransformControls");
+        auto *letteringForm=new QFormLayout(letteringGroup);letteringForm->setContentsMargins(8,9,8,8);
+        auto letteringSpin=[&](const QString &label,const char *name,const QString &tip,int low,int high,int initial,const QString &suffix){
+            auto *field=new QSpinBox;field->setObjectName(name);field->setRange(low,high);field->setValue(initial);
+            field->setSuffix(suffix);field->setKeyboardTracking(false);field->setToolTip(tip);letteringForm->addRow(label,field);return field;
+        };
+        letterWidth=letteringSpin("Width (length)","letterWidth","Resize all lettering horizontally, independently of the panel.",MinLetteringScale,MaxLetteringScale,100," %");
+        letterHeight=letteringSpin("Height","letterHeight","Resize all lettering vertically, independently of the panel.",MinLetteringScale,MaxLetteringScale,100," %");
+        letterLock=new QCheckBox("Lock original proportions");letterLock->setObjectName("letterLock");
+        letterLock->setToolTip("Restore the original text aspect ratio, then resize both dimensions together.");letteringForm->addRow(letterLock);
+        letterX=letteringSpin("X position","letterX","Positive moves right in the artwork plane, as a percentage of the original artwork span.",-MaxLetteringOffset,MaxLetteringOffset,0," %");
+        letterY=letteringSpin("Y position","letterY","Positive moves up in the artwork plane, as a percentage of the original artwork span.",-MaxLetteringOffset,MaxLetteringOffset,0," %");
+        letterRotation=letteringSpin("Rotation","letterRotation","Rotate all lettering in its own plane. Positive is counterclockwise; the panel does not rotate.",-MaxLetteringRotation,MaxLetteringRotation,0,"°");
+        letterMatchSvg=new QPushButton("Match SVG rotation");letterMatchSvg->setObjectName("letterMatchSvg");
+        letterMatchSvg->setToolTip("Copy the current SVG angle once. Lettering and SVG remain independently editable.");letteringForm->addRow(letterMatchSvg);
+        letterReset=new QPushButton("Reset lettering transformations");letterReset->setObjectName("letterReset");letteringForm->addRow(letterReset);
+        designForm->insertRow(2,letteringGroup);
+        auto adjustLettering=[this](bool horizontal,int value){
+            if(designSync)return;
+            auto &t=view->geometry.lettering;
+            if(t.lockOriginal)t.width=t.height=value;
+            else if(horizontal)t.width=value;else t.height=value;
+            const QSignalBlocker a(letterWidth),b(letterHeight);letterWidth->setValue(t.width);letterHeight->setValue(t.height);
+            view->rebuild();queueHistoryCheckpoint();
+        };
+        connect(letterWidth,&QSpinBox::valueChanged,this,[adjustLettering](int value){adjustLettering(true,value);});
+        connect(letterHeight,&QSpinBox::valueChanged,this,[adjustLettering](int value){adjustLettering(false,value);});
+        connect(letterLock,&QCheckBox::toggled,this,[this](bool lock){
+            if(designSync)return;
+            auto &t=view->geometry.lettering;t.lockOriginal=lock;
+            if(lock){t.height=t.width;const QSignalBlocker b(letterHeight);letterHeight->setValue(t.height);}
+            view->rebuild();queueHistoryCheckpoint();
+        });
+        auto bindLettering=[this](QSpinBox *field,int LetteringTransform::*member){
+            connect(field,&QSpinBox::valueChanged,this,[this,member](int value){
+                if(designSync)return;view->geometry.lettering.*member=value;view->rebuild();queueHistoryCheckpoint();
+            });
+        };
+        bindLettering(letterX,&LetteringTransform::offsetX);bindLettering(letterY,&LetteringTransform::offsetY);
+        bindLettering(letterRotation,&LetteringTransform::rotation);
+        connect(letterMatchSvg,&QPushButton::clicked,this,[this]{letterRotation->setValue(view->geometry.design.svgSize.rotation);});
+        connect(letterReset,&QPushButton::clicked,this,[this]{
+            view->geometry.lettering=LetteringTransform{};syncDesignControls();view->rebuild();queueHistoryCheckpoint();
         });
         auto designSpin=[&](const QString &label,int low,int high,const QString &suffix){
             auto *field=new QSpinBox;field->setRange(low,high);field->setSuffix(suffix);
@@ -4665,6 +4711,87 @@ public:
         qInfo()<<"Animation export workspace QA passed: native templates, real receding title crawl, first/last, undo/redo, portable projects, MP4/WebM/GIF frame counts, transparent PNG sequence, cancellation and preview preservation.";
         return true;
     }
+    bool checkLetteringWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Lettering transformations QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto state=[&]{return nativeProjectState(captureProject());};
+        if(!view->ready||!QDir().mkpath(folder))return fail("workspace");
+        resize(1700,960);auto p=captureProject();p.text="RBSB\nRespect Between Solid Brothers";
+        p.font=QFont("DejaVu Sans",12,QFont::Bold);p.geometry=MeshOptions{};
+        p.geometry.quality=MeshQuality::Preview;p.geometry.depth=.1f;p.geometry.profile=2;p.geometry.bevelWidth=.008f;
+        p.geometry.runs={{0,4,p.font.family(),100,true,false},{5,int(p.text.size())-5,p.font.family(),19,true,false}};
+        p.geometry.design.mode=DesignMode::Board;p.geometry.design.useCustomShape=true;
+        p.geometry.design.svgSize={180,170,false,false,0,0,13};
+        QString error;bool found=false;
+        for(int i=0;i<svgArtworkLibrary().size();++i)if(svgArtworkLibrary()[i].name=="Arrowhead Sign"){
+            found=loadSvgArtwork(i,p.geometry.design.customShape,error);break;
+        }
+        if(!found)return fail(error);
+        p.angles=p.fitAngles={0,-10,0};p.zoom=.95f;p.pan={};p.animation=AnimationSettings{};
+        applyNativeState(p);selectInspector(9);settle();resetHistory();
+        if(letterRotation->value()!=0||letterWidth->value()!=100||letterHeight->value()!=100||!letterMatchSvg->isEnabled())return fail("default controls");
+        RasterOptions opt;opt.size={1440,810};opt.transparent=true;opt.meshQuality=int(MeshQuality::High);
+        const auto before=state();auto baseline=view->renderExport(opt).image;
+        if(baseline.isNull()||!baseline.save(path("lettering-before.png")))return fail("baseline");
+        letterMatchSvg->click();settle();checkpointHistory();
+        if(letterRotation->value()!=13||view->geometry.lettering.rotation!=13||!(view->geometry.design.svgSize==p.geometry.design.svgSize))return fail("match SVG");
+        const auto matched=state();auto aligned=view->renderExport(opt).image;
+        if(aligned.isNull()||aligned==baseline||!aligned.save(path("lettering-matched.png")))return fail("matched rendering");
+        stepHistory(-1);settle();if(state()!=before||letterRotation->value()!=0)return fail("undo matching");
+        stepHistory(1);settle();if(state()!=matched||letterRotation->value()!=13)return fail("redo matching");
+        svgRotation->setValue(18);settle();checkpointHistory();
+        if(letterRotation->value()!=13)return fail("SVG rotation must remain independent");
+        svgRotation->setValue(13);settle();checkpointHistory();
+        letterWidth->setValue(80);letterHeight->setValue(90);letterX->setValue(-5);letterY->setValue(4);
+        settle();checkpointHistory();
+        if(!(view->geometry.lettering==LetteringTransform{80,90,-5,4,13,false})||!(view->geometry.design.svgSize==p.geometry.design.svgSize))
+            return fail("independent axis and position controls");
+        letterLock->setChecked(true);settle();checkpointHistory();
+        if(letterHeight->value()!=80)return fail("lock original proportions");
+        letterHeight->setValue(85);settle();checkpointHistory();
+        if(letterWidth->value()!=85)return fail("linked resize");
+        letterLock->setChecked(false);letterWidth->setValue(80);letterHeight->setValue(90);settle();checkpointHistory();
+        // The actual mouse hit test must follow the rotated caret, not just
+        // show an overlay at the pre-transform position.
+        cursorAction->setChecked(true);settle();const int begin=p.text.indexOf("Between"),end=begin+7;
+        const auto from=view->cursorScreenPosition(begin),to=view->cursorScreenPosition(end);
+        if(!QRectF(view->rect()).contains(from)||!QRectF(view->rect()).contains(to)||QLineF(from,to).length()<10)return fail("rotated cursor position");
+        auto mouse=[&](QEvent::Type type,QPointF pos,Qt::MouseButton button,Qt::MouseButtons buttons){
+            QMouseEvent e(type,pos,QPointF(view->mapToGlobal(pos.toPoint())),button,buttons,Qt::NoModifier);QApplication::sendEvent(view,&e);
+        };
+        mouse(QEvent::MouseButtonPress,from,Qt::LeftButton,Qt::LeftButton);mouse(QEvent::MouseMove,to,Qt::NoButton,Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,to,Qt::LeftButton,Qt::NoButton);settle();
+        if(edit->textCursor().selectedText()!="Between")return fail("rotated cursor selection");
+        if(!grab().save(path("lettering-selected-workspace.png")))return fail("workspace capture");
+        cursorAction->setChecked(false);settle();const auto transformed=state();
+        const auto file=path("lettering-transformed.rbsb3d");
+        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=transformed||letterRotation->value()!=13||letterWidth->value()!=80)
+            return fail("saved transform round trip");
+        opt.size={3840,2160};opt.meshQuality=int(MeshQuality::Ultra);auto ultra=view->renderExport(opt);
+        if(ultra.image.isNull()||ultra.quality!=MeshQuality::Ultra||!ultra.image.save(path("lettering-4k.png")))return fail("Ultra image export: "+ultra.error);
+        auto geometry=view->geometry;geometry.quality=MeshQuality::High;ModelExportOptions modelOpt;modelOpt.format=ModelFormat::OBJ;
+        ExportModel model;const auto mesh=makeTextMesh(view->text,view->font,geometry);
+        if(!prepareExportModel(mesh,geometry,view->look(),modelOpt,model,error)||!writeExportModel(model,modelOpt,path("lettering.obj"),error))
+            return fail("transformed model export: "+error);
+        auto frozen=captureProject();frozen.animation.mode=MotionMode::RotateZ;frozen.animation.durationMs=250;frozen.animation.fps=8;
+        if(!view->beginAnimationRender(frozen))return fail("animation render session");
+        AnimationExportOptions clip;clip.format=AnimationFormat::PNGSequence;clip.raster=opt;clip.raster.size={480,270};clip.raster.meshQuality=int(MeshQuality::Preview);
+        const bool written=writeAnimation(path("lettering-frames"),frozen.animation,clip,[&](int frame,QString &why){
+            const auto sample=animationSample(frozen.animation,frame);const auto r=view->renderExport(clip.raster,nullptr,0,&sample);why=r.error;return r.image;
+        },{},error);
+        view->endAnimationRender();
+        if(!written||state()!=transformed)return fail("animation export: "+error);
+        letterReset->click();settle();checkpointHistory();
+        if(!(view->geometry.lettering==LetteringTransform{})||letterRotation->value()!=0||letterWidth->value()!=100||
+           !(view->geometry.design.svgSize==p.geometry.design.svgSize))return fail("reset only lettering");
+        stepHistory(-1);settle();if(state()!=transformed)return fail("undo reset");
+        setDesignMode(DesignMode::Text,true);settle();
+        if(letterMatchSvg->isEnabled()||letterRotation->value()!=13)return fail("text-only controls retain transform");
+        startNewProject();settle();if(!(view->geometry.lettering==LetteringTransform{}))return fail("new project reset");
+        qInfo()<<"Lettering transformations workspace passed: match/copy rotation, independent dimensions, positions, lock, undo/redo, cursor selection, saved project, Ultra 4K raster, OBJ model and PNG sequence.";
+        return true;
+    }
     bool checkSvgSizingWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"SVG sizing workspace QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -6280,7 +6407,7 @@ private:
     }
     QString benchmarkReport(const BenchmarkResult &r)const{
         const auto total=r.firstMs+r.warmMs;
-        return QString("RBSB 3D Maker 0.9.0-dev11 — Graphics benchmark v1\n"
+        return QString("RBSB 3D Maker 0.9.0-dev12 — Graphics benchmark v1\n"
                        "Active renderer: %1\nFixture: 960 × 540, High mesh, anti-aliasing, shadows, reflection, AO\n"
                        "Frames: %2 of 8\nFirst frame (including mesh): %3 ms\n"
                        "Warm frames: %4 ms\nTotal render time: %5 ms\n"
@@ -6512,7 +6639,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;recoveredSource=source;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+(recovered?" (recovered)":" (imported)")):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev11 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev12 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -6844,7 +6971,7 @@ private:
             quality->setCurrentIndex(int(MeshQuality::High));
             view->geometry.tracking=100;view->geometry.lineSpacing=p.lineSpacing;view->geometry.align=TextAlign::Center;
             view->geometry.quality=MeshQuality::High;
-            view->geometry.design=DesignSettings{};syncDesignControls();refreshObjectTarget();
+            view->geometry.design=DesignSettings{};view->geometry.lettering=LetteringTransform{};syncDesignControls();refreshObjectTarget();
         }
         view->backdrop=BackgroundSettings{};view->applyLook(p.look);refreshBackground();view->setLighting(p.lighting);syncEditingTarget();
         view->rx=p.angles.x();view->ry=p.angles.y();view->rz=p.angles.z();view->fit();
@@ -7038,6 +7165,8 @@ private:
     QPushButton *browseShapes=nullptr,*svgImport=nullptr,*svgRemove=nullptr,*svgLibraryButton=nullptr;
     QToolButton *svgLibraryRail=nullptr;
     QLabel *svgName=nullptr;QString svgError;
+    QSpinBox *letterWidth=nullptr,*letterHeight=nullptr,*letterX=nullptr,*letterY=nullptr,*letterRotation=nullptr;
+    QCheckBox *letterLock=nullptr;QPushButton *letterMatchSvg=nullptr,*letterReset=nullptr;
     QGroupBox *svgSizeControls=nullptr;
     QComboBox *svgSizeReference=nullptr;
     QSpinBox *svgWidth=nullptr,*svgHeight=nullptr,*svgPosX=nullptr,*svgPosY=nullptr,*svgRotation=nullptr;
@@ -7084,6 +7213,10 @@ private:
         designShapeBox->setCurrentIndex(d.useCustomShape?customIndex:int(d.shape));designPadding->setValue(d.padding);designThickness->setValue(d.thickness);
         designBorder->setValue(d.borderWidth);designBevel->setValue(d.bevel);designFinishBox->setCurrentIndex(d.finish);designProfile->setCurrentIndex(d.profile);
         const bool panel=d.mode!=DesignMode::Text;
+        const auto &letter=view->geometry.lettering;
+        letterWidth->setValue(letter.width);letterHeight->setValue(letter.height);letterLock->setChecked(letter.lockOriginal);
+        letterX->setValue(letter.offsetX);letterY->setValue(letter.offsetY);letterRotation->setValue(letter.rotation);
+        letterMatchSvg->setEnabled(panel&&d.useCustomShape&&d.customShape.valid());
         svgSizeControls->setVisible(panel&&d.useCustomShape&&d.customShape.valid());
         const auto &t=d.svgSize;
         svgSizeReference->setCurrentIndex(t.fixedSize?1:0);
@@ -7584,6 +7717,10 @@ int main(int argc,char **argv){
         const int i=args.indexOf("--animation-export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAnimationExportWorkspace(args.value(i+1))?0:31);});
     }else if(args.contains("--animation-smoke")){
         const int i=args.indexOf("--animation-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAnimationWorkspace(args.value(i+1))?0:29);});
+        return app.exec();
+    }
+    if(args.contains("--lettering-smoke")){
+        const int i=args.indexOf("--lettering-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkLetteringWorkspace(args.value(i+1))?0:42);});
         return app.exec();
     }
     if(args.contains("--svg-sizing-smoke")){

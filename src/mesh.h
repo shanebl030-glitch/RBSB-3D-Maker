@@ -10,6 +10,8 @@
 #include <QStringList>
 #include <QVector3D>
 #include <QSizeF>
+#include <QTransform>
+#include <cmath>
 #include <algorithm>
 #include <vector>
 
@@ -110,6 +112,28 @@ struct TextStyleRun {
     bool bold = false, italic = false;
     PartStyle part;
 };
+// Independent XY transformation of all lettering (not the support).
+// Percentages use the original normalized text layout, before panel fitting.
+constexpr int MinLetteringScale=5,MaxLetteringScale=400,MaxLetteringOffset=200,MaxLetteringRotation=180;
+struct LetteringTransform {
+    int width=100,height=100,offsetX=0,offsetY=0,rotation=0;
+    bool lockOriginal=false;
+    bool identity()const{return width==100&&height==100&&!offsetX&&!offsetY&&!rotation;}
+    bool operator==(const LetteringTransform &o)const{
+        return width==o.width&&height==o.height&&offsetX==o.offsetX&&offsetY==o.offsetY&&
+            rotation==o.rotation&&lockOriginal==o.lockOriginal;
+    }
+    bool valid()const{
+        return width>=MinLetteringScale&&width<=MaxLetteringScale&&height>=MinLetteringScale&&height<=MaxLetteringScale&&
+            (!lockOriginal||width==height)&&offsetX>=-MaxLetteringOffset&&offsetX<=MaxLetteringOffset&&
+            offsetY>=-MaxLetteringOffset&&offsetY<=MaxLetteringOffset&&rotation>=-MaxLetteringRotation&&rotation<=MaxLetteringRotation;
+    }
+    QTransform matrix()const{
+        const double a=rotation*3.14159265358979323846/180.,c=std::cos(a),s=std::sin(a);
+        const double x=width/100.,y=height/100.;
+        return QTransform(c*x,s*x,-s*y,c*y,offsetX/50.,offsetY/50.);
+    }
+};
 struct MeshOptions {
     float depth = .22f;
     float bevelWidth = 0;
@@ -120,6 +144,7 @@ struct MeshOptions {
     std::vector<TextStyleRun> runs;
     MeshQuality quality = MeshQuality::High;
     DesignSettings design;
+    LetteringTransform lettering;
 };
 struct MeshBatch {
     size_t first=0,count=0;

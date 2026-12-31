@@ -671,11 +671,11 @@ void flattenCubic(Path &out,QPointF a,QPointF b,QPointF c,QPointF d,double toler
     flattenCubic(out,a,ab,abc,mid,toleranceSquared,depth+1);
     flattenCubic(out,mid,bcd,cd,d,toleranceSquared,depth+1);
 }
-Paths flattenPath(const QPainterPath &path,const QRectF &bounds,MeshQuality quality,size_t limit=0){
+Paths flattenPath(const QPainterPath &path,const QRectF &bounds,MeshQuality quality,size_t limit=0,const QTransform *transform=nullptr){
     size_t flushed=0;
     const double scale=2/std::max(bounds.width(),bounds.height());
     const double tolerance=curveTolerance(quality);
-    auto normalized=[&](const QPainterPath::Element &e){return QPointF((e.x-bounds.center().x())*scale,(bounds.center().y()-e.y)*scale);};
+    auto normalized=[&](const QPainterPath::Element &e){const QPointF p((e.x-bounds.center().x())*scale,(bounds.center().y()-e.y)*scale);return transform?transform->map(p):p;};
     Paths result;Path current;QPointF previous;
     auto flush=[&](){
         if(current.size()>1&&current.front()==current.back())current.pop_back();
@@ -1058,7 +1058,7 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
        !std::isfinite(o.lineSpacing)||o.lineSpacing<50||o.lineSpacing>250||o.profile<0||o.profile>=bevelProfiles().size()||
        int(d.mode)<0||int(d.mode)>4||int(d.shape)<0||int(d.shape)>=int(DesignShape::Count)||d.padding<5||d.padding>100||
        d.thickness<2||d.thickness>100||d.borderWidth<2||d.borderWidth>40||d.bevel<0||d.bevel>36||d.profile<0||d.profile>=bevelProfiles().size()||
-       !d.colour.isValid()||d.finish<0||d.finish>11||(d.useCustomShape&&!d.customShape.valid())||!d.svgSize.valid())return result;
+       !d.colour.isValid()||d.finish<0||d.finish>11||(d.useCustomShape&&!d.customShape.valid())||!d.svgSize.valid()||!o.lettering.valid())return result;
     const auto parts=shapedText(text,font,o,includeCursor?&result.cursorCells:nullptr,d.mode==DesignMode::Cutout?MotionScope::Artwork:scope);
     QRectF bounds;bool anyBevel=panel&&d.bevel>0&&d.profile>0;
     for(const auto &p:parts){
@@ -1095,7 +1095,25 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         if(total<=budget||quality==MeshQuality::Preview)break;
         quality=MeshQuality(int(quality)-1);
     }
-    result.effectiveQuality=quality;bool first=true;
+    // Keep the neutral contours for automatic panel fitting. Re-flatten
+    // transformed lettering at the same world-space curve tolerance, rather
+    // than stretching a coarse polygon (especially important at 8K).
+    const auto letteringMatrix=o.lettering.matrix();
+    std::vector<Paths> transformedInputs;
+    auto letteringQuality=quality;
+    if(!o.lettering.identity()){
+        for(;;){
+            size_t total=0;transformedInputs.clear();
+            for(const auto &p:parts){
+                transformedInputs.push_back(flattenPath(p.path,bounds,letteringQuality,0,&letteringMatrix));
+                total+=outlineCount(transformedInputs.back());
+            }
+            if(total<=budget||letteringQuality==MeshQuality::Preview)break;
+            letteringQuality=MeshQuality(int(letteringQuality)-1);
+        }
+    }
+    const auto &letterInputs=o.lettering.identity()?inputs:transformedInputs;
+    result.effectiveQuality=letteringQuality;bool first=true;
     // Compact group IDs of actual ink (space-only/empty outlines do not
     // steal a timing slot). A mixed-style word shares one group pivot.
     QMap<int,QRectF> rawGroups,rawWords,rawLines;
@@ -1112,7 +1130,12 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
     for(auto it=rawWords.cbegin();it!=rawWords.cend();++it){wordIds[it.key()]=int(result.timelineTargets.words.size());result.timelineTargets.words.append(wordLabels[it.key()]);}
     for(auto it=rawLines.cbegin();it!=rawLines.cend();++it){lineIds[it.key()]=int(result.timelineTargets.lines.size());result.timelineTargets.lines.append(lineLabels[it.key()]);}
     result.timelineTargets.support=panel;
-    auto pivot=[&](const QRectF &r){const auto c=r.center();return QVector3D(float((c.x()-bounds.center().x())*cursorScale),float((bounds.center().y()-c.y())*cursorScale),0);};
+    auto pivot=[&](const QRectF &r){
+        const auto c=r.center();
+        const QPointF p((c.x()-bounds.center().x())*cursorScale,(bounds.center().y()-c.y())*cursorScale);
+        const auto moved=o.lettering.identity()?p:letteringMatrix.map(p);
+        return QVector3D(float(moved.x()),float(moved.y()),0);
+    };
 
     auto append=[&](MeshResult mesh,const MeshOptions &options,const PartStyle &style,float z,bool support){
         if(mesh.vertices.empty()||result.vertices.size()+mesh.vertices.size()>8000000)return false;
@@ -1162,7 +1185,7 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
             }
             if(d.mode==DesignMode::Cutout){
                 Clipper c; c.AddPaths(silhouette,ptSubject,true);
-                for(const auto &group:inputs)if(!group.empty())c.AddPaths(group,ptClip,true);
+                for(const auto &group:letterInputs)if(!group.empty())c.AddPaths(group,ptClip,true);
                 if(!c.Execute(ctDifference,body,pftNonZero,pftNonZero)||body.empty())return {};
             }else if(d.mode==DesignMode::Border){
                 // Offset all filled contours, then subtract the original.
@@ -1206,7 +1229,7 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
             // The complete text outline is a boolean subtraction, including
             // true counters (the centre islands of O, B, etc.).
             Clipper glyphs;bool have=false;Paths cut;
-            for(const auto &group:inputs)if(!group.empty()){glyphs.AddPaths(group,ptSubject,true);have=true;}
+            for(const auto &group:letterInputs)if(!group.empty()){glyphs.AddPaths(group,ptSubject,true);have=true;}
             if(have&&!glyphs.Execute(ctUnion,cut,pftNonZero,pftNonZero))return {};
             if(!designDifference(inner,cut,body))return {};
         }else if(d.mode==DesignMode::Border){
@@ -1231,14 +1254,14 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
     }
     if(d.mode==DesignMode::Cutout)return result;
     for(size_t i=0;i<parts.size();++i){
-        if(inputs[i].empty())continue;
+        if(letterInputs[i].empty())continue;
         const auto &style=parts[i].style;
         MeshOptions part;part.depth=style.depth>0?std::clamp(style.depth,1,100)/100.f:o.depth;
         part.profile=style.profile>=0?std::clamp(style.profile,0,int(bevelProfiles().size())-1):o.profile;
         part.bevelWidth=style.width>=0?std::clamp(style.width,0,36)/1000.f:o.bevelWidth;
         if(d.mode==DesignMode::Button){part.depth=.004f;part.profile=0;part.bevelWidth=0;}
         const float z=(d.mode==DesignMode::Button||d.mode==DesignMode::Board)?part.depth*.5f-.001f:0.f;
-        if(!append(buildPart(inputs[i],part,quality),part,style,z,false))return {};
+        if(!append(buildPart(letterInputs[i],part,letteringQuality),part,style,z,false))return {};
         const int group=parts[i].motionGroup;
         if(group>=0&&groupIds.contains(group)){
             auto &batch=result.batches.back();batch.motionGroup=groupIds[group];

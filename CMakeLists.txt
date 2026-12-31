@@ -50,7 +50,7 @@ install(FILES assets/icons/rbsb-3d-maker.svg DESTINATION share/icons/hicolor/sca
 set(CPACK_GENERATOR DEB)
 set(CPACK_PACKAGE_NAME "rbsb-3d-maker")
 set(CPACK_PACKAGE_VERSION "0.9.0")
-set(CPACK_DEBIAN_PACKAGE_RELEASE "0.dev11")
+set(CPACK_DEBIAN_PACKAGE_RELEASE "0.dev12")
 set(CPACK_PACKAGE_CONTACT "RBSB 3D Maker project")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Linux desktop 3D typography development prototype")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)

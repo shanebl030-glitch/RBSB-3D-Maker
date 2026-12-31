@@ -435,6 +435,55 @@ int svgGeometryTest(){
     arrow.design.svgSize.width=MaxSvgScale+1;
     if(!makeTextMesh(text,f,arrow).vertices.empty())return fail("invalid SVG width");
     qInfo()<<"SVG sizing geometry QA passed: independent axis bounds, retained holes, unchanged text, all four modes and complete RBSB subtitle supported by fitted arrow ("<<tested<<"letter cap vertices).";
+    // Lettering transforms are independent of both custom SVG and built-in
+    // support dimensions, and operate in the same plane as the SVG.
+    MeshOptions letters;letters.design.bevel=0;letters.profile=0;letters.bevelWidth=0;
+    letters.design.customShape=arrow.design.customShape;
+    letters.design.svgSize={160,150,false,false,0,0,13};
+    const QString sample="HI";
+    auto closePoint=[](QVector3D actual,QPointF expected){
+        return std::abs(actual.x()-expected.x())<.00002&&std::abs(actual.y()-expected.y())<.00002;
+    };
+    for(auto q:{MeshQuality::Preview,MeshQuality::High,MeshQuality::Ultra}){
+        letters.quality=q;letters.design.mode=DesignMode::Text;letters.lettering={};letters.design.customShape=arrow.design.customShape;letters.design.svgSize={160,150,false,false,0,0,13};
+        const auto neutral=makeTextMesh(sample,f,letters,true,MotionScope::Character);
+        const auto nb=bounds(neutral.vertices);
+        letters.lettering={150,75,20,-10,90,false};
+        const auto turned=makeTextMesh(sample,f,letters,true,MotionScope::Character);
+        const auto tb=bounds(turned.vertices);
+        if(!valid(turned.vertices)||!close(tb.right-tb.left,.75f*(nb.top-nb.bottom))||
+           !close(tb.top-tb.bottom,1.5f*(nb.right-nb.left))||
+           !close((tb.left+tb.right)/2,.4f-.75f*(nb.top+nb.bottom)/2)||!close((tb.top+tb.bottom)/2,-.2f+1.5f*(nb.left+nb.right)/2)||
+           turned.cursorCells.size()!=neutral.cursorCells.size()||turned.batches.size()!=neutral.batches.size())
+            return fail("lettering rotation, scale, translation or cursor layout");
+        const auto matrix=letters.lettering.matrix();
+        for(size_t i=0;i<neutral.batches.size();++i){
+            const auto &a=neutral.batches[i],&b=turned.batches[i];
+            auto mapped=[&](QVector3D v){return matrix.map(QPointF(v.x(),v.y()));};
+            if(a.depth!=b.depth||a.motionGroup!=b.motionGroup||!closePoint(b.motionPivot,mapped(a.motionPivot))||
+                !closePoint(b.wordPivot,mapped(a.wordPivot))||!closePoint(b.linePivot,mapped(a.linePivot)))
+                return fail("lettering motion pivot or extrusion");
+        }
+        for(bool custom:{false,true})for(auto mode:{DesignMode::Button,DesignMode::Board,DesignMode::Border}){
+            letters.design.useCustomShape=custom;letters.design.mode=mode;
+            letters.lettering={};const auto original=makeTextMesh(sample,f,letters);
+            letters.lettering={125,80,-7,4,13,false};const auto changed=makeTextMesh(sample,f,letters);
+            if(!valid(changed.vertices)||original.batches.size()!=2||changed.batches.size()!=2||
+               original.batches[0].count!=changed.batches[0].count||changed.batches[1].depth!=original.batches[1].depth||
+               !std::equal(original.vertices.begin(),original.vertices.begin()+original.batches[0].count,changed.vertices.begin(),sameVertex))
+                return fail("lettering transform changed support geometry");
+        }
+        letters.design.mode=DesignMode::Cutout;letters.design.useCustomShape=true;
+        if(!parseSvgShape("<svg><rect width='200' height='100'/></svg>","rectangle",letters.design.customShape,error))return fail("lettering cutout fixture");
+        letters.design.svgSize={300,200,false,true,0,0,0};
+        letters.lettering={70,50,35,20,90,false};const auto cut=makeTextMesh("I",f,letters);
+        if(!valid(cut.vertices)||cut.batches.size()!=1||!cut.batches[0].support)return fail("lettering cutout mesh");
+        for(bool front:{false,true})if(capCovers(cut,cut.batches[0],.7f,.4f,front)||!capCovers(cut,cut.batches[0],0,0,front))
+            return fail("lettering cutout hole must move and rotate");
+    }
+    letters.lettering.width=MaxLetteringScale+1;
+    if(!makeTextMesh(sample,f,letters).vertices.empty())return fail("invalid lettering transform");
+    qInfo()<<"Lettering geometry QA passed: independent scale/rotation/translation, unchanged panel/frame, depth, transformed animation pivots and cut-out holes at all mesh qualities.";
     qInfo()<<"SVG geometry QA passed: all mesh qualities, aspect, overlap union, through-hole, four modes and bevel.";
     return 0;
 }
