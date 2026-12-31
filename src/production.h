@@ -1,0 +1,52 @@
+#pragma once
+#include "project_io.h"
+#include "image_export.h"
+#include "animation_export.h"
+#include <QImage>
+#include <QUuid>
+#include <functional>
+
+constexpr int ProductionMaxScenes=8,ProductionMaxLayers=12,ProductionMaxDurationMs=60000;
+enum class SceneTransition { Cut, Crossfade, FadeThroughBlack, SlideLeft };
+struct ObjectTransform {
+    int x=0,y=0,z=0,width=100,height=100,depth=100,rx=0,ry=0,rz=0;
+    QMatrix4x4 matrix() const;
+    bool valid() const;
+};
+struct ProductionLayer {
+    QString name="Artwork";
+    bool visible=true,locked=false;
+    ObjectTransform transform;
+    NativeProject art;
+};
+struct ProductionScene {
+    QString name="Scene 1";
+    int durationMs=4000,transitionMs=0;
+    SceneTransition transition=SceneTransition::Cut; // to next scene, overlapping outgoing tail
+    NativeProject environment;
+    QVector<ProductionLayer> layers;
+    QUuid id=QUuid::createUuid();
+    quint64 revision=0; // transient render cache identity
+    void touch();
+};
+struct Production {
+    int fps=30;
+    QVector<ProductionScene> scenes;
+};
+struct ProductionPosition { int first=0,second=-1,firstMs=0,secondMs=0;double blend=0;SceneTransition transition=SceneTransition::Cut; };
+void setProductionText(NativeProject &art,const QString &text);
+Production newProduction(const NativeProject &source);
+ProductionScene newProductionScene(const NativeProject &source,const QString &name);
+int productionFrameCount(const Production &p);
+ProductionPosition productionPosition(const Production &p,int frame);
+bool validProduction(const Production &p,QString &error);
+QByteArray encodeProduction(const Production &p);
+bool decodeProduction(const QByteArray &data,Production &p,QString &error);
+bool saveProduction(const QString &path,const Production &p,QString &error);
+bool loadProduction(const QString &path,Production &p,QString &error);
+AnimationSettings productionExportSettings(const Production &p);
+AnimationSample productionSample(const AnimationSettings &a,int ms);
+QImage transitionImage(const QImage &a,const QImage &b,double blend,SceneTransition transition);
+using ProductionSceneRenderer=std::function<QImage(const ProductionScene &,int,const RasterOptions &,QString&)>;
+QImage renderProductionFrame(const Production &p,int frame,const RasterOptions &o,const ProductionSceneRenderer &render,QString &error);
+int productionTest();

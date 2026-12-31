@@ -52,6 +52,7 @@ struct TimelinePose {
 struct TimelineTargets {
     QStringList characters,words,lines;
     bool support=false;
+    QVector<TrackTarget> allowed; // empty: all standard targets
 };
 struct AnimationSettings {
     MotionMode mode=MotionMode::None;

@@ -1,3 +1,5 @@
+#include "production.h"
+#include "production_editor.h"
 #include "mesh.h"
 #include "svg_library.h"
 #include "tests.h"
@@ -324,7 +326,7 @@ public:
     }
     QString graphicsDiagnostics() const{
         const QString quality=QStringList{"Preview (Fast)","High","Ultra"}.value(int(geometry.quality),"Unknown");
-        return QString("RBSB 3D Maker 0.9.0-dev10\n"
+        return QString("RBSB 3D Maker 0.9.0-dev11\n"
                        "Graphics status: %1\nVendor: %2\nRenderer: %3\nOpenGL: %4\n"
                        "Shading language: %5\nRendering path: %6\n"
                        "Maximum texture size: %7 px\nMaximum renderbuffer size: %8 px\n"
@@ -370,7 +372,7 @@ public:
         lightOverlay=new LightOverlay(this,[this](QPainter &p){paintLightHandles(p);});lightOverlay->setGeometry(rect());
     }
     ~Viewport() override {
-        endAnimationRender();
+        endAnimationRender();releaseProduction();
         if(ready && context() && context()->isValid()) {
             makeCurrent(); glDeleteTextures(2*TextureCount,textureIds.data()); for(const auto &t:gpuTextures)glDeleteTextures(1,&t.id); glDeleteTextures(1,&shadowTexture);glDeleteTextures(1,&backgroundTexture); glDeleteFramebuffers(1,&shadowFbo); depthProgram.removeAllShaders(); backdropProgram.removeAllShaders(); backgroundProgram.removeAllShaders(); ambientOcclusion.destroy(); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
         }
@@ -588,6 +590,147 @@ public:
         else update();
         return result;
     }
+    QImage renderProductionScene(const ProductionScene &production,int ms,const RasterOptions &o,QString &error){
+        RasterRenderResult result;
+        if(!ready||!context()||!context()->isValid()){error="Graphics engine is not ready.";return {};}
+        if(!validRasterSize(o.size)){error="Invalid output dimensions.";return {};}
+        makeCurrent();
+        if(QOpenGLContext::currentContext()!=context()){error="Unable to activate the OpenGL context.";return {};}
+        GLint viewport[4]={0,0,1,1};glGetIntegerv(GL_VIEWPORT,viewport);
+        try{
+            result=[&](){
+                RasterRenderResult r;
+                GLint maxTexture=0,maxRenderbuffer=0,maxSamples=0,maxViewport[2]={0,0};
+                glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maxTexture);
+                glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE,&maxRenderbuffer);
+                glGetIntegerv(GL_MAX_SAMPLES,&maxSamples);
+                glGetIntegerv(GL_MAX_VIEWPORT_DIMS,maxViewport);
+                const int limit=std::min({maxTexture,maxRenderbuffer,maxViewport[0],maxViewport[1]});
+                if(limit<64){r.error="Graphics hardware cannot allocate an export tile.";return r;}
+                const auto &environment=production.environment;
+                const auto motion=productionSample(environment.animation,ms);
+                const auto quality=MeshQuality(o.meshQuality<0?int(environment.geometry.quality):std::clamp(o.meshQuality,0,2));
+                auto *cache=productionMesh(production,quality,r.error);
+                if(!cache)return r;
+                auto &exportBuffer=cache->buffer;auto &scene=cache->scene;
+                const auto &opts=environment.geometry;
+                r.quality=quality;
+                auto pose=motion.absolutePose?motion.angles:environment.angles+motion.angles;
+                const auto reference=environment.fitAngles;
+                const auto pan=environment.pan;
+                const float zoomFactor=environment.zoom;
+                const auto style=environment.look;
+                const auto rig=animatedLighting(environment.lighting,motion);
+                const auto bg=environment.backdrop;
+                const bool quickPreview=quality==MeshQuality::Preview;
+                const int forcedTileEdge=0;
+                if(!o.transparent&&!prepareBackground(bg)){
+                    r.error="Unable to allocate the background image on this graphics device.";return r;
+                }
+                const auto draws=productionDraws(production,*cache,ms,motion);
+                auto mapScene=motionMapScene(scene,draws);
+                if(!prepareShadowMap(exportBuffer,mapScene,pose,rig.shadows,quickPreview?1024:4096,draws)){
+                    r.error="Unable to allocate the shadow map. Disable cast shadows or try another graphics driver.";return r;
+                }
+                if(!ambientOcclusion.prepare(exportBuffer,mapScene.count,mapScene.minCorner,mapScene.maxCorner,pose,mapScene.version,rig.occlusion,quickPreview?512:2048,draws)){
+                    r.error="Unable to allocate the ambient occlusion buffers. Disable ambient occlusion or try another graphics driver.";return r;
+                }
+                auto allocate=[&](QSize size,int requested,bool requireMSAA){
+                    std::unique_ptr<QOpenGLFramebufferObject> fb;
+                    for(int n=requested;;n=n>2?2:0){
+                        if(n==0&&requireMSAA)return fb;
+                        QOpenGLFramebufferObjectFormat format;
+                        format.setInternalTextureFormat(GL_RGBA8);
+                        format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+                        format.setSamples(n);
+                        fb=std::make_unique<QOpenGLFramebufferObject>(size,format);
+                        if(fb->isValid()&&fb->bind()&&(!requireMSAA||fb->format().samples()>1))return fb;
+                        fb.reset();if(n==0)return fb;
+                    }
+                };
+                const qint64 pixels=qint64(o.size.width())*o.size.height();
+                const int requested=o.antialias?std::min(4,std::max(0,int(maxSamples))):0;
+                // Preserve the efficient native MSAA path for smaller images.
+                // Never silently fall back to a single sample when smoothing
+                // is enabled: use bounded tiles with spatial supersampling.
+                if(forcedTileEdge<=0&&pixels<=8500000&&o.size.width()<=limit&&o.size.height()<=limit){
+                    auto fb=allocate(o.size,requested,o.antialias);
+                    if(fb){
+                        r.samples=std::max(1,fb->format().samples());
+                        drawScene(exportBuffer,scene,opts,o.size,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg,{},{},motion,draws,&production,cache);
+                        r.image=fb->toImage(true);
+                    }
+                }
+                if(r.image.isNull()){
+                    // 2x2 real subpixel rendering plus up to 4x hardware
+                    // MSAA. A single reusable tile caps GPU memory even at
+                    // 8K. If MSAA is unavailable, spatial AA still works.
+                    const int ss=o.antialias?2:1;
+                    int edge=std::min(forcedTileEdge>0?forcedTileEdge:1024,limit/ss);
+                    QSize tileSize;
+                    std::unique_ptr<QOpenGLFramebufferObject> fb;
+                    while(edge>=32){
+                        tileSize={std::min(edge,o.size.width()),std::min(edge,o.size.height())};
+                        fb=allocate(tileSize*ss,requested,false);
+                        if(fb)break;
+                        edge/=2;
+                    }
+                    if(!fb){r.error="Unable to allocate even a small offscreen export tile.";return r;}
+                    const int hw=std::max(1,fb->format().samples());
+                    r.samples=ss*ss*hw;r.tiles=0;
+                    r.image=QImage(o.size,QImage::Format_ARGB32_Premultiplied);
+                    if(r.image.isNull()){r.error="Not enough memory for the output image.";return r;}
+                    for(int y=0;y<o.size.height();y+=tileSize.height()){
+                        for(int x=0;x<o.size.width();x+=tileSize.width()){
+                            const QRect tile(QPoint(x,y),tileSize);
+                            if(!fb->bind()){r.image={};r.error="Unable to bind an export tile.";return r;}
+                            drawScene(exportBuffer,scene,opts,tileSize*ss,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg,o.size,tile,motion,draws,&production,cache);
+                            // The shader writes premultiplied RGB and alpha.
+                            // Downsample within the *same output pixel*, not
+                            // across tile boundaries or in straight alpha.
+                            const auto high=fb->toImage(true).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                            if(high.size()!=tileSize*ss){r.image={};r.error="Graphics engine failed to return an export tile.";return r;}
+                            const int w=std::min(tileSize.width(),o.size.width()-x);
+                            const int h=std::min(tileSize.height(),o.size.height()-y);
+                            for(int row=0;row<h;++row){
+                                auto *dst=reinterpret_cast<QRgb*>(r.image.scanLine(y+row))+x;
+                                const auto *a=reinterpret_cast<const QRgb*>(high.constScanLine(row*ss));
+                                if(ss==1){std::memcpy(dst,a,size_t(w)*sizeof(QRgb));continue;}
+                                const auto *b=reinterpret_cast<const QRgb*>(high.constScanLine(row*ss+1));
+                                for(int col=0;col<w;++col){
+                                    const int k=col*2;const QRgb p=a[k],q=a[k+1],s=b[k],t=b[k+1];
+                                    dst[col]=qRgba((qRed(p)+qRed(q)+qRed(s)+qRed(t)+2)/4,
+                                                   (qGreen(p)+qGreen(q)+qGreen(s)+qGreen(t)+2)/4,
+                                                   (qBlue(p)+qBlue(q)+qBlue(s)+qBlue(t)+2)/4,
+                                                   (qAlpha(p)+qAlpha(q)+qAlpha(s)+qAlpha(t)+2)/4);
+                                }
+                            }
+                            ++r.tiles;
+                        }
+                    }
+                }
+                if(r.image.isNull()||r.image.size()!=o.size){r.image={};r.error="The graphics engine did not return the requested image.";}
+                else{
+                    r.image.setColorSpace(QColorSpace(QColorSpace::SRgb));
+                    if(o.transparent&&!r.image.hasAlphaChannel()){r.image={};r.error="The graphics engine did not provide an alpha channel.";}
+                }
+                return r;
+            }();
+        }catch(const std::bad_alloc &){result.image={};result.error="Not enough memory for this export. Try reducing the dimensions.";}
+        // QOpenGLWidget uses its own nonzero framebuffer. Restore it and the
+        // viewport explicitly so offscreen exports cannot disturb the editor.
+        glBindFramebuffer(GL_FRAMEBUFFER,defaultFramebufferObject());
+        glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
+        doneCurrent();
+        error=result.error;return result.image;
+    }
+    void releaseProduction(){
+        if(context()&&context()->isValid())makeCurrent();
+        productionCache={};
+        if(context()&&context()->isValid())doneCurrent();
+        update();
+    }
+
 signals:
     void orientationChanged();
     void lightingChanged();
@@ -1582,7 +1725,75 @@ private:
         const bool ok=target.size()==bytes;
         target.release();return ok;
     }
-    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan,const BackgroundSettings &bg,QSize fullOutput={},QRect tile={},const AnimationSample &motion={},const QVector<MotionDraw> &draws={}){
+    struct ProductionMesh {
+        QUuid id;quint64 revision=0;MeshQuality quality=MeshQuality::Preview;
+        QVector<MotionScope> scopes;
+        SceneGeometry scene;
+        std::vector<SceneGeometry> layers;
+        std::vector<int> batchLayers;
+        QOpenGLBuffer buffer{QOpenGLBuffer::VertexBuffer};
+    };
+    std::array<std::unique_ptr<ProductionMesh>,2> productionCache;
+    ProductionMesh *productionMesh(const ProductionScene &p,MeshQuality quality,QString &error){
+        QVector<MotionScope> scopes;
+        for(const auto &l:p.layers)scopes.append(animationScope(l.art.animation));
+        for(auto &c:productionCache)if(c&&c->id==p.id&&c->revision==p.revision&&c->quality==quality&&c->scopes==scopes){
+            if(&c!=&productionCache[0])std::swap(productionCache[0],productionCache[1]);
+            return productionCache[0].get();
+        }
+        auto c=std::make_unique<ProductionMesh>();c->id=p.id;c->revision=p.revision;c->quality=quality;c->scopes=scopes;
+        auto &scene=c->scene;scene.version=++geometryVersion;
+        scene.minCorner={-1.5f,-.85f,-.55f};scene.maxCorner={1.5f,.85f,.55f};
+        std::vector<Vertex> vertices;
+        constexpr size_t maxVertices=6000000;
+        for(int i=0;i<p.layers.size();++i){
+            const auto &art=p.layers[i].art;auto opts=art.geometry;opts.quality=quality;
+            const auto mesh=makeTextMesh(art.text,art.font,opts,false,scopes[i]);
+            if(!mesh.vertices.empty()&&mesh.effectiveQuality!=quality){error="A layer exceeds the requested detail budget.";return nullptr;}
+            if(vertices.size()+mesh.vertices.size()>maxVertices){error="Scene exceeds the six-million-vertex budget. Reduce mesh quality or simplify its layers.";return nullptr;}
+            SceneGeometry local;local.quality=quality;local.scope=scopes[i];local.motionGroups=mesh.motionGroups;
+            if(!mesh.vertices.empty()){
+                const auto &v=mesh.vertices.front();local.minCorner=local.maxCorner={v.px,v.py,v.pz};
+            }
+            for(auto batch:mesh.batches){
+                const auto &v=mesh.vertices[batch.first];QVector3D lo(v.px,v.py,v.pz),hi=lo;
+                for(size_t j=batch.first;j<batch.first+batch.count;++j){
+                    const auto &v=mesh.vertices[j];const QVector3D pos(v.px,v.py,v.pz);
+                    for(int a=0;a<3;++a){lo[a]=std::min(lo[a],pos[a]);hi[a]=std::max(hi[a],pos[a]);}
+                }
+                for(int a=0;a<3;++a){local.minCorner[a]=std::min(local.minCorner[a],lo[a]);local.maxCorner[a]=std::max(local.maxCorner[a],hi[a]);}
+                batch.first+=vertices.size();local.batches.push_back(batch);scene.batches.push_back(batch);
+                local.batchBounds.push_back({lo,hi});scene.batchBounds.push_back({lo,hi});c->batchLayers.push_back(i);
+            }
+            vertices.insert(vertices.end(),mesh.vertices.begin(),mesh.vertices.end());c->layers.push_back(std::move(local));
+        }
+        scene.count=int(vertices.size());
+        if(scene.count){
+            if(!c->buffer.create()||!c->buffer.bind()){error="Cannot allocate the scene mesh.";return nullptr;}
+            const int bytes=int(vertices.size()*sizeof(Vertex));c->buffer.allocate(vertices.data(),bytes);
+            const bool ok=c->buffer.size()==bytes;c->buffer.release();
+            if(!ok){error="Scene mesh exceeds available graphics memory.";return nullptr;}
+        }
+        productionCache[1]=std::move(productionCache[0]);productionCache[0]=std::move(c);
+        return productionCache[0].get();
+    }
+    QVector<MotionDraw> productionDraws(const ProductionScene &p,const ProductionMesh &c,int ms,const AnimationSample &sceneMotion){
+        QVector<MotionDraw> result;QMatrix4x4 root;float opacity=1;
+        if(const auto *whole=findTimelinePose(sceneMotion,TrackTarget::Artwork)){root=timelineTransform(*whole);opacity=whole->opacity;}
+        for(int i=0;i<p.layers.size();++i){
+            const auto &l=p.layers[i];const auto &local=c.layers[size_t(i)];
+            const auto sample=productionSample(l.art.animation,ms);
+            const auto parts=motionDraws(local,sample);
+            const auto base=root*l.transform.matrix()*(sample.grouped?QMatrix4x4{}:groupAnimationTransform(sample,{},.9f));
+            for(int j=0;j<int(local.batches.size());++j){
+                MotionDraw d;if(!parts.isEmpty())d=parts[j];
+                else{d.first=int(local.batches[size_t(j)].first);d.count=int(local.batches[size_t(j)].count);}
+                d.transform=base*d.transform;d.opacity*=opacity*(sample.grouped?1.f:sample.opacity);
+                d.visible=l.visible&&d.visible&&d.opacity>.0001f;result.append(d);
+            }
+        }return result;
+    }
+    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan,const BackgroundSettings &bg,QSize fullOutput={},QRect tile={},const AnimationSample &motion={},const QVector<MotionDraw> &draws={},const ProductionScene *production=nullptr,const ProductionMesh *productionData=nullptr){
         glViewport(0,0,pixels.width(),pixels.height());
         // Qt's widget compositor and screenshot capture may leave state behind.
         // Establish the same drawing state for the viewport and all offscreen exports.
@@ -1605,7 +1816,7 @@ private:
         auto posedProjection=animationProjection(motion)*frame.projection;
         // Group motion keeps fixed X/Y framing; allow a conservative depth
         // range so independently rotating and translating glyphs don't clip.
-        if(!draws.isEmpty()){for(int col=0;col<4;++col)posedProjection(2,col)*=.18f;}
+        if(!draws.isEmpty()){for(int col=0;col<4;++col)posedProjection(2,col)*=production?.04f:.18f;}
         const auto projection=tile.isValid()?exportTileProjection(fullOutput,tile)*posedProjection:posedProjection;
         if(shadowReady&&rig.shadows.backdrop){
             glDisable(GL_DEPTH_TEST);
@@ -1644,7 +1855,7 @@ private:
         // Share the exact material/texture/lighting path between the main
         // artwork and its reflected silhouette, including per-letter overrides.
         auto drawBatches=[&](int only=-1,int opacityMode=0){
-        int boundTarget=-1;TextureSet boundTextures;bool texturesBound=false;
+        int boundTarget=-1,boundLayer=-2;TextureSet boundTextures;bool texturesBound=false;
         int motionIndex=0;
         for(const auto &batch:scene.batches){
             const int batchIndex=motionIndex++;
@@ -1656,9 +1867,20 @@ private:
                 program.setUniformValue("normalMatrix",(frame.model*d.transform).normalMatrix());
                 program.setUniformValue("animationOpacity",motion.opacity*d.opacity);
             }
+            const int layer=productionData?productionData->batchLayers[size_t(batchIndex)]:-1;
+            const auto &batchOptions=production?production->layers[layer].art.geometry:opts;
+            const auto &batchLook=production?production->layers[layer].art.look:style;
+            if(layer!=boundLayer){
+                boundTarget=-1;texturesBound=false;boundLayer=layer;
+                if(productionData){
+                    const auto &bounds=productionData->layers[size_t(layer)];
+                    program.setUniformValue("localMin",bounds.minCorner);
+                    program.setUniformValue("localSpan",bounds.maxCorner-bounds.minCorner);
+                }
+            }
             const int targetIndex=batch.support?1:0;
             if(boundTarget!=targetIndex){
-                const auto &material=batch.support?opts.design.advanced:style.advanced;
+                const auto &material=batch.support?batchOptions.design.advanced:batchLook.advanced;
                 program.setUniformValue("roughness",material.roughness/100.f);
                 program.setUniformValue("metalness",material.metalness/100.f);
                 program.setUniformValue("reflections",material.reflections/100.f);
@@ -1666,7 +1888,7 @@ private:
                 program.setUniformValue("indexOfRefraction",material.ior/100.f);
                 boundTarget=targetIndex;
             }
-            auto effectiveTextures=batch.support?opts.design.textures:style.textures;
+            auto effectiveTextures=batch.support?batchOptions.design.textures:batchLook.textures;
             if(!batch.support)for(int i=0;i<TextureCount;++i){
                 const auto &o=batch.style.textures[size_t(i)];if(o.assigned)effectiveTextures[size_t(i)]=o.texture;
             }
@@ -1682,15 +1904,15 @@ private:
             program.setUniformValue("useSurfaceTextures",true);
             const auto &p=batch.style;
             auto colour=[&](int i,const QColor &fallback){
-                if(batch.support)return rgb(opts.design.surfaceColour(i));
+                if(batch.support)return rgb(batchOptions.design.surfaceColour(i));
                 return rgb(p.colours[size_t(i)].isValid()?p.colours[size_t(i)]:fallback);
             };
-            program.setUniformValue("base",colour(0,style.front));
-            program.setUniformValue("flank",colour(1,style.sides));
-            program.setUniformValue("edgeColour",colour(2,style.bevel));
-            program.setUniformValue("backColour",colour(3,style.back));
-            program.setUniformValue("gradientEnd",colour(4,style.gradientEnd));
-            program.setUniformValue("finish",batch.support?opts.design.finish:p.finish>=0?p.finish:int(style.finish));
+            program.setUniformValue("base",colour(0,batchLook.front));
+            program.setUniformValue("flank",colour(1,batchLook.sides));
+            program.setUniformValue("edgeColour",colour(2,batchLook.bevel));
+            program.setUniformValue("backColour",colour(3,batchLook.back));
+            program.setUniformValue("gradientEnd",colour(4,batchLook.gradientEnd));
+            program.setUniformValue("finish",batch.support?batchOptions.design.finish:p.finish>=0?p.finish:int(batchLook.finish));
             glDrawArrays(GL_TRIANGLES,GLint(batch.first),GLsizei(batch.count));
         }
         };
@@ -1726,7 +1948,7 @@ private:
         }
         program.setUniformValue("mvp",projection*frame.model);
         bool fractional=false;
-        if(motion.local.mode==MotionMode::Timeline)for(const auto &d:draws)if(d.visible&&d.opacity<.9999f){fractional=true;break;}
+        if(production||motion.local.mode==MotionMode::Timeline)for(const auto &d:draws)if(d.visible&&d.opacity<.9999f){fractional=true;break;}
         if(!fractional)drawBatches();
         else{
             // Draw opaque surfaces first. Each translucent batch gets its own
@@ -1907,7 +2129,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     explicit Window(const QString &protectionRoot={}) : recovery(protectionRoot) {
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev10");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev11");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -2001,7 +2223,7 @@ public:
         auto *advancedBenchmark=help->addAction("Advanced graphics benchmark…");advancedBenchmark->setObjectName("advancedGraphicsBenchmarkAction");
         connect(advancedBenchmark,&QAction::triggered,this,[this]{showAdvancedGraphicsBenchmark();});
         help->addSeparator();auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev10 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev11 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -2746,6 +2968,12 @@ public:
         connect(animatePause,&QAction::triggered,this,[this]{animationPanel->pause();});
         connect(animateStop,&QAction::triggered,this,[this]{animationPanel->stop();});
         commands->addAction(animationAction);commands->addAction(exportMotion);
+        auto *productionAction=animationMenu->addAction("Production Studio…");
+        productionAction->setObjectName("productionStudioAction");
+        connect(productionAction,&QAction::triggered,this,[this]{
+            if(!view->ready){QMessageBox::warning(this,"Production Studio","Graphics engine is not ready.");return;}
+            animationPanel->pause();openProductionEditor(this,captureProject(),[this](const auto &s,int ms,const auto &o,QString &error){return view->renderProductionScene(s,ms,o,error);});view->releaseProduction();
+        });
         animationMenu->addSeparator();animationMenu->addAction(exportMotion);
         auto *togglePreview=animationMenu->addAction("Play / pause preview");togglePreview->setShortcut(QKeySequence("Ctrl+Space"));
         connect(togglePreview,&QAction::triggered,this,[this]{animationDock->show();if(animationPanel->playing())animationPanel->pause();else animationPanel->play();});
@@ -4154,6 +4382,50 @@ public:
         if(!(animationPanel->settings()==AnimationSettings{})||!view->motionOffset.isNull())return fail("new project resets animation");
         qInfo()<<"Animation workspace QA passed: real frame rendering with texture, lights, frame, shadow, reflection and AO; deterministic scrub, controls, undo/redo, playback, pause, stop, hide, portable save and new.";
         return true;
+    }
+    bool checkProductionWorkspace(const QString &folder){
+        auto fail=[&](const QString &why){view->releaseProduction();qCritical()<<"Production smoke:" <<why;return false;};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics/output");
+        const auto original=nativeProjectState(captureProject());NativeProject source;
+        source.font=QFont("DejaVu Sans",12,QFont::Bold);setProductionText(source,"RBSB");
+        source.geometry.quality=MeshQuality::Preview;source.geometry.bevelWidth=.012f;
+        source.angles=source.fitAngles={0,0,0};
+        auto p=newProduction(source);p.fps=8;p.scenes[0].durationMs=1000;
+        auto &s=p.scenes[0];
+        QString error;SvgShape shape;
+        if(!parseSvgShape("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 50'><rect width='100' height='50'/></svg>","Panel",shape,error))return fail(error);
+        auto board=[&](QColor colour,int z){
+            ProductionLayer l;l.name="Panel";l.art=source;setProductionText(l.art,{});
+            l.art.geometry.design.mode=DesignMode::Board;l.art.geometry.design.customShape=shape;l.art.geometry.design.useCustomShape=true;
+            l.art.geometry.design.colour=colour;l.art.geometry.design.finish=int(SurfaceFinish::Matte);l.transform.z=z;return l;
+        };
+        s.layers={board(QColor("#ff2020"),0),board(QColor("#2020ff"),70)};s.touch();
+        RasterOptions o;o.size={640,360};o.meshQuality=0;
+        const ProductionSceneRenderer renderer=[this](const auto &scene,int at,const auto &options,QString &why){return view->renderProductionScene(scene,at,options,why);};
+        auto render=[&]{return renderer(p.scenes[0],0,o,error);};
+        auto blue=render();if(blue.isNull())return fail(error);
+        auto &a=p.scenes[0];a.layers[0].transform.z=120;
+        auto red=render();if(red.isNull())return fail(error);
+        const auto b=blue.pixelColor(320,180),r=red.pixelColor(320,180);
+        if(!(b.blue()>b.red()+20&&r.red()>r.blue()+20))return fail(QString("shared depth: %1 vs %2").arg(b.name(),r.name()));
+        a.layers[0].visible=false;auto hidden=render();if(hidden!=blue)return fail("hidden layer altered other layer");
+        a.layers[0].visible=true;a.layers[0].transform.x=-55;a.layers[0].transform.z=50;
+        a.layers[1].transform.x=45;a.layers[1].transform.z=0;
+        ProductionLayer title;title.name="Text";title.art=source;title.transform={0,10,100,75,75,100,0,0,0};a.layers.append(title);a.touch();
+        a.environment.angles=a.environment.fitAngles={8,-12,0};a.environment.lighting.shadows.enabled=true;a.environment.lighting.occlusion.enabled=true;
+        auto composite=render();if(composite.isNull()||!composite.save(QDir(folder).filePath("layered-scene.png")))return fail(error);
+        auto next=newProductionScene(source,"Scene 2");next.durationMs=1000;title.art.look.front=Qt::yellow;title.transform.x=50;next.layers.append(title);
+        a.transition=SceneTransition::Crossfade;a.transitionMs=500;p.scenes.append(next);
+        const auto filename=QDir(folder).filePath("sample.rbsbshow");Production restored;
+        if(!saveProduction(filename,p,error)||!loadProduction(filename,restored,error)||encodeProduction(restored)!=encodeProduction(p))return fail("save/reopen: "+error);
+        auto blend=renderProductionFrame(restored,6,o,renderer,error);if(blend.isNull()||!blend.save(QDir(folder).filePath("crossfade.png")))return fail(error);
+        AnimationExportOptions opt;opt.format=AnimationFormat::PNGSequence;opt.raster=o;opt.raster.size={320,180};
+        const auto settings=productionExportSettings(restored);
+        if(!writeAnimation(QDir(folder).filePath("frames"),settings,opt,[&](int frame,QString &e){return renderProductionFrame(restored,frame,opt.raster,renderer,e);},{},error))return fail("export: "+error);
+        if(productionEditorTest(this,source,renderer,folder))return fail("widget controls");
+        view->releaseProduction();
+        if(nativeProjectState(captureProject())!=original)return fail("designer state changed");
+        qInfo()<<"Production smoke: shared-depth XYZ layers, independent materials, hidden layer, SVG, text, save/reopen, transition, export and controls passed.";return true;
     }
     bool checkTimelineWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Professional timeline QA failed:"<<why;return false;};
@@ -5998,7 +6270,7 @@ private:
     }
     QString benchmarkReport(const BenchmarkResult &r)const{
         const auto total=r.firstMs+r.warmMs;
-        return QString("RBSB 3D Maker 0.9.0-dev10 — Graphics benchmark v1\n"
+        return QString("RBSB 3D Maker 0.9.0-dev11 — Graphics benchmark v1\n"
                        "Active renderer: %1\nFixture: 960 × 540, High mesh, anti-aliasing, shadows, reflection, AO\n"
                        "Frames: %2 of 8\nFirst frame (including mesh): %3 ms\n"
                        "Warm frames: %4 ms\nTotal render time: %5 ms\n"
@@ -6230,7 +6502,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;recoveredSource=source;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+(recovered?" (recovered)":" (imported)")):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev10 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev11 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -7218,6 +7490,7 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--svg-test"))return svgShapeTest()||svgGeometryTest();
     if(app.arguments().contains("--svg-library-test"))return svgLibraryTest();
     if(app.arguments().contains("--animation-test"))return animationTest();
+    if(app.arguments().contains("--production-test"))return productionTest();
     if(app.arguments().contains("--timeline-test"))return timelineTest();
     if(app.arguments().contains("--camera-test"))return cameraMathTest();
     if(app.arguments().contains("--bevel-test"))return bevelTest();
@@ -7286,6 +7559,9 @@ int main(int argc,char **argv){
     }
     if(args.contains("--shadow-smoke")){
         const int i=args.indexOf("--shadow-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkShadowWorkspace(args.value(i+1))?0:21);});
+    }
+    if(args.contains("--production-smoke")){
+        const int i=args.indexOf("--production-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkProductionWorkspace(args.value(i+1))?0:41);});return app.exec();
     }
     if(args.contains("--timeline-smoke")){
         const int i=args.indexOf("--timeline-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTimelineWorkspace(args.value(i+1))?0:40);});return app.exec();

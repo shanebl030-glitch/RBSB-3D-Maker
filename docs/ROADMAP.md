@@ -167,3 +167,6 @@ Native template expansion, grouped motion and whole-artwork keyframes; retire th
 
 ### 0.9.0-dev10 — Professional Animation Timeline
 Independent hierarchical lettering and panel tracks, camera and three lights, keyframe dragging, easing controls, sampled motion sequencing, real artwork preview, and portable motion-only presets. Verify deterministic rendering, export, undo/redo, and native schema 18 compatibility before owner GPU acceptance.
+
+## Approved 0.9.0-dev11 multi-scene and object-layer foundation
+Add a separate Production Studio with editable nested artwork layers, XYZ transforms, shared 3D depth and lighting, per-scene and per-layer motion/timeline, overlapping scene transitions, bounded portable documents and full production video/sequence export. Preserve dev10 designer and existing native project format. The cancelled animation browser expansion is not included. Candidate QA: headless persistence and timing, real GL shared-depth and SVG/text regression, widget editing, export, installed package; previous regressions and physical Intel/RTX verification are still required before release. Initial limits and remaining production-specific recovery/full designer integration are documented in Help.

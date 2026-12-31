@@ -173,11 +173,11 @@ class TimelineDialog final:public QDialog{
     }
     void chooseTrack(){
         pause();QDialog d(this);d.setWindowTitle("Add animation track");QFormLayout f(&d);
-        auto *target=new QComboBox;target->addItems({"Whole artwork","All lettering","Board / frame","Character","Word","Line","Camera","Light"});f.addRow("Target",target);
+        auto *target=new QComboBox;const QStringList labels={"Whole artwork","All lettering","Board / frame","Character","Word","Line","Camera","Light"};for(int i=0;i<labels.size();++i)if(targets.allowed.isEmpty()||targets.allowed.contains(TrackTarget(i)))target->addItem(labels[i],i);f.addRow("Target",target);
         auto *part=new QComboBox;f.addRow("Object",part);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);f.addRow(buttons);
         auto refresh=[&]{
-            part->clear();const auto type=TrackTarget(target->currentIndex());
+            part->clear();const auto type=TrackTarget(target->currentData().toInt());
             QStringList list;
             switch(type){case TrackTarget::Character:list=targets.characters;break;case TrackTarget::Word:list=targets.words;break;case TrackTarget::Line:list=targets.lines;break;case TrackTarget::Light:list={"Light 1","Light 2","Light 3"};break;default:list={type==TrackTarget::Support&&!targets.support?"Board / frame (not present)":timelineTrackName(type)};break;}
             for(int i=0;i<list.size();++i){
@@ -188,7 +188,7 @@ class TimelineDialog final:public QDialog{
         };
         connect(target,&QComboBox::currentIndexChanged,&d,[&]{refresh();});connect(buttons,&QDialogButtonBox::accepted,&d,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
         refresh();if(d.exec()!=QDialog::Accepted||part->currentIndex()<0)return;
-        TimelineTrack t;t.target=TrackTarget(target->currentIndex());t.index=part->currentData().toInt();TimelineKey first,last;last.pose.time=1000;t.keys={first,last};
+        TimelineTrack t;t.target=TrackTarget(target->currentData().toInt());t.index=part->currentData().toInt();TimelineKey first,last;last.pose.time=1000;t.keys={first,last};
         draft.tracks.append(t);track=int(draft.tracks.size())-1;key=0;pos=0;sync();
     }
     void insertKey(){
