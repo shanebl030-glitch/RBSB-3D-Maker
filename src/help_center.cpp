@@ -1,4 +1,5 @@
 #include "help_center.h"
+#include "app_info.h"
 #include <QApplication>
 #include <QDebug>
 #include <QDir>
@@ -40,7 +41,7 @@ HelpCenter::HelpCenter(QWidget *parent):QDialog(parent){
         for(const auto &value:doc.array()){
             const auto o=value.toObject();
             topics.append(Topic{o.value("id").toString(),o.value("category").toString(),
-                o.value("title").toString(),o.value("keywords").toString(),o.value("body").toString()});
+                o.value("title").toString(),o.value("keywords").toString(),o.value("body").toString().replace("{version}",AppVersion).replace("{credit}",CreatorCredit)});
         }
     }
     auto *layout=new QVBoxLayout(this);
@@ -77,6 +78,7 @@ HelpCenter::HelpCenter(QWidget *parent):QDialog(parent){
     auto *footer=new QHBoxLayout;
     count=new QLabel;count->setObjectName("helpResultCount");footer->addWidget(count);
     footer->addStretch();
+    auto *credit=new QLabel(CreatorCredit);credit->setObjectName("creatorCredit");footer->addWidget(credit);footer->addSpacing(18);
     auto *offline=new QLabel("Offline help · F1 / Ctrl+F");footer->addWidget(offline);
     auto *close=new QPushButton("Close");close->setAutoDefault(false);footer->addWidget(close);layout->addLayout(footer);
     connect(close,&QPushButton::clicked,this,&QDialog::close);

@@ -1,3 +1,4 @@
+#include "app_info.h"
 #include "production.h"
 #include "production_editor.h"
 #include "mesh.h"
@@ -70,6 +71,7 @@
 #include <QToolBar>
 #include <QDockWidget>
 #include <QToolBox>
+#include <QTextBrowser>
 #include <QToolButton>
 #include <QButtonGroup>
 #include <QMenuBar>
@@ -326,7 +328,7 @@ public:
     }
     QString graphicsDiagnostics() const{
         const QString quality=QStringList{"Preview (Fast)","High","Ultra"}.value(int(geometry.quality),"Unknown");
-        return QString("RBSB 3D Maker 0.9.0-dev12\n"
+        return QString("RBSB 3D Maker " RBSB_VERSION "\n"
                        "Graphics status: %1\nVendor: %2\nRenderer: %3\nOpenGL: %4\n"
                        "Shading language: %5\nRendering path: %6\n"
                        "Maximum texture size: %7 px\nMaximum renderbuffer size: %8 px\n"
@@ -2131,7 +2133,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     explicit Window(const QString &protectionRoot={}) : recovery(protectionRoot) {
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev12");
+        setWindowTitle("RBSB 3D Maker • Development " RBSB_VERSION "");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -2224,8 +2226,8 @@ public:
         connect(benchmark,&QAction::triggered,this,[this]{showGraphicsBenchmark();});
         auto *advancedBenchmark=help->addAction("Advanced graphics benchmark…");advancedBenchmark->setObjectName("advancedGraphicsBenchmarkAction");
         connect(advancedBenchmark,&QAction::triggered,this,[this]{showAdvancedGraphicsBenchmark();});
-        help->addSeparator();auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev12 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        help->addSeparator();auto *about=help->addAction("About RBSB 3D Maker");about->setObjectName("aboutAction");
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"About RBSB 3D Maker",QString("<h3>RBSB 3D Maker</h3><p>Version %1 (development preview)</p><p>Original offline 3D typography editor for Linux Mint.</p><p><b>%2</b></p>").arg(AppVersion,CreatorCredit));});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -2255,7 +2257,9 @@ public:
         dock->setAllowedAreas(Qt::LeftDockWidgetArea|Qt::RightDockWidgetArea);dock->setFeatures(QDockWidget::DockWidgetClosable|QDockWidget::DockWidgetMovable);
         dock->setMinimumWidth(245);
         toolbox=new QToolBox;toolbox->setObjectName("propertiesPages");
-        toolbox->setStyleSheet("QToolBox::tab { background: palette(button); color: palette(button-text); border: none; border-radius: 3px; padding: 7px 10px; } QToolBox::tab:selected { border-left: 3px solid palette(highlight); font-weight: bold; }");
+        // Qt sizes these headings without the style sheet: vertical padding
+        // would only shrink the text area and clip letters such as g and p.
+        toolbox->setStyleSheet("QToolBox::tab { background: palette(button); color: palette(button-text); border: none; border-radius: 3px; padding: 0px 10px; } QToolBox::tab:selected { border-left: 3px solid palette(highlight); font-weight: bold; }");
         auto *inspector=new QWidget;auto *inspectorLayout=new QVBoxLayout(inspector);inspectorLayout->setContentsMargins(0,0,0,0);inspectorLayout->setSpacing(4);
         objectTargetRow=new QWidget;auto *objectLayout=new QHBoxLayout(objectTargetRow);objectLayout->setContentsMargins(8,4,8,3);
         objectLayout->addWidget(new QLabel("Edit object"));objectTarget=new QComboBox;objectTarget->addItems({"Lettering","Panel / Frame"});
@@ -4711,6 +4715,59 @@ public:
         qInfo()<<"Animation export workspace QA passed: native templates, real receding title crawl, first/last, undo/redo, portable projects, MP4/WebM/GIF frame counts, transparent PNG sequence, cancellation and preview preservation.";
         return true;
     }
+    // Creator credit and Properties headings, checked on the real window.
+    bool checkInterface(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Interface QA failed:"<<why;return false;};
+        if(!QDir().mkpath(folder))return fail("output folder");
+        const QString credit="Created By Shane BlackbuRn";
+        auto *about=findChild<QAction*>("aboutAction");if(!about)return fail("About menu entry");
+        QString shown;QPixmap picture;
+        QTimer::singleShot(300,this,[&]{
+            auto *box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());if(!box)return;
+            shown=box->text()+"\n"+box->informativeText();picture=box->grab();box->accept();
+        });
+        about->trigger();
+        if(!shown.contains(credit)||!shown.contains(QString("Version ")+AppVersion))return fail("About window: "+shown);
+        if(!picture.save(QDir(folder).filePath("about.png")))return fail("About capture");
+        HelpCenter help;help.openTopic("about");help.show();QApplication::processEvents();
+        auto *footer=help.findChild<QLabel*>("creatorCredit");
+        const auto article=help.findChild<QTextBrowser*>()->toPlainText();
+        if(!footer||footer->text()!=credit||!article.contains(credit)||!article.contains(AppVersion))return fail("Help Centre credit or version");
+        if(!help.grab().save(QDir(folder).filePath("help-about.png")))return fail("Help capture");
+        help.close();
+        // Every heading must paint as tall as the same text drawn freely, and
+        // its icon must be centred. A clipped 'g' or raised icon fails here.
+        const auto toolboxes=toolbox->findChildren<QAbstractButton*>(QString(),Qt::FindDirectChildrenOnly);
+        if(toolboxes.size()!=toolbox->count())return fail("heading count");
+        for(int selected:{2,9}){
+            selectInspector(selected);QApplication::processEvents();
+            for(auto *tab:toolboxes){
+                const auto shot=tab->grab().toImage().convertToFormat(QImage::Format_RGB32);const double dpr=shot.devicePixelRatio();
+                const QRgb back=shot.pixel(shot.width()-3,shot.height()/2);
+                auto rows=[&](const QImage &image,QRgb ground,int from,int to){
+                    int top=-1,bottom=-1;
+                    for(int y=0;y<image.height();++y)for(int x=from;x<std::min(to,image.width());++x){
+                        const QRgb p=image.pixel(x,y);
+                        if(std::abs(qRed(p)-qRed(ground))+std::abs(qGreen(p)-qGreen(ground))+std::abs(qBlue(p)-qBlue(ground))>90){if(top<0)top=y;bottom=y;break;}
+                    }
+                    return QPair<int,int>(top,bottom);
+                };
+                const int split=qRound(30*dpr);
+                const auto ink=rows(shot,back,split,shot.width()-4),icon=rows(shot,back,qRound(6*dpr),split-qRound(2*dpr));
+                QImage free(qRound(400*dpr),qRound(60*dpr),QImage::Format_RGB32);free.setDevicePixelRatio(dpr);free.fill(back);
+                auto font=tab->font();font.setBold(tab->text()==toolbox->itemText(selected));
+                {QPainter paint(&free);paint.setFont(font);paint.setPen(palette().color(QPalette::ButtonText));paint.drawText(QRectF(10,10,380,40),Qt::AlignLeft|Qt::AlignVCenter,tab->text());}
+                const auto whole=rows(free,back,0,free.width());
+                if(ink.first<0||icon.first<0)return fail("nothing painted in heading "+tab->text());
+                if((ink.second-ink.first)<(whole.second-whole.first)-1)
+                    return fail(QString("heading '%1' is clipped: %2 of %3 pixel rows").arg(tab->text()).arg(ink.second-ink.first+1).arg(whole.second-whole.first+1));
+                if(std::abs((icon.first+icon.second)/2.-(shot.height()-1)/2.)>2*dpr)
+                    return fail(QString("icon of '%1' is off centre: rows %2-%3 of %4").arg(tab->text()).arg(icon.first).arg(icon.second).arg(shot.height()));
+            }
+        }
+        if(!grab().save(QDir(folder).filePath("interface.png"))||!dock->grab().save(QDir(folder).filePath("properties.png")))return fail("capture");
+        qInfo()<<"Interface QA passed: creator credit, version,"<<toolboxes.size()<<"complete headings and centred icons at scale"<<devicePixelRatioF();return true;
+    }
     bool checkLetteringWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Lettering transformations QA failed:"<<why;return false;};
         auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
@@ -6407,7 +6464,7 @@ private:
     }
     QString benchmarkReport(const BenchmarkResult &r)const{
         const auto total=r.firstMs+r.warmMs;
-        return QString("RBSB 3D Maker 0.9.0-dev12 — Graphics benchmark v1\n"
+        return QString("RBSB 3D Maker " RBSB_VERSION " — Graphics benchmark v1\n"
                        "Active renderer: %1\nFixture: 960 × 540, High mesh, anti-aliasing, shadows, reflection, AO\n"
                        "Frames: %2 of 8\nFirst frame (including mesh): %3 ms\n"
                        "Warm frames: %4 ms\nTotal render time: %5 ms\n"
@@ -6639,7 +6696,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;recoveredSource=source;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+(recovered?" (recovered)":" (imported)")):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev12 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development " RBSB_VERSION " — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -7718,6 +7775,10 @@ int main(int argc,char **argv){
         const int i=args.indexOf("--animation-export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAnimationExportWorkspace(args.value(i+1))?0:31);});
     }else if(args.contains("--animation-smoke")){
         const int i=args.indexOf("--animation-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAnimationWorkspace(args.value(i+1))?0:29);});
+        return app.exec();
+    }
+    if(args.contains("--interface-smoke")){
+        const int i=args.indexOf("--interface-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkInterface(args.value(i+1))?0:43);});
         return app.exec();
     }
     if(args.contains("--lettering-smoke")){

@@ -41,7 +41,7 @@ double graphicsBenchmarkTotal(const QJsonObject &r){
     }return total;
 }
 QString formatGraphicsBenchmark(const QJsonObject &r){
-    QString out="RBSB 3D Maker 0.9.0-dev12 — Advanced graphics benchmark v2\n";
+    QString out="RBSB 3D Maker " RBSB_VERSION " — Advanced graphics benchmark v2\n";
     out+="Profile: "+r.value("profile").toString()+"\nRenderer: "+r.value("renderer").toString()+
         "\nOpenGL: "+r.value("driver").toString()+"\n";
     const auto mem=r.value("memory").toObject();
