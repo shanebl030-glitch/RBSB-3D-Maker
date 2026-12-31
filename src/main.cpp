@@ -13,6 +13,7 @@
 #include "model_export.h"
 #include "help_center.h"
 #include "recovery_store.h"
+#include "graphics_preferences.h"
 #include <QTemporaryDir>
 #include <QTime>
 #include <QElapsedTimer>
@@ -99,6 +100,7 @@
 #include <QFileInfo>
 #include <QCloseEvent>
 #include <QFontDatabase>
+#include <QFontMetrics>
 #include <QSet>
 #include <QDir>
 #include <QDebug>
@@ -300,9 +302,13 @@ public:
             shadowBuilds=0, shadowHits=0;
     };
     RenderCounters renderCounters() const{return counters;}
+    QString activeGraphicsName() const{
+        if(!ready)return "Not ready";
+        return softwareRenderer?"Software (CPU)":glRenderer;
+    }
     QString graphicsDiagnostics() const{
         const QString quality=QStringList{"Preview (Fast)","High","Ultra"}.value(int(geometry.quality),"Unknown");
-        return QString("RBSB 3D Maker 0.9.0-dev6\n"
+        return QString("RBSB 3D Maker 0.9.0-dev7\n"
                        "Graphics status: %1\nVendor: %2\nRenderer: %3\nOpenGL: %4\n"
                        "Shading language: %5\nRendering path: %6\n"
                        "Maximum texture size: %7 px\nMaximum renderbuffer size: %8 px\n"
@@ -311,7 +317,7 @@ public:
                        "Preview mesh uploads: %14\nStill-image mesh uploads: %15\n"
                        "Animation mesh uploads: %16\nAnimation frames rendered: %17\n"
                        "Shadow maps generated: %18\nShadow cache hits: %19\n"
-                       "\nGPU selection is managed by the OS/driver. This report identifies the active renderer, not every installed GPU.")
+                       "")
             .arg(ready?"Ready":failure.isEmpty()?"Not initialized":failure)
             .arg(glVendor,glRenderer,glVersion,glShading)
             .arg(softwareRenderer?"Software rendering (CPU)":"OpenGL driver (see renderer above)")
@@ -319,7 +325,11 @@ public:
             .arg(glViewportLimit.width()).arg(glViewportLimit.height())
             .arg(qRound(devicePixelRatioF()*100)).arg(quality)
             .arg(counters.previewUploads).arg(counters.stillUploads).arg(counters.animationUploads).arg(counters.animationFrames)
-            .arg(counters.shadowBuilds).arg(counters.shadowHits);
+            .arg(counters.shadowBuilds).arg(counters.shadowHits)
+            +"\nStartup preference: "+graphicsPreferenceName(graphicsLaunch().preference)
+            +"\nSaved preference (next launch): "+graphicsPreferenceName(savedGraphicsPreference())
+            +"\nRequested adapter: "+graphicsLaunch().requestedDevice+"\nStartup outcome: "+graphicsLaunch().outcome
+            +"\nThe active renderer above is authoritative. Adapter preference is best effort; no system settings are changed."; 
     }
     bool beginAnimationRender(NativeProject project){
         if(!ready||!context()||!context()->isValid()||animationProject)return false;
@@ -565,9 +575,7 @@ protected:
         if(!initializeOpenGLFunctions()) {failure="OpenGL 3.3 Core unavailable";return;}
         auto glText=[&](GLenum name){const auto *value=glGetString(name);return value?QString::fromLatin1(reinterpret_cast<const char*>(value)):QString("Unavailable");};
         glVendor=glText(GL_VENDOR);glRenderer=glText(GL_RENDERER);glVersion=glText(GL_VERSION);glShading=glText(GL_SHADING_LANGUAGE_VERSION);
-        const auto lower=glRenderer.toLower();
-        softwareRenderer=lower.contains("llvmpipe")||lower.contains("softpipe")||lower.contains("swrast")||
-            lower.contains("software rasterizer")||lower.contains("swiftshader");
+        softwareRenderer=softwareGraphicsRenderer(glRenderer);
         glGetIntegerv(GL_MAX_TEXTURE_SIZE,&glTextureLimit);glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE,&glRenderbufferLimit);
         glGetIntegerv(GL_MAX_SAMPLES,&glSampleLimit);GLint viewportLimit[2]{};
         glGetIntegerv(GL_MAX_VIEWPORT_DIMS,viewportLimit);glViewportLimit={viewportLimit[0],viewportLimit[1]};
@@ -1632,7 +1640,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     explicit Window(const QString &protectionRoot={}) : recovery(protectionRoot) {
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev6");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev7");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -1711,6 +1719,8 @@ public:
             else statusBar()->showMessage("Text cursor hidden",1800);
         });
         viewMenu->addSeparator();
+        auto *gpuPreference=viewMenu->addAction("Graphics preference…");gpuPreference->setObjectName("graphicsPreferenceAction");
+        connect(gpuPreference,&QAction::triggered,this,[this]{showGraphicsPreference();});
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
         auto *help=menuBar()->addMenu("&Help");
@@ -1724,8 +1734,10 @@ public:
         auto *diagnostics=help->addAction("Graphics diagnostics…");
         diagnostics->setObjectName("graphicsDiagnosticsAction");
         connect(diagnostics,&QAction::triggered,this,[this]{showGraphicsDiagnostics();});
+        auto *benchmark=help->addAction("Graphics benchmark…");benchmark->setObjectName("graphicsBenchmarkAction");
+        connect(benchmark,&QAction::triggered,this,[this]{showGraphicsBenchmark();});
         help->addSeparator();auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev6 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev7 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -2483,8 +2495,11 @@ public:
         recoveryStatus->setObjectName("recoveryStatus");
         recoveryStatus->setToolTip("Automatic local recovery copies every 30 seconds for unsaved artwork.");
         statusBar()->addPermanentWidget(recoveryStatus);
+        graphicsStatus=new QLabel("GPU: Initializing…");graphicsStatus->setObjectName("graphicsStatus");
+        statusBar()->addPermanentWidget(graphicsStatus);
         statusBar()->addPermanentWidget(new QLabel("Drag to rotate · Shift: fine · Ctrl+drag: move · Wheel: zoom"));
-        QTimer::singleShot(600,this,[this]{if(!view->ready)statusBar()->showMessage("Graphics initialization failed: "+view->failure);});
+        QTimer::singleShot(600,this,[this]{refreshGraphicsStatus();if(!view->ready)statusBar()->showMessage("Graphics initialization failed: "+view->failure);});
+        connect(view,&Viewport::geometryChanged,this,[this]{refreshGraphicsStatus();});
         initialProject=captureProject();
         setProjectIdentity(QString(),false);
         // The document contains more than text: drag gestures, colour and
@@ -5163,6 +5178,50 @@ protected:
     }
 public:
     void offerRecovery(){showRecovery(true);}
+    bool checkGraphicsWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Graphics preference/benchmark QA failed:"<<why;return false;};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics/evidence");
+        startNewProject();edit->insertPlainText("Unsaved user artwork");
+        const auto before=nativeProjectState(captureProject());const auto title=windowTitle();
+        auto *action=findChild<QAction*>("graphicsPreferenceAction");
+        auto *benchmark=findChild<QAction*>("graphicsBenchmarkAction");
+        if(!action||!benchmark||!graphicsStatus||!graphicsStatus->text().startsWith("GPU: "))return fail("menus/status");
+        const auto original=savedGraphicsPreference();bool valid=false;
+        QTimer::singleShot(120,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog)return;
+            auto *choice=dialog->findChild<QComboBox*>("graphicsPreferenceChoice");
+            if(choice&&choice->count()==4){
+                choice->setCurrentIndex(int(GraphicsPreference::PowerSaving));
+                auto *buttons=dialog->findChild<QDialogButtonBox*>();
+                valid=buttons&&dialog->grab().save(QDir(folder).filePath("graphics-preference.png"));
+                if(buttons){buttons->button(QDialogButtonBox::Save)->click();return;}
+            }
+            dialog->reject();
+        });
+        action->trigger();
+        const bool saved=valid&&savedGraphicsPreference()==GraphicsPreference::PowerSaving;
+        // Restoring the original preference keeps the smoke test isolated.
+        if(!saveGraphicsPreference(original)||!saved||graphicsLaunch().preference!=GraphicsPreference::SystemDefault)
+            return fail("persistent setting/launch isolation");
+        const auto counts=view->renderCounters();
+        const auto result=runGraphicsBenchmark({});
+        const auto end=view->renderCounters();
+        if(!result.error.isEmpty()||result.cancelled||result.frames!=8||
+           end.animationUploads-counts.animationUploads!=1||end.animationFrames-counts.animationFrames!=8)
+            return fail("benchmark render: "+result.error);
+        const auto cancelled=runGraphicsBenchmark([](int n){return n<1;});
+        if(!cancelled.cancelled||cancelled.frames!=1||!cancelled.error.isEmpty())return fail("benchmark cancellation");
+        if(!view->beginAnimationRender(captureProject()))return fail("cache leaked");
+        view->endAnimationRender();
+        if(before!=nativeProjectState(captureProject())||title!=windowTitle()||
+           !view->graphicsDiagnostics().contains("Startup preference:"))return fail("artwork/diagnostics");
+        QFile log(QDir(folder).filePath("benchmark.txt"));
+        if(!log.open(QIODevice::WriteOnly|QIODevice::Text)||log.write(benchmarkReport(result).toUtf8())<0)return fail("evidence");
+        qInfo().noquote()<<benchmarkReport(result);
+        qInfo()<<"Graphics QA passed: persistent preference, active status and diagnostics, eight real benchmark frames, cancel and unchanged artwork.";
+        return true;
+    }
     bool checkPerformanceWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Performance QA failed:"<<why;return false;};
         if(!view->ready||folder.isEmpty()||!QDir().mkpath(folder))return fail("graphics or evidence folder");
@@ -5364,7 +5423,13 @@ public:
 private:
     RecoveryStore recovery;
     QTimer *recoveryTimer=nullptr;
-    QLabel *recoveryStatus=nullptr;
+    QLabel *recoveryStatus=nullptr,*graphicsStatus=nullptr;
+    void refreshGraphicsStatus(){
+        if(!graphicsStatus)return;
+        const auto name=view->activeGraphicsName();
+        graphicsStatus->setText("GPU: "+graphicsStatus->fontMetrics().elidedText(name,Qt::ElideRight,160));
+        graphicsStatus->setToolTip(name+"\n"+graphicsLaunch().outcome+"\nHelp → Graphics diagnostics");
+    }
     QByteArray recoveryState;
     QString recoveredSource;
     void clearRecovery(){
@@ -5465,6 +5530,102 @@ private:
                 if(!recovery.remove(entries.at(row),claim,error))QMessageBox::warning(this,"Discard failed",error);
             }
         }
+    }
+    void showGraphicsPreference(){
+        QDialog dialog(this);dialog.setObjectName("graphicsPreferenceDialog");
+        dialog.setWindowTitle("Graphics preference");dialog.resize(530,280);
+        auto *layout=new QVBoxLayout(&dialog);
+        auto *form=new QFormLayout;
+        auto *choice=new QComboBox;choice->setObjectName("graphicsPreferenceChoice");
+        for(int i=0;i<4;++i)choice->addItem(graphicsPreferenceName(GraphicsPreference(i)),i);
+        choice->setCurrentIndex(int(savedGraphicsPreference()));form->addRow("Preferred graphics",choice);layout->addLayout(form);
+        auto *explain=new QLabel;explain->setWordWrap(true);layout->addWidget(explain);
+        auto update=[&]{
+            const QStringList descriptions{"Prefer a detected alternative performance adapter on hybrid systems.",
+                "Request the detected performance adapter for rendering and exports.",
+                "Prefer the detected integrated or boot adapter on hybrid systems.",
+                "Use the Linux session and driver defaults without an app override."};
+            explain->setText(descriptions.value(choice->currentIndex())+
+                "\n\nActive now: "+view->activeGraphicsName()+
+                "\n\nSave, close and reopen the app to apply. Driver support is required. Explicit launch environment overrides are respected; failed adapter probes fall back to the system environment.");
+        };
+        connect(choice,&QComboBox::currentIndexChanged,&dialog,[&]{update();});update();
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+        layout->addWidget(buttons);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{
+            if(!saveGraphicsPreference(GraphicsPreference(choice->currentIndex()))){
+                QMessageBox::warning(&dialog,"Graphics preference","Could not save the local graphics preference.");return;
+            }
+            dialog.accept();
+            statusBar()->showMessage("Graphics preference saved. It applies the next time you open RBSB 3D Maker.",8000);
+        });
+        dialog.exec();
+    }
+    struct BenchmarkResult{
+        qint64 firstMs=0,warmMs=0;
+        int frames=0;
+        QString error;
+        bool cancelled=false;
+    };
+    // A fixed independent artwork and fixed raster settings make successive
+    // runs comparable. This measures the real export renderer, including
+    // mesh construction, GPU work, readback and AA, not a synthetic FPS claim.
+    BenchmarkResult runGraphicsBenchmark(const std::function<bool(int)> &progress){
+        BenchmarkResult result;
+        NativeProject fixture;fixture.text="RBSB 3D\nGraphics benchmark";
+        fixture.geometry.design.mode=DesignMode::Board;
+        fixture.geometry.design.shape=DesignShape::RoundedRectangle;
+        fixture.geometry.quality=MeshQuality::High;fixture.geometry.depth=.12f;
+        fixture.look.finish=SurfaceFinish::SatinMetal;
+        fixture.lighting.shadows.enabled=true;fixture.lighting.reflection.enabled=true;
+        fixture.lighting.occlusion.enabled=true;
+        if(progress&&!progress(0)){result.cancelled=true;return result;}
+        if(!view->beginAnimationRender(fixture)){result.error="Graphics not ready, or another render is active.";return result;}
+        struct Cleanup {Viewport *view;~Cleanup(){view->endAnimationRender();}} cleanup{view};
+        RasterOptions opt;opt.size={960,540};opt.antialias=true;opt.transparent=false;
+        opt.fit=true;opt.meshQuality=int(MeshQuality::High);
+        AnimationSettings motion;motion.mode=MotionMode::SwingY;motion.startAngle=-30;motion.endAngle=30;
+        motion.durationMs=1000;motion.fps=8;
+        for(int i=0;i<8;++i){
+            QElapsedTimer timer;timer.start();
+            const auto sample=animationSample(motion,i);
+            const auto frame=view->renderExport(opt,nullptr,0,&sample);
+            const auto ms=timer.elapsed();
+            if(frame.image.isNull()||!frame.error.isEmpty()){
+                result.error=frame.error.isEmpty()?"Benchmark frame could not be rendered.":frame.error;return result;
+            }
+            ++result.frames;if(i==0)result.firstMs=ms;else result.warmMs+=ms;
+            if(progress&&!progress(result.frames)){result.cancelled=true;return result;}
+        }
+        return result;
+    }
+    QString benchmarkReport(const BenchmarkResult &r)const{
+        const auto total=r.firstMs+r.warmMs;
+        return QString("RBSB 3D Maker 0.9.0-dev7 — Graphics benchmark v1\n"
+                       "Active renderer: %1\nFixture: 960 × 540, High mesh, anti-aliasing, shadows, reflection, AO\n"
+                       "Frames: %2 of 8\nFirst frame (including mesh): %3 ms\n"
+                       "Warm frames: %4 ms\nTotal render time: %5 ms\n"
+                       "Mean warm render rate: %6 frames/s\n"
+                       "\nEnd-to-end offscreen rendering and readback; not interactive viewport FPS or encoder speed. "
+                       "Compare only completed v1 runs with the same software version and fixture. "
+                       "Power mode, other workloads and graphics driver can affect results.")
+            .arg(view->activeGraphicsName()).arg(r.frames).arg(r.firstMs).arg(r.warmMs).arg(total)
+            .arg(r.warmMs>0&&r.frames>1?QString::number(1000.*(r.frames-1)/r.warmMs,'f',2):"N/A");
+    }
+    void showGraphicsBenchmark(){
+        QProgressDialog progress("Rendering the standard graphics test…","Cancel",0,8,this);
+        progress.setWindowTitle("Graphics benchmark");progress.setWindowModality(Qt::WindowModal);
+        progress.setMinimumDuration(0);progress.setAutoClose(false);progress.setAutoReset(false);progress.show();
+        auto result=runGraphicsBenchmark([&](int n){progress.setValue(n);QApplication::processEvents();return !progress.wasCanceled();});
+        progress.close();
+        if(result.cancelled){statusBar()->showMessage("Benchmark cancelled. Artwork unchanged.",5000);return;}
+        if(!result.error.isEmpty()){QMessageBox::warning(this,"Graphics benchmark",result.error);return;}
+        QDialog dialog(this);dialog.setObjectName("graphicsBenchmarkDialog");dialog.setWindowTitle("Graphics benchmark results");dialog.resize(590,410);
+        auto *layout=new QVBoxLayout(&dialog);auto *report=new QTextEdit;report->setObjectName("graphicsBenchmarkReport");
+        report->setReadOnly(true);report->setPlainText(benchmarkReport(result));layout->addWidget(report,1);
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close);auto *copy=buttons->addButton("Copy report",QDialogButtonBox::ActionRole);
+        connect(copy,&QPushButton::clicked,&dialog,[&]{QApplication::clipboard()->setText(report->toPlainText());copy->setText("Copied");});
+        connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);layout->addWidget(buttons);dialog.exec();
     }
     void showGraphicsDiagnostics(){
         QDialog dialog(this);dialog.setObjectName("graphicsDiagnosticsDialog");
@@ -5598,7 +5759,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;recoveredSource=source;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+(recovered?" (recovered)":" (imported)")):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev6 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev7 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -6531,9 +6692,18 @@ static int geometryTest(){
     return 0;
 }
 int main(int argc,char **argv){
+    bool probe=false,testSession=false;
+    for(int i=1;i<argc;++i){
+        const QString a=QString::fromLocal8Bit(argv[i]);
+        if(a=="--graphics-probe")probe=true;
+        if(a.endsWith("-test")||a=="--smoke"||a.endsWith("-smoke")||a.startsWith("--recovery-"))testSession=true;
+    }
+    if(!probe)prepareGraphicsLaunch(QString::fromLocal8Bit(argv[0]),testSession);
     QSurfaceFormat format;format.setVersion(3,3);format.setProfile(QSurfaceFormat::CoreProfile);
     format.setDepthBufferSize(24);format.setStencilBufferSize(8);format.setSamples(4);QSurfaceFormat::setDefaultFormat(format);
     QApplication app(argc,argv);
+    if(probe)return graphicsProbe();
+    if(app.arguments().contains("--graphics-policy-test"))return graphicsPolicyTest();
     app.setStyle(QStyleFactory::create("Fusion"));Window::applyTheme(false);
     if(app.arguments().contains("--model-export-test")){
         const int i=app.arguments().indexOf("--model-export-test");
@@ -6568,6 +6738,9 @@ int main(int argc,char **argv){
     if(args.size()==2&&args.at(1).endsWith(".rbsb3d",Qt::CaseInsensitive)&&!w.openNative(args.at(1),true))return 4;
     w.show();
     if(args.size()==1)QTimer::singleShot(650,&w,[&]{w.offerRecovery();});
+    if(args.contains("--graphics-smoke")){
+        const int i=args.indexOf("--graphics-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkGraphicsWorkspace(args.value(i+1))?0:37);});
+    }
     if(args.contains("--performance-smoke")){
         const int i=args.indexOf("--performance-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkPerformanceWorkspace(args.value(i+1))?0:36);});
     }

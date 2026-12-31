@@ -285,3 +285,30 @@ checks six same-artwork mesh uploads become one, exercises cache invalidation,
 verifies the diagnostic dialog and checks real encoders and cancellation.
 Software-renderer timing is evidence for the fixture only, not a claim about
 physical Intel/NVIDIA performance.
+
+### Hybrid graphics preferences and benchmark (0.9.0-dev7)
+
+**View → Graphics preference…** offers Automatic (default), High Performance,
+Power Saving and System Default. Preferences are local application settings,
+not native project changes. Restart normally after saving the setting. On
+supported hybrid Linux systems, Automatic/High Performance requests a detected
+performance adapter via NVIDIA PRIME or Mesa PCI selection. Power Saving
+requests the detected Intel/boot adapter. Device classification is heuristic
+and the exact adapter depends on the driver; unsupported or single-adapter
+systems use the system default. Explicit environment overrides are respected.
+A separate, bounded Qt OpenGL probe must return a usable context and the
+expected vendor before the app applies the request; otherwise the original
+environment is retained. No system configuration, drivers or power settings
+are changed. Actual renderer and startup outcome appear in diagnostics and the
+status bar. If startup still fails, use the system-default preference in the
+local settings file (~/.config/RBSB/RBSB 3D Maker.ini, graphics/preference =
+system-default), or the launch environment you normally use.
+
+**Help → Graphics benchmark…** renders a fixed eight-frame 960 × 540 real
+offscreen animation fixture, High mesh detail, anti-aliasing, shadows,
+reflection and AO. Reports first-frame setup, warm-frame and total elapsed
+time and warm rendered frames/s, including readback (not viewport FPS or
+encoding performance). Cancellation takes effect between frames; no changes
+to the user's artwork, playhead settings, export defaults or native schema.
+Compare completed v1 reports under similar conditions. Physical hybrid
+hardware testing remains necessary; CI uses a software OpenGL renderer.

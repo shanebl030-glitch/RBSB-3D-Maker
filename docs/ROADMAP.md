@@ -115,3 +115,18 @@ fresh-versus-cached pixels and mesh upload counts, invalidation, encoder
 formats and cancellation, installed package, project recovery and full Linux
 regressions. Physical hybrid-GPU acceptance and additional 1.0 release
 readiness review remain pending; no merge or production release.
+
+## Release-readiness follow-up — v0.9.0-dev7 (hybrid graphics and benchmark)
+
+Owner supplied Intel Arc/Mesa OpenGL 4.6 diagnostics from the RTX 4060 hybrid
+laptop and approved adding GPU preference and a measured graphics benchmark.
+Add local restart-required Automatic, High Performance, Power Saving and System
+Default preferences, best-effort NVIDIA PRIME / Mesa PCI selection with a
+bounded preflight in a separate Qt GL process, environment override precedence
+and unchanged original environment on failed or wrong-vendor probe. Show
+actual renderer and startup outcome. Benchmark a fixed real eight-frame High
+quality offscreen scene; record setup and warm render times, copy report,
+cancel between frames and preserve editable artwork. No driver/system changes,
+no forced hardware claims, no schema changes. Validate policy, actual probe,
+persistence, artwork preservation, cancellation and installed candidate. Owner
+physical Intel/NVIDIA validation and 1.0 release approval remain required.

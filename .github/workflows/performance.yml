@@ -4,6 +4,7 @@ on:
     branches: [dev/animation-foundation]
     paths:
       - src/main.cpp
+      - src/graphics_preferences*
       - src/ambient_occlusion*
       - CMakeLists.txt
       - docs/help_topics.json
@@ -29,6 +30,10 @@ jobs:
       - name: Source render cache, exact frames and encoder regression
         run: |
           mkdir -p artifacts/source
+          export XDG_CONFIG_HOME="$(mktemp -d)"
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --graphics-probe > artifacts/source/probe.json
+          python3 -c 'import json; x=json.load(open("artifacts/source/probe.json")); assert x["ready"] and x["renderer"]'
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --graphics-smoke artifacts/source/graphics
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --performance-smoke artifacts/source
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --animation-export-smoke artifacts/source/animation
       - name: Package development candidate
@@ -39,6 +44,10 @@ jobs:
       - name: Installed performance, encoder and recovery QA
         run: |
           sudo apt-get install -y ./artifacts/*.deb
+          export XDG_CONFIG_HOME="$(mktemp -d)"
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --graphics-probe > artifacts/installed-probe.json
+          python3 -c 'import json; x=json.load(open("artifacts/installed-probe.json")); assert x["ready"] and x["renderer"]'
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --graphics-smoke artifacts/installed/graphics
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --performance-smoke artifacts/installed
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --animation-export-smoke artifacts/installed/animation
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --recovery-smoke artifacts/installed/recovery
