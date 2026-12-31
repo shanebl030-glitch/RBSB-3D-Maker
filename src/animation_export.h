@@ -24,6 +24,8 @@ using AnimationFrameRenderer=std::function<QImage(int,QString&)>;
 using AnimationExportProgress=std::function<bool(int,int,const QString&)>;
 bool writeAnimation(const QString &target,const AnimationSettings &settings,const AnimationExportOptions &options,
                     const AnimationFrameRenderer &renderer,const AnimationExportProgress &progress,QString &error);
+// Encodes known colours in every format and decodes them again with FFmpeg.
+int animationColourTest();
 
 class AnimationExportDialog final:public QDialog{
 public:

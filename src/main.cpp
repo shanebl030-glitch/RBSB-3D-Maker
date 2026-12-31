@@ -7633,6 +7633,7 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--svg-test"))return svgShapeTest()||svgGeometryTest();
     if(app.arguments().contains("--svg-library-test"))return svgLibraryTest();
     if(app.arguments().contains("--animation-test"))return animationTest();
+    if(app.arguments().contains("--animation-colour-test"))return animationColourTest();
     if(app.arguments().contains("--production-test"))return productionTest();
     if(app.arguments().contains("--timeline-test"))return timelineTest();
     if(app.arguments().contains("--camera-test"))return cameraMathTest();
