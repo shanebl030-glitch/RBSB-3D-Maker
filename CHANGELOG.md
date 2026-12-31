@@ -17,7 +17,8 @@ opens and saves the same `.rbsb3d` and `.rbsbshow` formats as dev12.
   area, including display scaling, instead of an enlarged 640 × 360 image. The
   Professional timeline preview, which shares this code, is corrected too.
   Playback may lower the resolution to stay smooth and sharpens when paused.
-  Export rendering is unchanged.
+  Previews are limited to 2560 × 1440 pixels; larger areas are filled by
+  enlarging that picture. Export rendering is unchanged.
 - **Properties headings:** letters are no longer clipped and icons are centred.
 - **Version text:** Help reported dev10. The version now has a single source.
 

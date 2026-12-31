@@ -443,12 +443,18 @@ public:
         scenes->setCurrentRow(1);if(!sharp("after changing scene"))return false;
         scenes->setCurrentRow(0);layers->setCurrentRow(0);resize(original);
         if(encodeProduction(model)!=beforePreview||undoStack.size()!=undoBefore)return fail("preview changed the production or its history");
-        QSize timelineSize,timelineWant;
+        QImage timelineShown;QSize timelineWant;
         if(!modal([&]{click("layerTimeline");},{[&](QDialog *d){
             auto *p=d->findChild<QLabel*>("timelinePreview");if(!p)return false;
-            wait(900);timelineSize=p->pixmap().size();timelineWant=fitted(p);d->reject();return true;
-        }})||std::abs(timelineSize.width()-timelineWant.width())>1||std::abs(timelineSize.height()-timelineWant.height())>1)
-            return fail(QString("timeline preview: %1x%2 pixels for a %3x%4 area").arg(timelineSize.width()).arg(timelineSize.height()).arg(timelineWant.width()).arg(timelineWant.height()));
+            wait(900);timelineShown=p->pixmap().toImage();timelineWant=fitted(p);d->reject();return true;
+        }})||std::abs(timelineShown.width()-timelineWant.width())>1||std::abs(timelineShown.height()-timelineWant.height())>1)
+            return fail(QString("timeline preview: %1x%2 pixels for a %3x%4 area").arg(timelineShown.width()).arg(timelineShown.height()).arg(timelineWant.width()).arg(timelineWant.height()));
+        // Size alone cannot reveal an enlarged small frame, so compare pixels.
+        auto timelineScene=scene();timelineScene.layers[selectedLayer].art.animation=timelineFromAnimation(layer()->art.animation);
+        RasterOptions timelineOptions;timelineOptions.size=timelineShown.size();timelineOptions.meshQuality=0;
+        const auto timelineDirect=render(timelineScene,0,timelineOptions,error);
+        if(timelineDirect.isNull()||timelineShown.convertToFormat(QImage::Format_RGB32)!=timelineDirect.convertToFormat(QImage::Format_RGB32))
+            return fail("timeline preview was enlarged or differs from a direct render "+error);
         pass("timeline preview is native");
         // Measure actual preview render time on CI software renderer (not an RTX benchmark).
         QElapsedTimer bench;bench.start();for(int k=0;k<productionFrameCount(model);++k)if(renderProductionFrame(model,k,o,render,error).isNull())return fail("preview timing "+error);
