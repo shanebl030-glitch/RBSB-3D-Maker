@@ -45,6 +45,9 @@ Production newProduction(const NativeProject &source){
     Production p;auto s=newProductionScene(source,"Scene 1");ProductionLayer l;l.name="Artwork";l.art=source;
     if(l.art.text.trimmed().isEmpty()&&l.art.geometry.design.mode==DesignMode::Text)setProductionText(l.art,"RBSB 3D");
     if(l.art.animation.mode!=MotionMode::None)s.durationMs=l.art.animation.durationMs;
+    if(animationIsCrawl(l.art.animation.mode)||l.art.animation.mode==MotionMode::Shimmer||l.art.animation.mode==MotionMode::ColourCycle||l.art.animation.mode==MotionMode::Spotlight){
+        s.environment.animation=l.art.animation;l.art.animation=AnimationSettings{};
+    }
     s.layers.append(l);p.scenes.append(s);return p;
 }
 int productionFrameCount(const Production &p){
@@ -76,7 +79,7 @@ bool validProduction(const Production &p,QString &error){
         total+=s.durationMs;
         for(const auto &l:s.layers)if(!nameOk(l.name)||!l.transform.valid()||!validAnimation(l.art.animation))return fail("Invalid object name, transform or animation.");
     }
-    if(total>ProductionMaxDurationMs)return fail("Combined scene duration is limited to 60 seconds in this development version.");
+    if(total>ProductionMaxDurationMs||productionFrameCount(p)>60*p.fps)return fail("Combined scene duration is limited to 60 seconds, including frame rounding.");
     error.clear();return true;
 }
 QByteArray encodeProduction(const Production &p){
