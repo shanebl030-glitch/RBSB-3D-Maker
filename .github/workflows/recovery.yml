@@ -1,7 +1,7 @@
 name: Recovery candidate QA
 on:
   push:
-    branches: [dev/animation-foundation]
+    branches: [dev/animation-foundation, dev/dev13-fixes]
     paths:
       - src/recovery*
       - tests/verify_recovery_crash.sh

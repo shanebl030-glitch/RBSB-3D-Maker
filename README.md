@@ -1,5 +1,9 @@
 # RBSB 3D Maker
 
+**Created By Shane BlackbuRn**
+
+Current development version: 0.9.0-dev13. See [CHANGELOG.md](CHANGELOG.md).
+
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
 ## Stage 4C — v0.8.0-dev2 (ambient occlusion)
@@ -362,3 +366,7 @@ Open Animation → Production Studio to compose editable, independently position
 ### Independent lettering transformations (0.9.0-dev12 development)
 
 In **Design settings → Lettering transformations**, resize all lettering independently in width and height (5–400%), position it in X/Y, and rotate it in the artwork plane. **Match SVG rotation** copies the current SVG angle without linking the two rotations. Lock original proportions links both dimensions; reset affects lettering only. The SVG, board and frame do not move or resize. Cut-out letters change the holes in the panel. Text cursor, animation pivots and all geometry-based exports use the same transformed layout. Native schema 19 is used only if a lettering transform or its proportion lock is set; older native projects keep their previous schema. No automatic containment or individual-character transformation is implied.
+
+### Corrective update (0.9.0-dev13 development)
+
+MP4 and WebM exports convert and label their colours (BT.709 for HD, BT.601 for SD). Production Studio and Professional timeline previews are drawn at the real resolution of their area, bounded to 2560 × 1440; playback lowers the resolution only when needed and sharpens when paused. Properties headings are no longer clipped at any display scaling. Project formats and export rendering are unchanged. Run `rbsb-3d-maker --interface-smoke FOLDER` and `--production-smoke FOLDER` for the related interface checks.

@@ -40,7 +40,7 @@ public:
         setMinimumSize(320,210);clock.start();timer.setInterval(renderer?70:33);
         connect(&timer,&QTimer::timeout,this,[this]{
             if(renderer){const int n=animationIntervals(motion);const int f=std::clamp(int((clock.elapsed()%(motion.durationMs+600))*n/std::max(1,motion.durationMs)),0,n);
-                if(f!=lastFrame){rendered=renderer(motion,f);lastFrame=f;}}
+                if(f!=lastFrame){rendered=renderer(motion,f,QSize(480,270));lastFrame=f;}}
             update();
         });timer.start();
     }

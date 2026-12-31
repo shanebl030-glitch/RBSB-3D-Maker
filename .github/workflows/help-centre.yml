@@ -1,7 +1,7 @@
 name: Help Centre candidate QA
 on:
   push:
-    branches: [dev/animation-foundation]
+    branches: [dev/animation-foundation, dev/dev13-fixes]
     paths:
       - src/help*
       - docs/help_topics.json

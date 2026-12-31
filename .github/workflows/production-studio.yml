@@ -1,18 +1,21 @@
 name: Production Studio candidate QA
 on:
   push:
-    branches: [dev/animation-foundation]
+    branches: [dev/animation-foundation, dev/dev13-fixes]
     paths:
       - src/**
       - CMakeLists.txt
       - docs/**
+      - tests/**
+      - CHANGELOG.md
+      - README.md
       - .github/workflows/production-studio.yml
 permissions:
   contents: read
 jobs:
   production:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
@@ -29,6 +32,8 @@ jobs:
           mkdir -p artifacts
           export LIBGL_ALWAYS_SOFTWARE=1 XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
           xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --production-smoke artifacts/production
+          for scale in 1 1.59; do QT_SCALE_FACTOR=$scale xvfb-run -a -s "-screen 0 2560x1600x24" ./build/rbsb-3d-maker --interface-smoke artifacts/interface-$scale; done
+          QT_SCALE_FACTOR=1.59 xvfb-run -a -s "-screen 0 2560x1600x24" ./build/rbsb-3d-maker --production-smoke artifacts/production-159
           xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --timeline-smoke artifacts/timeline
           xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --animation-studio-smoke artifacts/studio
           xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --animation-export-smoke artifacts/export
@@ -40,6 +45,13 @@ jobs:
           sudo apt-get install -y ./artifacts/*.deb
           export LIBGL_ALWAYS_SOFTWARE=1 XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
           xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --production-smoke artifacts/installed
+          xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --interface-smoke artifacts/installed-interface
+          QT_QPA_PLATFORM=offscreen rbsb-3d-maker --animation-colour-test
+          grep -F "Created By Shane BlackbuRn" /usr/share/doc/rbsb-3d-maker/CHANGELOG.md
+      - name: Production checklist repeated under load
+        run: |
+          export LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=1
+          seq 1 8 | xargs -P4 -I{} bash -c 'XDG_CONFIG_HOME=$(mktemp -d) XDG_DATA_HOME=$(mktemp -d) xvfb-run -n $((200+{})) -s "-screen 0 1920x1080x24" rbsb-3d-maker --production-smoke artifacts/load/{}'
       - uses: actions/upload-artifact@v4
         with:
           name: production-studio-candidate

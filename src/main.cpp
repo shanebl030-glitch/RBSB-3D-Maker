@@ -3032,8 +3032,8 @@ public:
         animationPanel->exportRequested=[this]{exportAnimation();};
         animationPanel->beginPreviewSession=[this]{return view->beginAnimationRender(captureProject());};
         animationPanel->endPreviewSession=[this]{view->endAnimationRender();};
-        animationPanel->renderPreviewFrame=[this](const AnimationSettings &a,int frame){
-            RasterOptions opt;opt.size={480,270};opt.meshQuality=0;opt.antialias=true;
+        animationPanel->renderPreviewFrame=[this](const AnimationSettings &a,int frame,QSize size){
+            RasterOptions opt;opt.size=size;opt.meshQuality=0;opt.antialias=true;
             const auto sample=animationSample(a,frame);return view->renderExport(opt,nullptr,0,&sample,true).image;
         };
         animationPanel->timelineTargets=[this]{return makeTextMesh(view->text,view->font,view->geometry,false,MotionScope::Character).timelineTargets;};

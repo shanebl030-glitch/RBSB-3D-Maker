@@ -1,4 +1,5 @@
 #include "timeline_editor.h"
+#include "preview_scaler.h"
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QPushButton>
@@ -116,19 +117,23 @@ class TimelineDialog final:public QDialog{
     QPushButton *play=nullptr,*addTrack=nullptr,*removeTrack=nullptr,*addKey=nullptr,*removeKey=nullptr,*insertMotion=nullptr,*colourButton=nullptr;
     QLabel *preview=nullptr,*readout=nullptr,*selected=nullptr;TrackCanvas *canvas=nullptr;CurveView *curve=nullptr;
     QComboBox *ease=nullptr;QSpinBox *time=nullptr,*x=nullptr,*y=nullptr,*zoom=nullptr,*rx=nullptr,*ry=nullptr,*rz=nullptr,*opacity=nullptr,*intensity=nullptr,*perspective=nullptr,*curveA=nullptr,*curveB=nullptr;
-    QFormLayout *form=nullptr;QTimer clock,renderTimer;QElapsedTimer elapsed;int originFrame=0;
+    QFormLayout *form=nullptr;QTimer clock,renderTimer,settleTimer;PreviewScaler scaler;QElapsedTimer elapsed;int originFrame=0;
     TimelineTrack *currentTrack(){return track>=0&&track<draft.tracks.size()?&draft.tracks[track]:nullptr;}
     TimelineKey *currentKey(){auto *t=currentTrack();return t&&key>=0&&key<t->keys.size()?&t->keys[key]:nullptr;}
     int currentFrame()const{return qRound(pos*animationIntervals(draft)/1000.);}
     void setPos(int value){pos=qBound(0,value,1000);canvas->refresh(track,key,pos);readout->setText(QString("%1 / %2  ·  %3 s").arg(currentFrame()).arg(animationIntervals(draft)).arg(double(currentFrame())/draft.fps,0,'f',2));queueRender();}
     void queueRender(){if(!renderTimer.isActive())renderTimer.start(30);}
-    void renderNow(){
+    void renderNow(bool moving=false){
         if(!renderer){preview->setText("3D preview unavailable");return;}
-        auto image=renderer(draft,currentFrame());
+        // Reduced resolution only while moving; a native frame always follows.
+        if(moving&&!playing)settleTimer.start(150);
+        else if(!moving)settleTimer.stop();
+        QElapsedTimer cost;cost.start();
+        auto image=renderer(draft,currentFrame(),scaler.size(preview,moving));
         if(image.isNull()){preview->setText("3D preview unavailable for this artwork");return;}
-        preview->setPixmap(QPixmap::fromImage(image).scaled(preview->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        scaler.rendered(moving,cost.elapsed());PreviewScaler::show(preview,image);
     }
-    void pause(){if(playing){playing=false;clock.stop();play->setText("Play");}}
+    void pause(){if(playing){settleTimer.start(120);playing=false;clock.stop();play->setText("Play");}}
     void startPlayback(){
         if(playing){pause();return;}if(pos>=1000)setPos(0);
         originFrame=currentFrame();elapsed.start();playing=true;play->setText("Pause");clock.start(35);
@@ -256,7 +261,8 @@ public:
         auto *hint=new QLabel("Drag keys or edit values · Times 0–1000");bottom->addWidget(hint,1);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);buttons->button(QDialogButtonBox::Ok)->setText("Apply timeline");buttons->button(QDialogButtonBox::Ok)->setObjectName("timelineApply");bottom->addWidget(buttons);
         clock.setTimerType(Qt::PreciseTimer);renderTimer.setSingleShot(true);
-        connect(&clock,&QTimer::timeout,this,[this]{tick();});connect(&renderTimer,&QTimer::timeout,this,[this]{renderNow();});
+        connect(&clock,&QTimer::timeout,this,[this]{tick();});connect(&renderTimer,&QTimer::timeout,this,[this]{renderNow(playing||scaler.draftFirst());});
+        settleTimer.setSingleShot(true);connect(&settleTimer,&QTimer::timeout,this,[this]{if(!playing)renderNow();});
         connect(play,&QPushButton::clicked,this,[this]{startPlayback();});connect(first,&QPushButton::clicked,this,[this]{pause();setPos(0);});connect(last,&QPushButton::clicked,this,[this]{pause();setPos(1000);});
         connect(duration,&QDoubleSpinBox::valueChanged,this,[this](double v){if(!syncing){pause();draft.durationMs=qRound(v*1000);setPos(pos);}});
         connect(fps,&QSpinBox::valueChanged,this,[this](int v){if(!syncing){pause();draft.fps=v;setPos(pos);}});connect(loop,&QCheckBox::toggled,this,[this](bool b){if(!syncing){pause();draft.loop=b;}});

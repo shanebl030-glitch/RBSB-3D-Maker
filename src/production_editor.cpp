@@ -1,9 +1,11 @@
 #include "production_editor.h"
 #include "timeline_editor.h"
+#include "preview_scaler.h"
 #include <QtWidgets>
 #include <QElapsedTimer>
 #include <QCloseEvent>
 #include <QShortcut>
+#include <QWindow>
 #include <QPointer>
 #include <QThread>
 #include <QDebug>
@@ -27,7 +29,8 @@ class Studio final:public QDialog {
     QLineEdit *sceneName,*layerName;
     QWidget *layerInspector;
     QPushButton *undo,*redo,*play,*exportButton;
-    QTimer timer,refreshTimer;
+    QTimer timer,refreshTimer,settleTimer;
+    PreviewScaler scaler;
     QElapsedTimer elapsed;
     int selectedScene=0,selectedLayer=0,frame=0,origin=0;
     bool syncing=false,playing=false,whole=false,exporting=false;
@@ -42,7 +45,7 @@ class Studio final:public QDialog {
         auto *b=new QSpinBox;b->setRange(lo,hi);b->setSuffix(suffix);b->setKeyboardTracking(false);f->addRow(label,b);return b;
     }
     void warn(const QString &error){QMessageBox::warning(this,"Production Studio",error);}
-    void pause(){playing=false;timer.stop();play->setText("Play");}
+    void pause(){if(playing)settleTimer.start(120);playing=false;timer.stop();play->setText("Play");}
     void checkpoint(){
         pause();undoStack.append(model);if(undoStack.size()>20)undoStack.removeFirst();redoStack.clear();
     }
@@ -78,12 +81,17 @@ class Studio final:public QDialog {
         syncing=false;queuePreview();
     }
     bool dirty()const{return encodeProduction(model)!=saved;}
-    void display(){
+    // A moving frame (playback, or the first response to an edit) may use a
+    // lower resolution; it is always followed by a settled native one.
+    void display(bool moving=false){
         if(exporting)return;
-        RasterOptions opt;opt.size={640,360};opt.meshQuality=int(MeshQuality::Preview);
+        if(moving&&!playing)settleTimer.start(150);
+        else if(!moving)settleTimer.stop();
+        RasterOptions opt;opt.size=scaler.size(preview,moving);opt.meshQuality=int(MeshQuality::Preview);
+        QElapsedTimer cost;cost.start();
         QString error;const auto image=whole?renderProductionFrame(model,frame,opt,render,error):render(scene(),0,opt,error);
         if(image.isNull()){preview->setPixmap(QPixmap{});preview->setText(error.isEmpty()?"Preview unavailable":error);pause();}
-        else{preview->setText({});preview->setPixmap(QPixmap::fromImage(image).scaled(preview->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));}
+        else{scaler.rendered(moving,cost.elapsed());PreviewScaler::show(preview,image);}
         const auto pos=productionPosition(model,frame);frameLabel->setText(whole?QString("Frame %1 / %2 · %3").arg(frame+1).arg(productionFrameCount(model)).arg(model.scenes[pos.first].name):QString("Editing %1 · Fast preview").arg(scene().name));
         status->setText(QString("%1 scenes · %2 layers in scene · %3 s").arg(model.scenes.size()).arg(scene().layers.size()).arg(double(productionFrameCount(model))/model.fps,0,'f',2));
     }
@@ -133,9 +141,9 @@ class Studio final:public QDialog {
                 targets.allowed={TrackTarget::Artwork,TrackTarget::Lettering,TrackTarget::Support,TrackTarget::Character,TrackTarget::Word,TrackTarget::Line};
             }
             // An independent copy keeps preview non-destructive and retains its cache identity.
-            if(!editProfessionalTimeline(this,a,targets,[&](const AnimationSettings &draft,int at){
+            if(!editProfessionalTimeline(this,a,targets,[&](const AnimationSettings &draft,int at,QSize size){
                 auto s=scene();if(sceneMotion)s.environment.animation=draft;else s.layers[selectedLayer].art.animation=draft;
-                RasterOptions o;o.size={640,360};o.meshQuality=0;QString error;return render(s,qRound(at*1000./draft.fps),o,error);
+                RasterOptions o;o.size=size;o.meshQuality=0;QString error;return render(s,qRound(at*1000./draft.fps),o,error);
             }))return;
         }else{
             QStringList names{"No motion"};QVector<AnimationSettings> options{AnimationSettings{}};
@@ -154,7 +162,7 @@ class Studio final:public QDialog {
         return writeAnimation(target,settings,options,[&](int i,QString &e){return renderProductionFrame(frozen,i,options.raster,render,e);},progress,error);
     }
     void exportMovie(){
-        pause();refreshTimer.stop();AnimationExportDialog d(this,productionExportSettings(model));if(d.exec()!=Accepted)return;
+        pause();refreshTimer.stop();settleTimer.stop();AnimationExportDialog d(this,productionExportSettings(model));if(d.exec()!=Accepted)return;
         auto o=d.options();QString target;
         if(o.format==AnimationFormat::PNGSequence){
             auto folder=QFileDialog::getExistingDirectory(this,"Choose parent folder",QDir::homePath());if(folder.isEmpty())return;
@@ -206,7 +214,7 @@ public:
         transition=new QComboBox;transition->addItems({"Cut","Crossfade","Fade through black","Slide left"});sf->addRow("Transition to next",transition);transitionDuration=spin(sf,"Overlap",0,30000," ms");transitionDuration->setSingleStep(250);
         fps=spin(sf,"Production FPS",1,60);for(int i=0;i<3;++i)camera[size_t(i)]=spin(sf,QString("Camera %1").arg(QChar(ushort('X'+i))),-180,180,"°");zoom=spin(sf,"Stage zoom",30,400,"%");
         shadows=new QCheckBox("Cast shadows");reflection=new QCheckBox("Floor reflection");ao=new QCheckBox("Ambient occlusion");sf->addRow(shadows);sf->addRow(reflection);sf->addRow(ao);
-        auto *sceneMotion=new QHBoxLayout;sf->addRow(sceneMotion);button("Motion…",sceneMotion,[&]{motion(true,false);},"sceneMotion");button("Timeline…",sceneMotion,[&]{motion(true,true);});
+        auto *sceneMotion=new QHBoxLayout;sf->addRow(sceneMotion);button("Motion…",sceneMotion,[&]{motion(true,false);},"sceneMotion");button("Timeline…",sceneMotion,[&]{motion(true,true);},"sceneTimeline");
         auto *objectGroup=new QGroupBox("Selected layer");layerInspector=objectGroup;rightLayout->addWidget(objectGroup);auto *of=new QFormLayout(objectGroup);layerName=new QLineEdit;layerName->setMaxLength(128);of->addRow("Name",layerName);
         const char *labels[]={"Position X","Position Y","Position Z","Width","Height","Depth","Rotate X","Rotate Y","Rotate Z"};
         for(int i=0;i<9;++i){transform[size_t(i)]=spin(of,labels[i],i<3?-500:i<6?5:-720,i<3?500:i<6?400:720,i<6?"%":"°");transform[size_t(i)]->setObjectName(QString("objectTransform%1").arg(i));}
@@ -215,7 +223,7 @@ public:
         button("Font…",textRow,[&]{if(!layer()||layer()->locked)return;bool ok=false;auto f=QFontDialog::getFont(&ok,layer()->art.font,this);if(ok&&f!=layer()->art.font)layerChange([&](auto &l){l.art.font=f;for(auto &r:l.art.geometry.runs){r.family=f.family();r.bold=f.bold();r.italic=f.italic();}},true);});
         auto *appearance=new QHBoxLayout;of->addRow(appearance);
         button("Colour…",appearance,[&]{if(!layer()||layer()->locked)return;auto &a=layer()->art;auto c=QColorDialog::getColor(a.geometry.design.mode==DesignMode::Text?a.look.front:a.geometry.design.colour,this);if(c.isValid())layerChange([&](auto &l){if(l.art.geometry.design.mode==DesignMode::Text){l.art.look.front=c;for(auto &r:l.art.geometry.runs)r.part.colours[0]=QColor{};}else l.art.geometry.design.colour=c;},true);});
-        auto *layerMotion=new QHBoxLayout;of->addRow(layerMotion);button("Motion…",layerMotion,[&]{motion(false,false);},"layerMotion");button("Timeline…",layerMotion,[&]{motion(false,true);});
+        auto *layerMotion=new QHBoxLayout;of->addRow(layerMotion);button("Motion…",layerMotion,[&]{motion(false,false);},"layerMotion");button("Timeline…",layerMotion,[&]{motion(false,true);},"layerTimeline");
         rightLayout->addStretch();split->setStretchFactor(0,0);split->setStretchFactor(1,1);split->setStretchFactor(2,0);split->setSizes({250,680,350});
         connect(scenes,&QListWidget::currentRowChanged,this,[&](int i){if(syncing||i<0)return;pause();selectedScene=i;selectedLayer=0;whole=false;sync();});
         connect(layers,&QListWidget::currentRowChanged,this,[&](int i){if(syncing)return;pause();selectedLayer=i;whole=false;sync();});
@@ -237,10 +245,21 @@ public:
         connect(speed,&QSpinBox::valueChanged,this,[&]{if(playing){origin=frame;elapsed.restart();}});
         connect(&timer,&QTimer::timeout,this,[&]{const qint64 next=origin+elapsed.elapsed()*model.fps*speed->value()/100000;const int count=productionFrameCount(model);
             if(next>=count&&!loop->isChecked()){frame=count-1;pause();}else frame=int(next%count);
-            {QSignalBlocker block(scrub);scrub->setValue(frame);}display();
+            {QSignalBlocker block(scrub);scrub->setValue(frame);}display(playing);
         });
-        refreshTimer.setSingleShot(true);connect(&refreshTimer,&QTimer::timeout,this,[&]{display();});
+        refreshTimer.setSingleShot(true);connect(&refreshTimer,&QTimer::timeout,this,[&]{display(playing||scaler.draftFirst());});
+        settleTimer.setSingleShot(true);connect(&settleTimer,&QTimer::timeout,this,[&]{if(!playing)display();});
+        preview->installEventFilter(this);
         saved=encodeProduction(model);sync();
+    }
+    bool eventFilter(QObject *object,QEvent *event)override{
+        if(object==preview&&event->type()==QEvent::Resize)queuePreview();
+        return QDialog::eventFilter(object,event);
+    }
+    void showEvent(QShowEvent *e)override{
+        QDialog::showEvent(e);
+        // Another monitor can have a different scaling.
+        if(windowHandle())connect(windowHandle(),&QWindow::screenChanged,this,&Studio::queuePreview,Qt::UniqueConnection);
     }
     void reject()override{if(!exporting&&discard())QDialog::reject();}
     void closeEvent(QCloseEvent *e)override{if(exporting||!discard()){e->ignore();return;}e->accept();QDialog::reject();}
@@ -250,7 +269,7 @@ public:
         auto fail=[](const QString &what){qCritical()<<"CHECKLIST FAIL:"<<what;return false;};
         auto pass=[](const QString &what){qInfo()<<"CHECKLIST PASS:"<<what;};
         auto click=[&](const char *name){auto *b=findChild<QPushButton*>(name);if(!b||!b->isEnabled())return false;b->click();return true;};
-        auto pauseRefresh=[&]{refreshTimer.stop();};
+        auto pauseRefresh=[&]{refreshTimer.stop();settleTimer.stop();};
         auto paint=[&](const ProductionScene &s,int ms=0){RasterOptions o;o.size={640,360};o.meshQuality=0;QString error;auto im=render(s,ms,o,error);if(!error.isEmpty())qWarning()<<error;return im;};
         auto layerBytes=[&](const ProductionLayer &l){Production p;auto s=newProductionScene(initial,"Isolation");s.layers.append(l);p.scenes.append(s);return encodeProduction(p);};
         auto modal=[&](const std::function<void()> &action,const QVector<std::function<bool(QDialog*)>> &handlers){
@@ -398,9 +417,54 @@ public:
             [](QDialog *d){auto *m=qobject_cast<QMessageBox*>(d);if(!m||m->windowTitle()!="Export complete")return false;m->accept();return true;}
         })||QFileInfo(movie).size()<1000||encodeProduction(model)!=savedBytes)return fail("MP4 export through UI");
         pass("entire production MP4 export via dialogs and unchanged saved state");
+        // The settled preview must hold one rendered pixel per screen pixel,
+        // never an enlarged small frame, at any window size and scaling.
+        const auto wait=[&](int ms){QElapsedTimer t;t.start();while(t.elapsed()<ms)QApplication::processEvents(QEventLoop::AllEvents,10);};
+        const auto fitted=[](const QLabel *label){
+            const QSize area=((QSizeF(label->size())-QSizeF(2,2))*label->devicePixelRatioF()).toSize();
+            return QSize(16,9).scaled(area,Qt::KeepAspectRatio);
+        };
+        const auto sharp=[&](const QString &when){
+            wait(700);const auto shown=preview->pixmap();const auto want=fitted(preview);
+            if(std::abs(shown.width()-want.width())>1||std::abs(shown.height()-want.height())>1||!qFuzzyCompare(shown.devicePixelRatio(),preview->devicePixelRatioF()))
+                return fail(QString("preview %1: %2x%3 pixels for a %4x%5 area").arg(when).arg(shown.width()).arg(shown.height()).arg(want.width()).arg(want.height()));
+            RasterOptions native;native.size=shown.size();native.meshQuality=0;QString why;
+            const auto direct=whole?renderProductionFrame(model,frame,native,render,why):render(scene(),0,native,why);
+            if(direct.isNull()||shown.toImage().convertToFormat(QImage::Format_RGB32)!=direct.convertToFormat(QImage::Format_RGB32))return fail("preview was enlarged or differs from a direct render "+when);
+            pass(QString("preview %1 is native: %2x%3").arg(when).arg(shown.width()).arg(shown.height()));return true;
+        };
+        const auto original=size();const auto beforePreview=encodeProduction(model);const int undoBefore=undoStack.size();
+        whole=true;scrub->setValue(5);if(!sharp("at the default size"))return false;
+        for(const auto &window:{QSize(1880,1000),QSize(1040,660),QSize(1500,900)}){resize(window);if(!sharp(QString("at window %1x%2").arg(window.width()).arg(window.height())))return false;}
+        for(int k=0;k<40;++k){resize(1100+k*10,700+k*5);QApplication::processEvents();}
+        if(!sharp("after 40 rapid resizes"))return false;
+        play->click();wait(400);if(!playing||preview->pixmap().isNull())return fail("playback with responsive preview");
+        play->click();if(!sharp("when paused"))return false;
+        scenes->setCurrentRow(1);if(!sharp("after changing scene"))return false;
+        scenes->setCurrentRow(0);layers->setCurrentRow(0);resize(original);
+        if(encodeProduction(model)!=beforePreview||undoStack.size()!=undoBefore)return fail("preview changed the production or its history");
+        QSize timelineSize,timelineWant;
+        if(!modal([&]{click("layerTimeline");},{[&](QDialog *d){
+            auto *p=d->findChild<QLabel*>("timelinePreview");if(!p)return false;
+            wait(900);timelineSize=p->pixmap().size();timelineWant=fitted(p);d->reject();return true;
+        }})||std::abs(timelineSize.width()-timelineWant.width())>1||std::abs(timelineSize.height()-timelineWant.height())>1)
+            return fail(QString("timeline preview: %1x%2 pixels for a %3x%4 area").arg(timelineSize.width()).arg(timelineSize.height()).arg(timelineWant.width()).arg(timelineWant.height()));
+        pass("timeline preview is native");
         // Measure actual preview render time on CI software renderer (not an RTX benchmark).
         QElapsedTimer bench;bench.start();for(int k=0;k<productionFrameCount(model);++k)if(renderProductionFrame(model,k,o,render,error).isNull())return fail("preview timing "+error);
         const auto ms=bench.elapsed();qInfo()<<"CHECKLIST METRIC: rendered"<<productionFrameCount(model)<<"640x360 fast preview frames in"<<ms<<"ms (offscreen render time, not interactive FPS)";
+        // Cost and memory of native previews: first frame, then repeats.
+        const auto resident=[]{QFile f("/proc/self/status");if(!f.open(QIODevice::ReadOnly))return qint64(0);
+            for(const auto &line:f.readAll().split('\n'))if(line.startsWith("VmRSS:"))return line.mid(6).simplified().split(' ').value(0).toLongLong()/1024;return qint64(0);};
+        o.size=PreviewScaler::area(preview);scene().touch();QElapsedTimer cost;cost.start();
+        if(render(scene(),0,o,error).isNull())return fail("native preview timing "+error);
+        const double cold=cost.nsecsElapsed()/1e6;cost.restart();
+        for(int k=0;k<10;++k)if(render(scene(),k*50,o,error).isNull())return fail("native preview timing "+error);
+        const double warm=cost.nsecsElapsed()/1e7;const auto memory=resident();
+        for(int k=0;k<60;++k){o.size=QSize(640+k*16,360+k*9);if(render(scene(),0,o,error).isNull())return fail("repeated preview sizes "+error);}
+        const auto growth=resident()-memory;
+        qInfo()<<"CHECKLIST METRIC: native preview"<<PreviewScaler::area(preview)<<"first"<<cold<<"ms, warm"<<warm<<"ms; memory growth after 60 sizes"<<growth<<"MiB";
+        if(growth>200)return fail("preview memory growth");
         scenes->setCurrentRow(0);layers->setCurrentRow(2);display();if(preview->pixmap().isNull())return fail("final preview");
         if(!grab().save(at("production-studio.png")))return fail("screenshot");
         pass("all production checklist controls (physical GPU test excluded)");return true;

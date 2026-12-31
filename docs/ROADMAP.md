@@ -1,5 +1,7 @@
 # Development roadmap
 
+RBSB 3D Maker — Created By Shane BlackbuRn
+
 Linux Mint 22 first; Windows later. Original interface, artwork and rendering code. Feature parity is a functional goal, not a commitment to file-format or visual identity.
 
 | Stage | Acceptance gate |
@@ -174,3 +176,7 @@ Add a separate Production Studio with editable nested artwork layers, XYZ transf
 ## Approved 0.9.0-dev12 independent lettering transformations
 
 The owner reported that rotating a custom SVG arrow did not rotate the raised lettering. Add a dedicated main designer panel for independent lettering width/height, X/Y position, in-plane rotation, original proportions lock, one-click copying the SVG angle, and reset. Keep support sizing stable; remap text cursor, cut-out contours and animation-group pivots. Test old and new project schemas, undo/redo, image/model/animation exports, and installed candidate. Physical GPU validation remains a separate step.
+
+## Approved 0.9.0-dev13 corrective update
+
+The owner approved fixes only, from the dev12 baseline review: MP4/WebM colour accuracy, the creator credit and changelog, clipped Properties headings, the soft Production Studio preview, and a reliable extended Production Studio checklist run on source and installed builds. No schema change. Physical Intel/RTX acceptance is still required. Deferred: clearer toolbar access to Production Studio as a small follow-up, and Production Studio crash recovery and rolling backups for dev14.

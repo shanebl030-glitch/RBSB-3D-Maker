@@ -3,5 +3,6 @@
 #include <QImage>
 #include <functional>
 class QWidget;
-using TimelineRenderer=std::function<QImage(const AnimationSettings &,int)>;
+// Settings, frame and the size to render in real pixels.
+using TimelineRenderer=std::function<QImage(const AnimationSettings &,int,QSize)>;
 bool editProfessionalTimeline(QWidget *parent,AnimationSettings &settings,const TimelineTargets &targets,const TimelineRenderer &render);

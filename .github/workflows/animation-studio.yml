@@ -1,7 +1,7 @@
 name: Animation studio candidate QA
 on:
   push:
-    branches: [dev/animation-foundation]
+    branches: [dev/animation-foundation, dev/dev13-fixes]
     paths:
       - src/**
       - CMakeLists.txt
