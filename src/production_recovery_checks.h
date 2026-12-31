@@ -1,0 +1,19 @@
+#pragma once
+#include <QString>
+#include <functional>
+
+// Interface checks for Production Studio protection. They drive the real
+// windows and buttons; the callbacks open them as the main window does.
+struct ProductionRecoveryHooks {
+    QString root;
+    std::function<void()> openStudio;
+    std::function<void(bool startup)> showRecovery;
+};
+bool checkProductionRecovery(const ProductionRecoveryHooks &hooks,const QString &folder);
+bool checkLargeProductionRecovery(const ProductionRecoveryHooks &hooks,const QString &folder);
+// The fixture edits, waits for an automatic copy, writes `ready` and then
+// stays open until it is killed. The second check recovers that work.
+bool runProductionCrashFixture(const ProductionRecoveryHooks &hooks,const QString &ready);
+bool checkProductionAfterCrash(const ProductionRecoveryHooks &hooks,const QString &folder);
+// Saving and copying while the protection folder cannot take more data.
+bool checkProductionDiskFull(const ProductionRecoveryHooks &hooks,const QString &project);

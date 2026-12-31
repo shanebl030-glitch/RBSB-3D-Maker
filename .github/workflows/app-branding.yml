@@ -1,7 +1,7 @@
 name: Application branding candidate QA
 on:
   push:
-    branches: [dev/animation-foundation, dev/dev13-fixes]
+    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery]
     paths:
       - assets/icons/**
       - src/app_icons.qrc

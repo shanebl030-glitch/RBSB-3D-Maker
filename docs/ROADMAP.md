@@ -180,3 +180,7 @@ The owner reported that rotating a custom SVG arrow did not rotate the raised le
 ## Approved 0.9.0-dev13 corrective update
 
 The owner approved fixes only, from the dev12 baseline review: MP4/WebM colour accuracy, the creator credit and changelog, clipped Properties headings, the soft Production Studio preview, and a reliable extended Production Studio checklist run on source and installed builds. No schema change. Physical Intel/RTX acceptance is still required. Deferred: clearer toolbar access to Production Studio as a small follow-up, and Production Studio crash recovery and rolling backups for dev14.
+
+## Approved 0.9.0-dev14 Production Studio protection
+
+The owner accepted dev13 and approved Production Studio crash recovery, the last three saved versions, one Recovery & backups list for artwork and productions, and clearer toolbar buttons for both studios. File formats are unchanged and production copies are kept in separate folders, so dev13 remains a safe rollback. Not included: a high colour accuracy (4:4:4) video export, a wider Production Studio redesign and recovery of Undo history.

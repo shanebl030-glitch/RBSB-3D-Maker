@@ -3,19 +3,30 @@
 #include <QDateTime>
 #include <QLockFile>
 #include <QVector>
+#include <functional>
 #include <memory>
 
 struct RecoveryEntry {
     QString file, source, name;
     QDateTime time;
     bool backup=false;
+    bool production=false;
+};
+
+// What a store protects. Each document type has its own folders, so a version
+// of the app that knows only artwork never sees (or misreads) productions.
+struct ProtectionFormat {
+    QString recoveryFolder="recovery",backupFolder="backups",extension="rbsb3d",kind;
+    qint64 maxBytes=48ll*1024*1024;
+    std::function<bool(const QByteArray &,QString &)> validate;
+    static ProtectionFormat artwork();
 };
 
 // All protection files live in a user-local directory, separate from the
 // actual artwork. Each record is an atomic header + native project payload.
 class RecoveryStore final {
 public:
-    explicit RecoveryStore(QString root={});
+    explicit RecoveryStore(QString root={},ProtectionFormat format=ProtectionFormat::artwork());
     QString directory() const { return root; }
     QString snapshotPath() const { return sessionFile; }
     bool snapshot(const NativeProject &project,const QString &source,const QString &name,QString &error);
@@ -24,12 +35,18 @@ public:
     bool read(const RecoveryEntry &entry,NativeProject &project,std::unique_ptr<QLockFile> &claim,QString &error) const;
     bool remove(const RecoveryEntry &entry,std::unique_ptr<QLockFile> &claim,QString &error) const;
     bool saveWithBackup(const QString &path,const NativeProject &project,QString &error);
+    // The same operations on encoded documents, for any protected type.
+    bool snapshotBytes(const QByteArray &data,const QString &source,const QString &name,QString &error);
+    bool readBytes(const RecoveryEntry &entry,QByteArray &data,std::unique_ptr<QLockFile> &claim,QString &error) const;
+    bool saveBytesWithBackup(const QString &path,const QByteArray &data,const std::function<bool(QString &)> &write,QString &error);
     static int selfTest();
 private:
+    ProtectionFormat format;
     QString root,sessionFile;
     std::unique_ptr<QLockFile> sessionLock;
-    static bool writeRecord(const QString &path,const QByteArray &data,const QString &source,const QString &name,bool backup,QString &error);
-    static bool recordInfo(const QString &path,RecoveryEntry &entry,QString &error,QByteArray *data=nullptr);
-    static std::unique_ptr<QLockFile> lock(const QString &path);
+    // `data` must already have passed format.validate().
+    bool writeRecord(const QString &path,const QByteArray &data,const QString &source,const QString &name,bool backup,QString &error) const;
+    bool recordInfo(const QString &path,RecoveryEntry &entry,QString &error,QByteArray *data=nullptr) const;
+    static std::unique_ptr<QLockFile> lock(const QString &path,bool *inUse=nullptr);
     bool owns(const RecoveryEntry &entry) const;
 };

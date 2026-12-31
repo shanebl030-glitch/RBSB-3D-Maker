@@ -15,6 +15,9 @@
 #include "model_export.h"
 #include "help_center.h"
 #include "recovery_store.h"
+#include "production_recovery.h"
+#include "production_recovery_checks.h"
+#include "recovery_dialog.h"
 #include "graphics_preferences.h"
 #include "graphics_benchmark.h"
 #include <QTemporaryDir>
@@ -3020,10 +3023,7 @@ public:
         commands->addAction(animationAction);commands->addAction(exportMotion);
         auto *productionAction=animationMenu->addAction("Production Studio…");
         productionAction->setObjectName("productionStudioAction");
-        connect(productionAction,&QAction::triggered,this,[this]{
-            if(!view->ready){QMessageBox::warning(this,"Production Studio","Graphics engine is not ready.");return;}
-            animationPanel->pause();openProductionEditor(this,captureProject(),[this](const auto &s,int ms,const auto &o,QString &error){return view->renderProductionScene(s,ms,o,error);});view->releaseProduction();
-        });
+        connect(productionAction,&QAction::triggered,this,[this]{openProduction();});
         animationMenu->addSeparator();animationMenu->addAction(exportMotion);
         auto *togglePreview=animationMenu->addAction("Play / pause preview");togglePreview->setShortcut(QKeySequence("Ctrl+Space"));
         connect(togglePreview,&QAction::triggered,this,[this]{animationDock->show();if(animationPanel->playing())animationPanel->pause();else animationPanel->play();});
@@ -6194,6 +6194,9 @@ public:
                <<"fresh"<<freshMs<<"ms; cached"<<cachedMs<<"ms; shadow reuse and invalidation; graphics diagnostics.";
         return true;
     }
+    ProductionRecoveryHooks productionHooks(){
+        return {recovery.directory(),[this]{openProduction();},[this](bool startup){showRecovery(startup);}};
+    }
     bool checkRecoveryWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Recovery integration failed:"<<why;return false;};
         if(!view->ready||!QDir().mkpath(folder))return fail("initial workspace");
@@ -6348,46 +6351,38 @@ private:
         return true;
     }
     void showRecovery(bool startup){
+        const RecoveryStore productions(recovery.directory(),productionProtection());
+        bool productionsOnly=false;
         for(;;){
-            QString warning;
-            const auto entries=recovery.entries(!startup,&warning);
+            QString warning,productionWarning;
+            auto entries=productionsOnly?QVector<RecoveryEntry>{}:recovery.entries(!startup,&warning);
+            entries+=productions.entries(!startup,&productionWarning);
+            std::stable_sort(entries.begin(),entries.end(),[](const auto &a,const auto &b){return a.time>b.time;});
+            if(warning.isEmpty())warning=productionWarning;
             if(entries.isEmpty()){
                 if(startup){if(!warning.isEmpty())statusBar()->showMessage(warning,9000);return;}
-                QMessageBox::information(this,"Recovery & backups",
-                    "No inactive recovery copies or saved-version backups are available.\n\nAutomatic recovery protects unsaved work every 30 seconds. Previous saved versions are kept locally (last three per project).\n\n"+recovery.directory()+"\n"+warning);
-                return;
+                showNoRecovery(this,recovery.directory(),warning);return;
             }
-            QDialog dialog(this);dialog.setObjectName("recoveryDialog");
-            dialog.setWindowTitle(startup?"Recover unsaved artwork":"Recovery & backups");dialog.resize(670,410);
-            auto *layout=new QVBoxLayout(&dialog);
-            auto *intro=new QLabel(startup?"Unsaved artwork from an earlier session was found. Recover an editable copy or leave it for later.":"Restore an earlier recovery copy or saved version. Recovered artwork opens unsaved; the original is never overwritten.");
-            intro->setWordWrap(true);layout->addWidget(intro);
-            auto *list=new QListWidget;list->setObjectName("recoveryEntries");list->setAlternatingRowColors(true);
-            for(const auto &entry:entries){
-                auto *item=new QListWidgetItem(QString("%1 · %2\n%3 — %4").arg(entry.backup?"Saved version":"Unsaved recovery",entry.name,entry.time.toLocalTime().toString("yyyy-MM-dd hh:mm:ss"),entry.source.isEmpty()?"Untitled artwork":entry.source),list);
-                item->setToolTip(entry.file);item->setSizeHint(QSize(0,54));
+            const auto choice=chooseRecovery(this,entries,startup,warning);
+            if(choice.action==RecoveryAction::Close)return;
+            const auto entry=entries.at(choice.row);
+            if(choice.action==RecoveryAction::Restore){
+                if(entry.production)openProduction(&entry);else restoreEntry(entry,true);
+                if(!startup)return;
+                // One crash can leave artwork and a production. Offer the other
+                // copy next, without replacing artwork that was just recovered.
+                if(!entry.production)productionsOnly=true;
+                continue;
             }
-            list->setCurrentRow(0);layout->addWidget(list,1);
-            if(!warning.isEmpty()){auto *note=new QLabel(warning);note->setWordWrap(true);layout->addWidget(note);}
-            auto *buttons=new QDialogButtonBox;
-            auto *restore=buttons->addButton("Recover as unsaved",QDialogButtonBox::AcceptRole);
-            auto *discard=buttons->addButton("Discard recovery copy",QDialogButtonBox::DestructiveRole);
-            auto *later=buttons->addButton(startup?"Later":"Close",QDialogButtonBox::RejectRole);
-            auto select=[&](int row){restore->setEnabled(row>=0);discard->setEnabled(row>=0&&!entries.at(row).backup);};
-            connect(list,&QListWidget::currentRowChanged,&dialog,select);select(0);
-            connect(restore,&QPushButton::clicked,&dialog,[&]{dialog.done(10);});
-            connect(discard,&QPushButton::clicked,&dialog,[&]{dialog.done(11);});
-            connect(later,&QPushButton::clicked,&dialog,&QDialog::reject);
-            layout->addWidget(buttons);
-            const auto result=dialog.exec();const int row=list->currentRow();
-            if(row<0||row>=entries.size())return;
-            if(result==10){restoreEntry(entries.at(row),true);return;}
-            if(result!=11)return;
-            if(QMessageBox::question(this,"Discard recovery copy?","Permanently discard this unsaved recovery copy? Your saved artwork will not be affected.",QMessageBox::Yes|QMessageBox::No,QMessageBox::No)==QMessageBox::Yes){
-                std::unique_ptr<QLockFile> claim;QString error;
-                if(!recovery.remove(entries.at(row),claim,error))QMessageBox::warning(this,"Discard failed",error);
-            }
+            std::unique_ptr<QLockFile> claim;QString error;
+            if(confirmRecoveryDiscard(this)&&!(entry.production?productions:recovery).remove(entry,claim,error))QMessageBox::warning(this,"Discard failed",error);
         }
+    }
+    void openProduction(const RecoveryEntry *recovered=nullptr){
+        if(!view->ready){QMessageBox::warning(this,"Production Studio","Graphics engine is not ready.");return;}
+        animationPanel->pause();
+        openProductionEditor(this,captureProject(),[this](const auto &s,int ms,const auto &o,QString &error){return view->renderProductionScene(s,ms,o,error);},recovery.directory(),recovered);
+        view->releaseProduction();
     }
     void showGraphicsPreference(){
         QDialog dialog(this);dialog.setObjectName("graphicsPreferenceDialog");
@@ -7700,11 +7695,13 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--part-test"))return partTest();
     if(app.arguments().contains("--project-test"))return nativeProjectTest();
     if(app.arguments().contains("--texture-test"))return textureTest();
+    if(app.arguments().contains("--production-recovery-test"))return ProductionRecovery::selfTest();
     if(app.arguments().contains("--recovery-store-test"))return RecoveryStore::selfTest();
     const auto args=app.arguments();
     QTemporaryDir temporaryProtection;
     QString protectionRoot;
     for(const auto &arg:args)if(arg=="--smoke"||arg.endsWith("-smoke"))protectionRoot=temporaryProtection.path();
+    for(const char *flag:{"--recovery-production-fixture","--recovery-production-after","--recovery-production-full"})if(args.contains(flag))protectionRoot=args.value(args.indexOf(flag)+1);
     if(args.contains("--recovery-crash-fixture"))protectionRoot=args.value(args.indexOf("--recovery-crash-fixture")+1);
     if(args.contains("--recovery-after-crash"))protectionRoot=args.value(args.indexOf("--recovery-after-crash")+1);
     Window w(protectionRoot);
@@ -7726,6 +7723,16 @@ int main(int argc,char **argv){
     if(args.contains("--recovery-smoke")){
         const int i=args.indexOf("--recovery-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkRecoveryWorkspace(args.value(i+1))?0:33);});
     }
+    const auto recoveryCheck=[&](const char *flag,auto check){
+        const int i=args.indexOf(flag);if(i<0)return;
+        // The last argument is the folder or file; crash checks name their root first.
+        QTimer::singleShot(650,&app,[&,i,check]{app.exit(check(w.productionHooks(),args.value(i+(args.at(i).startsWith("--recovery-")?2:1)))?0:44);});
+    };
+    recoveryCheck("--production-recovery-smoke",checkProductionRecovery);
+    recoveryCheck("--production-large-smoke",checkLargeProductionRecovery);
+    recoveryCheck("--recovery-production-fixture",runProductionCrashFixture);
+    recoveryCheck("--recovery-production-after",checkProductionAfterCrash);
+    recoveryCheck("--recovery-production-full",checkProductionDiskFull);
     if(args.contains("--recovery-crash-fixture")){
         const int i=args.indexOf("--recovery-crash-fixture");
         QTimer::singleShot(650,&app,[&,i]{if(!w.createCrashFixture(args.value(i+2)))app.exit(34);});

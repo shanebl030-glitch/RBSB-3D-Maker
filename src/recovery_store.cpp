@@ -15,7 +15,7 @@
 #include <algorithm>
 
 namespace {
-constexpr qint64 MaxProject=48ll*1024*1024,MaxHeader=64ll*1024;
+constexpr qint64 MaxHeader=64ll*1024;
 constexpr int BackupCount=3;
 QString uuid(){return QUuid::createUuid().toString(QUuid::WithoutBraces);}
 QString nativeName(const QString &path){const auto name=QFileInfo(path).completeBaseName();return name.isEmpty()?QString("Artwork"):name;}
@@ -40,62 +40,70 @@ bool atomicBytes(const QString &path,const QByteArray &header,const QByteArray &
     if(!file.commit()){error=file.errorString();return false;}
     return true;
 }
-bool readNativeBytes(const QString &path,QByteArray &data,QString &error){
+bool readSavedBytes(const QString &path,qint64 limit,QByteArray &data,QString &error){
     QFile file(path);
     if(!file.open(QIODevice::ReadOnly)){error=file.errorString();return false;}
-    if(file.size()>MaxProject){error="The previous saved file exceeds the project size limit.";return false;}
-    data=file.read(MaxProject+1);
-    if(file.error()!=QFileDevice::NoError||data.size()>MaxProject){error="Unable to read the previous saved file.";return false;}
+    if(file.size()>limit){error="The previous saved file exceeds the project size limit.";return false;}
+    data=file.read(limit+1);
+    if(file.error()!=QFileDevice::NoError||data.size()>limit){error="Unable to read the previous saved file.";return false;}
     return true;
 }
 }
-RecoveryStore::RecoveryStore(QString location){
+ProtectionFormat ProtectionFormat::artwork(){
+    ProtectionFormat f;
+    f.validate=[](const QByteArray &data,QString &error){NativeProject p;return decodeNativeProject(data,p,error);};
+    return f;
+}
+RecoveryStore::RecoveryStore(QString location,ProtectionFormat type):format(std::move(type)){
     if(location.isEmpty()){
         const auto base=QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
         if(!base.isEmpty())location=QDir(base).filePath("rbsb-3d-maker");
     }
     if(!location.isEmpty())root=QDir::cleanPath(QFileInfo(location).absoluteFilePath());
 }
-std::unique_ptr<QLockFile> RecoveryStore::lock(const QString &path){
+std::unique_ptr<QLockFile> RecoveryStore::lock(const QString &path,bool *inUse){
     auto result=std::make_unique<QLockFile>(path+".lock");
     // Never expire a live application merely because it is open for hours.
     result->setStaleLockTime(0);
-    if(!result->tryLock(0))return {};
+    if(!result->tryLock(0)){
+        // Anything else means the lock file could not be created at all.
+        if(inUse)*inUse=result->error()==QLockFile::LockFailedError;
+        return {};
+    }
     return result;
 }
-bool RecoveryStore::writeRecord(const QString &path,const QByteArray &data,const QString &source,const QString &name,bool backup,QString &error){
-    NativeProject validation;
-    if(data.size()>MaxProject){error="Project exceeds the recovery size limit.";return false;}
-    if(!decodeNativeProject(data,validation,error))return false;
-    const QJsonObject fields{{"format","RBSB protection record"},{"version",1},
+bool RecoveryStore::writeRecord(const QString &path,const QByteArray &data,const QString &source,const QString &name,bool backup,QString &error)const{
+    if(data.size()>format.maxBytes){error="Project exceeds the recovery size limit.";return false;}
+    QJsonObject fields{{"format","RBSB protection record"},{"version",1},
         {"source",source},{"name",name},{"utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},{"backup",backup},
         {"sha256",QString::fromLatin1(QCryptographicHash::hash(data,QCryptographicHash::Sha256).toHex())}};
+    if(!format.kind.isEmpty())fields["kind"]=format.kind;
     const auto header=QJsonDocument(fields).toJson(QJsonDocument::Compact)+"\n";
     if(header.size()>MaxHeader){error="Recovery metadata is too large.";return false;}
     return atomicBytes(path,header,data,error);
 }
-bool RecoveryStore::recordInfo(const QString &path,RecoveryEntry &entry,QString &error,QByteArray *data){
+bool RecoveryStore::recordInfo(const QString &path,RecoveryEntry &entry,QString &error,QByteArray *data)const{
     QFileInfo info(path);
     if(!info.isFile()||info.isSymLink()){error="Protection file is missing or is not a regular file.";return false;}
     QFile file(path);
     if(!file.open(QIODevice::ReadOnly)){error=file.errorString();return false;}
-    if(file.size()>MaxProject+MaxHeader){error="Protection file is too large.";return false;}
+    if(file.size()>format.maxBytes+MaxHeader){error="Protection file is too large.";return false;}
     const auto header=file.readLine(MaxHeader+1);
     const auto object=QJsonDocument::fromJson(header).object();
     if(header.size()>MaxHeader||!header.endsWith('\n')||object.value("format").toString()!="RBSB protection record"||
-        object.value("version").toInt()!=1||!object.value("backup").isBool()){
+        object.value("version").toInt()!=1||!object.value("backup").isBool()||object.value("kind").toString()!=format.kind){
         error="Invalid protection record.";return false;
     }
     const auto hash=object.value("sha256").toString();
     if(!QRegularExpression("^[a-f0-9]{64}$").match(hash).hasMatch()){error="Invalid protection checksum.";return false;}
     entry={path,object.value("source").toString(),object.value("name").toString(),
-        QDateTime::fromString(object.value("utc").toString(),Qt::ISODateWithMs),object.value("backup").toBool()};
+        QDateTime::fromString(object.value("utc").toString(),Qt::ISODateWithMs),object.value("backup").toBool(),!format.kind.isEmpty()};
     if(!entry.time.isValid()||entry.name.isEmpty()||entry.backup!=(info.suffix()=="backup")){
         error="Invalid protection metadata.";return false;
     }
     if(data){
-        *data=file.read(MaxProject+1);
-        if(file.error()!=QFileDevice::NoError||data->size()>MaxProject||
+        *data=file.read(format.maxBytes+1);
+        if(file.error()!=QFileDevice::NoError||data->size()>format.maxBytes||
            QString::fromLatin1(QCryptographicHash::hash(*data,QCryptographicHash::Sha256).toHex())!=hash){
             error="Protection record has failed its integrity check.";return false;
         }
@@ -103,15 +111,19 @@ bool RecoveryStore::recordInfo(const QString &path,RecoveryEntry &entry,QString 
     return true;
 }
 bool RecoveryStore::snapshot(const NativeProject &project,const QString &source,const QString &name,QString &error){
+    return snapshotBytes(encodeNativeProject(project),source,name,error);
+}
+bool RecoveryStore::snapshotBytes(const QByteArray &data,const QString &source,const QString &name,QString &error){
     error.clear();
-    if(root.isEmpty()||!QDir().mkpath(QDir(root).filePath("recovery"))){error="Cannot create the local recovery folder.";return false;}
+    if(!format.validate(data,error))return false;
+    if(root.isEmpty()||!QDir().mkpath(QDir(root).filePath(format.recoveryFolder))){error="Cannot create the local recovery folder.";return false;}
     if(!sessionLock){
-        const auto next=QDir(root).filePath("recovery/"+uuid()+".recovery");
+        const auto next=QDir(root).filePath(format.recoveryFolder+"/"+uuid()+".recovery");
         auto guard=lock(next);
-        if(!guard){error="Cannot lock the local recovery copy.";return false;}
+        if(!guard){error="Cannot create the local recovery copy. The disk may be full or read-only.";return false;}
         sessionFile=next;sessionLock=std::move(guard);
     }
-    return writeRecord(sessionFile,encodeNativeProject(project),source,name,false,error);
+    return writeRecord(sessionFile,data,source,name,false,error);
 }
 bool RecoveryStore::clear(QString &error){
     error.clear();bool ok=true;
@@ -123,7 +135,7 @@ bool RecoveryStore::clear(QString &error){
 bool RecoveryStore::owns(const RecoveryEntry &entry)const{
     if(root.isEmpty())return false;
     const QFileInfo info(entry.file);
-    const auto base=QDir(root).filePath(entry.backup?"backups":"recovery");
+    const auto base=QDir(root).filePath(entry.backup?format.backupFolder:format.recoveryFolder);
     if(info.isSymLink())return false;
     if(entry.backup){
         return QFileInfo(info.absolutePath()).absolutePath()==base&&
@@ -149,9 +161,9 @@ QVector<RecoveryEntry> RecoveryStore::entries(bool includeBackups,QString *error
             else if(error)*error="Some protection copies could not be read. They have not been removed.";
         }
     };
-    scan(QDir(QDir(root).filePath("recovery")),false);
+    scan(QDir(QDir(root).filePath(format.recoveryFolder)),false);
     if(includeBackups){
-        const QDir dir(QDir(root).filePath("backups"));
+        const QDir dir(QDir(root).filePath(format.backupFolder));
         for(const auto &project:dir.entryInfoList(QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks))
             scan(QDir(project.absoluteFilePath()),true);
     }
@@ -159,15 +171,19 @@ QVector<RecoveryEntry> RecoveryStore::entries(bool includeBackups,QString *error
     return result;
 }
 bool RecoveryStore::read(const RecoveryEntry &entry,NativeProject &project,std::unique_ptr<QLockFile> &claim,QString &error)const{
+    QByteArray payload;
+    if(readBytes(entry,payload,claim,error)&&decodeNativeProject(payload,project,error))return true;
+    claim.reset();return false;
+}
+bool RecoveryStore::readBytes(const RecoveryEntry &entry,QByteArray &payload,std::unique_ptr<QLockFile> &claim,QString &error)const{
     claim.reset();error.clear();
     if(!owns(entry)||entry.file==sessionFile){error="This protection copy is not available.";return false;}
     if(!entry.backup){
         claim=lock(entry.file);
         if(!claim){error="This recovery copy is in use by another instance.";return false;}
     }
-    QByteArray payload;RecoveryEntry checked;
-    if(!recordInfo(entry.file,checked,error,&payload)||checked.backup!=entry.backup||
-       !decodeNativeProject(payload,project,error)){
+    RecoveryEntry checked;
+    if(!recordInfo(entry.file,checked,error,&payload)||checked.backup!=entry.backup){
         claim.reset();return false;
     }
     return true;
@@ -181,19 +197,26 @@ bool RecoveryStore::remove(const RecoveryEntry &entry,std::unique_ptr<QLockFile>
     claim.reset();return true;
 }
 bool RecoveryStore::saveWithBackup(const QString &path,const NativeProject &project,QString &error){
+    return saveBytesWithBackup(path,encodeNativeProject(project),[&](QString &why){return writeNativeProject(path,project,why);},error);
+}
+bool RecoveryStore::saveBytesWithBackup(const QString &path,const QByteArray &current,const std::function<bool(QString &)> &write,QString &error){
     error.clear();
-    if(QFileInfo(path).suffix().compare("rbsb3d",Qt::CaseInsensitive)!=0){error="Save editable projects with the .rbsb3d extension.";return false;}
-    const QByteArray current=encodeNativeProject(project);NativeProject valid;
-    if(!decodeNativeProject(current,valid,error))return false;
+    if(QFileInfo(path).suffix().compare(format.extension,Qt::CaseInsensitive)!=0){error="Save editable projects with the ."+format.extension+" extension.";return false;}
+    if(!format.validate(current,error))return false;
     // First saves are not blocked by a missing protection directory.
-    if(!QFileInfo::exists(path))return writeNativeProject(path,project,error);
+    if(!QFileInfo::exists(path))return write(error);
     const auto key=pathKey(path);
-    const auto dir=QDir(root).filePath("backups/"+key);
+    const auto dir=QDir(root).filePath(format.backupFolder+"/"+key);
     if(root.isEmpty()||!QDir().mkpath(dir)){error="Cannot create a backup folder. Use Save As to save a new file.";return false;}
-    const auto guard=lock(QDir(dir).filePath("save"));
-    if(!guard){error="This project is being saved by another instance. Try again.";return false;}
+    bool inUse=false;
+    const auto guard=lock(QDir(dir).filePath("save"),&inUse);
+    if(!guard){
+        error=inUse?"This project is being saved by another instance. Try again.":
+            "The previous version cannot be backed up because the disk may be full or read-only. Your saved file has not been changed. Use Save As to save to another disk.";
+        return false;
+    }
     QByteArray previous;
-    if(!readNativeBytes(path,previous,error)||!decodeNativeProject(previous,valid,error)){
+    if(!readSavedBytes(path,format.maxBytes,previous,error)||!format.validate(previous,error)){
         error="Cannot safely back up the previous file: "+error+"\nUse Save As to save under a different name.";return false;
     }
     if(previous==current)return true;
@@ -203,10 +226,10 @@ bool RecoveryStore::saveWithBackup(const QString &path,const NativeProject &proj
     }
     // Do not overwrite a file modified by another program since the backup.
     QByteArray latest;
-    if(!readNativeBytes(path,latest,error)||latest!=previous){
+    if(!readSavedBytes(path,format.maxBytes,latest,error)||latest!=previous){
         error="The previous file changed during saving. Your artwork is still unsaved; use Save As or try again.";return false;
     }
-    if(!writeNativeProject(path,project,error))return false;
+    if(!write(error))return false;
     // Prune only our own timestamped record names, after the native save
     // succeeded. Never delete the previous user project or unrelated files.
     const QRegularExpression ownName("^\\d{8}-\\d{6}-\\d{3}-[a-f0-9-]{36}\\.backup$");

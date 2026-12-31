@@ -6,6 +6,7 @@
 #include <QUuid>
 #include <functional>
 
+constexpr qint64 ProductionMaxBytes=96ll*1024*1024;
 constexpr int ProductionMaxScenes=8,ProductionMaxLayers=12,ProductionMaxDurationMs=60000;
 enum class SceneTransition { Cut, Crossfade, FadeThroughBlack, SlideLeft };
 struct ObjectTransform {
@@ -42,6 +43,8 @@ ProductionPosition productionPosition(const Production &p,int frame);
 bool validProduction(const Production &p,QString &error);
 QByteArray encodeProduction(const Production &p);
 bool decodeProduction(const QByteArray &data,Production &p,QString &error);
+// `data` must be the validated output of encodeProduction().
+bool writeProductionData(const QString &path,const QByteArray &data,QString &error);
 bool saveProduction(const QString &path,const Production &p,QString &error);
 bool loadProduction(const QString &path,Production &p,QString &error);
 AnimationSettings productionExportSettings(const Production &p);

@@ -4,6 +4,32 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev14 — Production Studio protection
+
+Project files are unchanged: dev14 opens and saves the same `.rbsb3d` and
+`.rbsbshow` formats as dev13. Production copies use separate folders, which
+dev13 ignores.
+
+### Added
+- **Production Studio crash recovery:** a recovery copy every 30 seconds while
+  there are unsaved changes, made in the background. After a crash the app
+  offers it at the next start, and it opens as unsaved work.
+- **Last three saved versions** of each production. If the previous version
+  cannot be backed up, the save stops, the saved file stays as it was, and
+  Save As is offered.
+- Recovery & backups lists artwork and productions, clearly labelled, and has a
+  button in Production Studio. A status message shows the latest copy.
+
+### Changed
+- After a crash with both unsaved artwork and an unsaved production, the
+  production is offered again after the artwork is recovered.
+- Recovery messages say when a disk may be full or read-only.
+
+### Known limits
+- Undo history is not recovered, and up to 30 seconds of changes can be lost.
+- Saving a production close to the 96 MiB limit takes longer than in dev13,
+  because the previous version is checked and copied first.
+
 ## 0.9.0-dev13 — corrective update
 
 Fixes found in the dev12 baseline review. Project files are unchanged: dev13

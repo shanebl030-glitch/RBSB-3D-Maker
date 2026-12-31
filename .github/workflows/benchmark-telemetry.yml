@@ -1,7 +1,7 @@
 name: Graphics telemetry candidate QA
 on:
   push:
-    branches: [dev/animation-foundation, dev/dev13-fixes]
+    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery]
     paths:
       - src/graphics_benchmark*
       - .github/workflows/benchmark-telemetry.yml

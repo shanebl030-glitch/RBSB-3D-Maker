@@ -11,7 +11,7 @@
 #include <atomic>
 
 namespace {
-constexpr qsizetype MaxProductionBytes=96*1024*1024;
+constexpr qsizetype MaxProductionBytes=ProductionMaxBytes;
 std::atomic<quint64> revision{1};
 bool between(int v,int lo,int hi){return v>=lo&&v<=hi;}
 int intervals(int ms,int fps){return std::max(1,qRound(double(ms)*fps/1000.));}
@@ -120,12 +120,14 @@ bool decodeProduction(const QByteArray &data,Production &p,QString &error){
     }
     if(!validProduction(next,error))return false;p=next;return true;
 }
-bool saveProduction(const QString &path,const Production &p,QString &error){
+bool writeProductionData(const QString &path,const QByteArray &data,QString &error){
     if(QFileInfo(path).suffix().compare("rbsbshow",Qt::CaseInsensitive)!=0){error="Use the .rbsbshow extension.";return false;}
-    const auto data=encodeProduction(p);Production verified;
-    if(!decodeProduction(data,verified,error))return false;
     QSaveFile file(path);file.setDirectWriteFallback(false);
     if(!file.open(QIODevice::WriteOnly)||file.write(data)!=data.size()||!file.commit()){error=file.errorString();return false;}return true;
+}
+bool saveProduction(const QString &path,const Production &p,QString &error){
+    const auto data=encodeProduction(p);Production verified;
+    return decodeProduction(data,verified,error)&&writeProductionData(path,data,error);
 }
 bool loadProduction(const QString &path,Production &p,QString &error){
     QFile f(path);if(!f.open(QIODevice::ReadOnly)){error=f.errorString();return false;}

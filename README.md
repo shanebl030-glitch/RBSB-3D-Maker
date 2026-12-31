@@ -2,7 +2,7 @@
 
 **Created By Shane BlackbuRn**
 
-Current development version: 0.9.0-dev13. See [CHANGELOG.md](CHANGELOG.md).
+Current development version: 0.9.0-dev14. See [CHANGELOG.md](CHANGELOG.md).
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
@@ -370,3 +370,7 @@ In **Design settings → Lettering transformations**, resize all lettering indep
 ### Corrective update (0.9.0-dev13 development)
 
 MP4 and WebM exports convert and label their colours (BT.709 for HD, BT.601 for SD). Production Studio and Professional timeline previews are drawn at the real resolution of their area, bounded to 2560 × 1440; playback lowers the resolution only when needed and sharpens when paused. Properties headings are no longer clipped at any display scaling. Project formats and export rendering are unchanged. Run `rbsb-3d-maker --interface-smoke FOLDER` and `--production-smoke FOLDER` for the related interface checks.
+
+### Production Studio protection (0.9.0-dev14 development)
+
+Production Studio makes a background recovery copy every 30 seconds while there are unsaved changes and keeps the last three saved versions of each production. **File → Recovery & backups…** and the button in Production Studio list them. Copies are stored in `production-recovery` and `production-backups` beside the artwork copies, normally in `~/.local/share/rbsb-3d-maker`. Animation Studio and Production Studio have toolbar buttons. Run `--production-recovery-test`, `--production-recovery-smoke FOLDER` and `tests/verify_production_recovery.sh BINARY FOLDER` for the related checks.
