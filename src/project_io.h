@@ -1,10 +1,11 @@
 #pragma once
 #include "style_presets.h"
 #include "background.h"
+#include "animation.h"
 #include <QByteArray>
 #include <QPointF>
 
-// Schema 11 adds advanced backgrounds. Earlier project schemas remain readable.
+// Schema 18 adds independent timeline tracks. Earlier native schemas remain readable.
 struct NativeProject {
     QString text;
     QFont font=QFont("DejaVu Sans",12,QFont::Bold);
@@ -13,6 +14,7 @@ struct NativeProject {
                      QColor("#080a0d"),QColor("#ffd64a"),SurfaceFinish::Classic};
     LightingRig lighting=defaultLighting();
     BackgroundSettings backdrop;
+    AnimationSettings animation;
     QVector3D angles{15,-25,0},fitAngles{15,-25,0};
     float zoom=1;
     QPointF pan;

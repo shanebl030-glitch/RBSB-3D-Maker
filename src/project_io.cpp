@@ -12,7 +12,7 @@
 #include <algorithm>
 
 namespace {
-constexpr int MaxBytes=48*1024*1024, MaxTextUnits=20000, FormatVersion=12;
+constexpr int MaxBytes=48*1024*1024, MaxTextUnits=20000, FormatVersion=19;
 const QString FormatId="RBSB-3D-Maker";
 QJsonValue rgba(const QColor &colour){
     if(!colour.isValid())return QJsonValue(QJsonValue::Null);
@@ -185,11 +185,18 @@ static QByteArray serializeProject(const NativeProject &p,bool embedAssets){
     const auto tinted=[](const TextureSet &set){return std::any_of(set.begin(),set.end(),[](const auto &t){return t.tint;});};
     const bool newer=selectionTextures||tinted(l.textures)||tinted(g.design.textures);
     const bool hasReflection=!(p.lighting.reflection==ReflectionSettings{});
+    const bool hasAnimation=!(p.animation==AnimationSettings{});
+    const bool hasTimeline=p.animation.mode==MotionMode::Timeline;
+    const bool hasLettering=!(g.lettering==LetteringTransform{});
+    const bool hasStudioAnimation=p.animation.studio();
+    const bool hasAdvancedAnimation=p.animation.advanced()||hasStudioAnimation;
+    const bool hasSvgSizing=!(g.design.svgSize==SvgSizeSettings{});
+    const bool hasSvgTransform=g.design.svgSize.hasTransform();
     const bool hasCustom=!g.design.customShape.source.isEmpty()||g.design.useCustomShape;
     const bool hasBackground=!(p.backdrop==BackgroundSettings{});
     const bool hasOcclusion=!(p.lighting.occlusion==AmbientOcclusionSettings{});
     QJsonObject root{
-        {"format",FormatId},{"version",hasCustom?FormatVersion:hasBackground?11:hasOcclusion?10:hasReflection?9:newer?8:p.lighting.shadows==ShadowSettings{}?(int(g.design.shape)<4?5:6):7},{"text",p.text},
+        {"format",FormatId},{"version",hasLettering?FormatVersion:hasTimeline?18:hasStudioAnimation?17:hasAdvancedAnimation?16:hasSvgTransform?15:hasSvgSizing?14:hasAnimation?13:hasCustom?12:hasBackground?11:hasOcclusion?10:hasReflection?9:newer?8:p.lighting.shadows==ShadowSettings{}?(int(g.design.shape)<4?5:6):7},{"text",p.text},
         {"font",QJsonObject{{"family",p.font.family()},{"weight",int(p.font.weight())},{"italic",p.font.italic()}}},
         {"geometry",QJsonObject{{"depth",double(g.depth)},{"bevelWidth",double(g.bevelWidth)},{"profile",g.profile},
             {"tracking",double(g.tracking)},{"lineSpacing",double(g.lineSpacing)},{"align",int(g.align)},{"quality",int(g.quality)},{"runs",runs}}},
@@ -204,7 +211,7 @@ static QByteArray serializeProject(const NativeProject &p,bool embedAssets){
         {"camera",QJsonObject{{"angles",vector3(p.angles)},{"fitAngles",vector3(p.fitAngles)},{"zoom",double(p.zoom)},
             {"pan",QJsonArray{p.pan.x(),p.pan.y()}}}}
     };
-    if(newer||hasReflection||hasOcclusion||hasBackground||hasCustom)root["selectedTextureAssets"]=assets;
+    if(newer||hasReflection||hasOcclusion||hasBackground||hasCustom||hasAnimation||hasSvgSizing||hasLettering)root["selectedTextureAssets"]=assets;
     const auto &sh=p.lighting.shadows;
     if(!(sh==ShadowSettings{}))root["shadows"]=QJsonObject{
         {"enabled",sh.enabled},{"backdrop",sh.backdrop},{"opacity",sh.opacity},{"softness",sh.softness},
@@ -228,6 +235,35 @@ static QByteArray serializeProject(const NativeProject &p,bool embedAssets){
         root["customShape"]=QJsonObject{{"active",g.design.useCustomShape},{"name",svg.name},
             {"svg",QString::fromLatin1(embedAssets?svg.source.toBase64():svg.digest.toHex())}};
     }
+    if(hasLettering){
+        const auto &t=g.lettering;
+        root["letteringTransform"]=QJsonObject{{"width",t.width},{"height",t.height},{"offsetX",t.offsetX},
+            {"offsetY",t.offsetY},{"rotation",t.rotation},{"lockOriginal",t.lockOriginal}};
+    }
+    if(hasSvgSizing){
+        const auto &s=g.design.svgSize;
+        QJsonObject sizing{{"width",s.width},{"height",s.height},{"lockOriginal",s.lockOriginal}};
+        if(hasSvgTransform||hasAdvancedAnimation||hasLettering){
+            sizing["fixedSize"]=s.fixedSize;sizing["offsetX"]=s.offsetX;sizing["offsetY"]=s.offsetY;sizing["rotation"]=s.rotation;
+        }
+        root["svgSizing"]=sizing;
+    }
+    if(hasAnimation||hasLettering){
+        const auto &a=p.animation;
+        QJsonObject motion{{"mode",int(a.mode)},{"durationMs",a.durationMs},{"fps",a.fps},
+            {"startAngle",a.startAngle},{"endAngle",a.endAngle},{"loop",a.loop},{"previewSpeed",a.previewSpeed}};
+        if(hasAdvancedAnimation||hasLettering){motion["strength"]=a.strength;motion["easing"]=int(a.easing);}
+        if(hasStudioAnimation||hasLettering){
+            motion["scope"]=int(a.scope);motion["stagger"]=a.stagger;motion["cycles"]=a.cycles;
+            motion["crawlTilt"]=a.crawlTilt;motion["crawlPerspective"]=a.crawlPerspective;
+            motion["reverse"]=a.reverse;motion["alternate"]=a.alternate;motion["crawlFade"]=a.crawlFade;
+            QJsonArray keys;
+            for(const auto &k:a.keys)keys.append(QJsonArray{k.time,k.x,k.y,k.zoom,k.rx,k.ry,k.rz,k.opacity});
+            motion["keys"]=keys;
+        }
+        if(hasTimeline)motion["tracks"]=encodeTimelineTracks(a.tracks);
+        root["animation"]=motion;
+    }
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }
 
@@ -242,7 +278,7 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
     const auto root=doc.object();
     if(root.value("format").toString()!=FormatId){error="Not an RBSB 3D Maker project.";return false;}
     const auto version=root.value("version");
-    if(!version.isDouble()||(version.toDouble()!=1&&version.toDouble()!=2&&version.toDouble()!=3&&version.toDouble()!=4&&version.toDouble()!=5&&version.toDouble()!=6&&version.toDouble()!=7&&version.toDouble()!=8&&version.toDouble()!=9&&version.toDouble()!=10&&version.toDouble()!=11&&version.toDouble()!=FormatVersion)){
+    if(!version.isDouble()||(version.toDouble()!=1&&version.toDouble()!=2&&version.toDouble()!=3&&version.toDouble()!=4&&version.toDouble()!=5&&version.toDouble()!=6&&version.toDouble()!=7&&version.toDouble()!=8&&version.toDouble()!=9&&version.toDouble()!=10&&version.toDouble()!=11&&version.toDouble()!=12&&version.toDouble()!=13&&version.toDouble()!=14&&version.toDouble()!=15&&version.toDouble()!=16&&version.toDouble()!=17&&version.toDouble()!=18&&version.toDouble()!=FormatVersion)){
         error="Unsupported RBSB project version. Open it with a compatible version of RBSB 3D Maker.";return false;
     }
     Reader r;NativeProject p;
@@ -386,13 +422,74 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
             if(bytes.toBase64()!=encoded||!decodeBackgroundPng(bytes,name,b.image,reason))r.bad("backdrop.png");
         }else if(!name.isEmpty())r.bad("backdrop.name");
     }
-    if(version.toInt()==12){
+    if(version.toInt()==12||(version.toInt()>=13&&root.contains("customShape"))){
         const auto object=r.object(root.value("customShape"),"customShape");auto &d=p.geometry.design;
         d.useCustomShape=r.boolean(object.value("active"),"customShape.active");
         const auto name=r.string(object.value("name"),"customShape.name",200);
         const auto encoded=r.string(object.value("svg"),"customShape.svg",4*((MaxSvgBytes+2)/3)).toLatin1();
         const auto bytes=QByteArray::fromBase64(encoded);QString reason;
         if(bytes.toBase64()!=encoded||!parseSvgShape(bytes,name,d.customShape,reason)||!usableSvgShape(d.customShape))r.bad("customShape.svg");
+    }
+    if(version.toInt()==14||version.toInt()==15||(version.toInt()>=16&&root.contains("svgSizing"))){
+        const auto o=r.object(root.value("svgSizing"),"svgSizing");auto &d=p.geometry.design;auto &s=d.svgSize;
+        if(version.toInt()>=15){
+            s.fixedSize=r.boolean(o.value("fixedSize"),"svgSizing.fixedSize");
+            s.offsetX=r.integer(o.value("offsetX"),"svgSizing.offsetX",-MaxSvgOffset,MaxSvgOffset);
+            s.offsetY=r.integer(o.value("offsetY"),"svgSizing.offsetY",-MaxSvgOffset,MaxSvgOffset);
+            s.rotation=r.integer(o.value("rotation"),"svgSizing.rotation",-MaxSvgRotation,MaxSvgRotation);
+        }
+        const int low=s.fixedSize?MinSvgDimension:MinSvgScale,high=s.fixedSize?MaxSvgDimension:MaxSvgScale;
+        s.width=r.integer(o.value("width"),"svgSizing.width",low,high);
+        s.height=r.integer(o.value("height"),"svgSizing.height",low,high);
+        s.lockOriginal=r.boolean(o.value("lockOriginal"),"svgSizing.lockOriginal");
+        if(!d.customShape.valid()||!s.valid())r.bad("svgSizing");
+    }
+    if(version.toInt()>=19){
+        const auto o=r.object(root.value("letteringTransform"),"letteringTransform");auto &t=p.geometry.lettering;
+        t.width=r.integer(o.value("width"),"letteringTransform.width",MinLetteringScale,MaxLetteringScale);
+        t.height=r.integer(o.value("height"),"letteringTransform.height",MinLetteringScale,MaxLetteringScale);
+        t.offsetX=r.integer(o.value("offsetX"),"letteringTransform.offsetX",-MaxLetteringOffset,MaxLetteringOffset);
+        t.offsetY=r.integer(o.value("offsetY"),"letteringTransform.offsetY",-MaxLetteringOffset,MaxLetteringOffset);
+        t.rotation=r.integer(o.value("rotation"),"letteringTransform.rotation",-MaxLetteringRotation,MaxLetteringRotation);
+        t.lockOriginal=r.boolean(o.value("lockOriginal"),"letteringTransform.lockOriginal");
+        if(!t.valid())r.bad("letteringTransform");
+    }
+    if(version.toInt()==13||version.toInt()>=16||(version.toInt()>=14&&root.contains("animation"))){
+        const auto o=r.object(root.value("animation"),"animation");auto &a=p.animation;
+        a.mode=MotionMode(r.integer(o.value("mode"),"animation.mode",0,version.toInt()>=18?int(MotionMode::Count)-1:version.toInt()>=17?int(MotionMode::CustomKeys):version.toInt()>=16?LegacyMotionCount-1:4));
+        a.durationMs=r.integer(o.value("durationMs"),"animation.durationMs",250,60000);
+        a.fps=r.integer(o.value("fps"),"animation.fps",1,60);
+        a.startAngle=r.integer(o.value("startAngle"),"animation.startAngle",-720,720);
+        a.endAngle=r.integer(o.value("endAngle"),"animation.endAngle",-720,720);
+        a.loop=r.boolean(o.value("loop"),"animation.loop");
+        a.previewSpeed=r.integer(o.value("previewSpeed"),"animation.previewSpeed",25,200);
+        if(version.toInt()>=16){
+            a.strength=r.integer(o.value("strength"),"animation.strength",25,200);
+            a.easing=MotionEasing(r.integer(o.value("easing"),"animation.easing",0,3));
+        }
+        if(version.toInt()>=17){
+            a.scope=MotionScope(r.integer(o.value("scope"),"animation.scope",0,3));
+            a.stagger=r.integer(o.value("stagger"),"animation.stagger",0,90);
+            a.cycles=r.integer(o.value("cycles"),"animation.cycles",1,8);
+            a.crawlTilt=r.integer(o.value("crawlTilt"),"animation.crawlTilt",0,75);
+            a.crawlPerspective=r.integer(o.value("crawlPerspective"),"animation.crawlPerspective",0,45);
+            a.reverse=r.boolean(o.value("reverse"),"animation.reverse");
+            a.alternate=r.boolean(o.value("alternate"),"animation.alternate");
+            a.crawlFade=r.boolean(o.value("crawlFade"),"animation.crawlFade");
+            const auto keys=r.array(o.value("keys"),"animation.keys");
+            if(keys.size()>64)r.bad("animation.keys");
+            else for(const auto &key:keys){
+                const auto k=r.array(key,"animation.key",8);
+                if(k.size()!=8)continue;
+                a.keys.append({r.integer(k[0],"key.time",0,1000),r.integer(k[1],"key.x",-250,250),r.integer(k[2],"key.y",-250,250),
+                    r.integer(k[3],"key.zoom",5,300),r.integer(k[4],"key.rx",-720,720),r.integer(k[5],"key.ry",-720,720),
+                    r.integer(k[6],"key.rz",-720,720),r.integer(k[7],"key.opacity",0,100)});
+            }
+        }
+        if(version.toInt()==18||(version.toInt()>=19&&a.mode==MotionMode::Timeline)){
+            QString issue;if(a.mode!=MotionMode::Timeline||!decodeTimelineTracks(o.value("tracks"),a.tracks,issue))r.bad("animation.tracks");
+        }else if(version.toInt()>=19&&o.contains("tracks"))r.bad("animation.tracks");
+        if(!validAnimation(a))r.bad("animation");
     }
     const auto camera=r.object(root.value("camera"),"camera");
     p.angles=r.angles(camera.value("angles"),"camera.angles");p.fitAngles=r.angles(camera.value("fitAngles"),"camera.fitAngles");
@@ -461,7 +558,7 @@ int nativeProjectTest(){
         NativeProject previous=p;QString reason;
         return !decodeNativeProject(bad,previous,reason)&&!reason.isEmpty()&&encodeNativeProject(previous)==bytes;
     };
-    auto changed=root;changed["version"]=13;
+    auto changed=root;changed["version"]=15;
     if(!reject(QJsonDocument(changed).toJson())||!reject(bytes.left(bytes.size()/2))||!reject("{}")||
        !reject(QByteArray(MaxBytes+1,'x')))return fail("corrupt/foreign/future/oversized input");
     auto shadowed=p;shadowed.lighting.shadows={true,false,78,54,35,42,-21,QColor("#302544")};
@@ -545,6 +642,132 @@ int nativeProjectTest(){
     auto svgObject=customRoot.value("customShape").toObject();svgObject["svg"]="invalid";customRoot["customShape"]=svgObject;
     if(!reject(QJsonDocument(customRoot).toJson())||!decodeNativeProject(bgBytes,restored,error)||
        restored.geometry.design.customShape.valid()||restored.geometry.design.useCustomShape)return fail("invalid SVG and older schema");
+    NativeProject animated=custom;animated.animation={MotionMode::SwingX,3750,24,-60,55,false,125};
+    const auto animationBytes=encodeNativeProject(animated);
+    auto animationRoot=QJsonDocument::fromJson(animationBytes).object();
+    if(animationRoot.value("version").toInt()!=13||!decodeNativeProject(animationBytes,restored,error)||
+       !(restored.animation==animated.animation)||!restored.geometry.design.customShape.valid()||
+       encodeNativeProject(restored)!=animationBytes||nativeProjectState(restored)!=nativeProjectState(animated))
+        return fail("schema thirteen with portable assets: "+error);
+    auto simpleMotion=p;simpleMotion.animation.mode=MotionMode::RotateY;
+    const auto motionBytes=encodeNativeProject(simpleMotion);
+    if(!decodeNativeProject(motionBytes,restored,error)||!(restored.animation==simpleMotion.animation)||
+       encodeNativeProject(restored)!=motionBytes)return fail("schema thirteen without optional effects");
+    for(const auto &key:QStringList{"mode","durationMs","fps","startAngle","endAngle","loop","previewSpeed"}){
+        auto invalid=animationRoot;auto anim=invalid.value("animation").toObject();anim.remove(key);invalid["animation"]=anim;
+        if(!reject(QJsonDocument(invalid).toJson()))return fail("missing animation field: "+key);
+    }
+    auto badAnimation=animationRoot;auto anim=badAnimation.value("animation").toObject();anim["fps"]=61;badAnimation["animation"]=anim;
+    if(!reject(QJsonDocument(badAnimation).toJson())||!decodeNativeProject(customBytes,restored,error)||
+       !(restored.animation==AnimationSettings{}))return fail("animation bounds and schema twelve compatibility");
+    auto sized=animated;sized.geometry.design.svgSize={175,130,false};
+    const auto sizeBytes=encodeNativeProject(sized);auto sizeRoot=QJsonDocument::fromJson(sizeBytes).object();
+    if(sizeRoot.value("version").toInt()!=14||!decodeNativeProject(sizeBytes,restored,error)||
+       !(restored.geometry.design.svgSize==sized.geometry.design.svgSize)||
+       !(restored.animation==sized.animation)||restored.geometry.design.useCustomShape||
+       encodeNativeProject(restored)!=sizeBytes||nativeProjectState(restored)!=nativeProjectState(sized))
+        return fail("schema fourteen inactive SVG sizing and animation: "+error);
+    sized.animation=AnimationSettings{};sized.geometry.design.useCustomShape=true;sized.geometry.design.svgSize={140,140,true};
+    const auto lockedBytes=encodeNativeProject(sized);
+    if(!decodeNativeProject(lockedBytes,restored,error)||!(restored.geometry.design.svgSize==sized.geometry.design.svgSize)||
+       !(restored.animation==AnimationSettings{})||encodeNativeProject(restored)!=lockedBytes)
+        return fail("schema fourteen sizing without motion: "+error);
+    for(const auto &field:QStringList{"width","height","lockOriginal"}){
+        auto bad=sizeRoot;auto size=bad.value("svgSizing").toObject();size.remove(field);bad["svgSizing"]=size;
+        if(!reject(QJsonDocument(bad).toJson()))return fail("missing SVG size field: "+field);
+    }
+    auto badSize=sizeRoot;auto size=badSize.value("svgSizing").toObject();size["width"]=401;badSize["svgSizing"]=size;
+    if(!reject(QJsonDocument(badSize).toJson()))return fail("SVG width limit");
+    size["width"]=175;size["lockOriginal"]=true;badSize["svgSizing"]=size;
+    if(!reject(QJsonDocument(badSize).toJson()))return fail("invalid locked proportions");
+    badSize=sizeRoot;badSize.remove("customShape");
+    if(!reject(QJsonDocument(badSize).toJson())||!decodeNativeProject(animationBytes,restored,error)||
+       !(restored.geometry.design.svgSize==SvgSizeSettings{}))return fail("SVG sizing asset and schema thirteen compatibility");
+    auto transformed=animated;transformed.geometry.design.svgSize={235,95,true,true,-25,18,30};
+    const auto transformBytes=encodeNativeProject(transformed);
+    const auto transformRoot=QJsonDocument::fromJson(transformBytes).object();
+    if(transformRoot.value("version").toInt()!=15||!decodeNativeProject(transformBytes,restored,error)||
+       !(restored.geometry.design.svgSize==transformed.geometry.design.svgSize)||
+       !(restored.animation==transformed.animation)||restored.geometry.design.useCustomShape||
+       nativeProjectState(restored)!=nativeProjectState(transformed)||encodeNativeProject(restored)!=transformBytes)
+        return fail("schema fifteen fixed SVG transform and animation: "+error);
+    for(const auto &field:QStringList{"width","height","lockOriginal","fixedSize","offsetX","offsetY","rotation"}){
+        auto bad=transformRoot;auto t=bad.value("svgSizing").toObject();t.remove(field);bad["svgSizing"]=t;
+        if(!reject(QJsonDocument(bad).toJson()))return fail("missing SVG transformation field: "+field);
+    }
+    for(const auto &field:QStringList{"width","height","offsetX","offsetY","rotation"}){
+        auto bad=transformRoot;auto t=bad.value("svgSizing").toObject();t[field]=9999;bad["svgSizing"]=t;
+        if(!reject(QJsonDocument(bad).toJson()))return fail("SVG transformation range: "+field);
+    }
+    auto noAsset=transformRoot;noAsset.remove("customShape");
+    if(!reject(QJsonDocument(noAsset).toJson())||!decodeNativeProject(sizeBytes,restored,error)||
+       restored.geometry.design.svgSize.hasTransform()||encodeNativeProject(restored)!=sizeBytes)
+        return fail("schema fifteen asset validation and schema fourteen compatibility");
+    transformed.geometry.design.svgSize={150,105,false,false,0,-15,-45};
+    const auto relativeTransform=encodeNativeProject(transformed);
+    if(!decodeNativeProject(relativeTransform,restored,error)||!(restored.geometry.design.svgSize==transformed.geometry.design.svgSize)||
+        encodeNativeProject(restored)!=relativeTransform)return fail("schema fifteen relative SVG transform");
+    auto crawl=transformed;crawl.animation={MotionMode::PerspectiveCrawl,12000,30,0,360,false,125,140,MotionEasing::Linear};
+    const auto crawlBytes=encodeNativeProject(crawl);
+    const auto crawlRoot=QJsonDocument::fromJson(crawlBytes).object();
+    if(crawlRoot.value("version").toInt()!=16||!decodeNativeProject(crawlBytes,restored,error)||
+       !(restored.animation==crawl.animation)||!(restored.geometry.design.svgSize==crawl.geometry.design.svgSize)||
+       encodeNativeProject(restored)!=crawlBytes||nativeProjectState(restored)!=nativeProjectState(crawl))
+        return fail("schema sixteen with transformed SVG: "+error);
+    auto studio=crawl;studio.animation.mode=MotionMode::Wave;studio.animation.scope=MotionScope::Word;
+    studio.animation.stagger=75;studio.animation.reverse=true;studio.animation.cycles=3;
+    auto studioBytes=encodeNativeProject(studio);
+    if(QJsonDocument::fromJson(studioBytes).object().value("version").toInt()!=17||
+       !decodeNativeProject(studioBytes,restored,error)||!(restored.animation==studio.animation)||
+       encodeNativeProject(restored)!=studioBytes)return fail("schema seventeen exact motion round trip: "+error);
+    studio.animation.mode=MotionMode::CustomKeys;studio.animation.scope=MotionScope::Artwork;studio.animation.keys={{0,0,0,50,0,0,0,0},{500,25,20,110,0,45,0,100},{1000,0,0,100,0,0,0,100}};
+    studioBytes=encodeNativeProject(studio);
+    if(!decodeNativeProject(studioBytes,restored,error)||!(restored.animation==studio.animation))return fail("schema seventeen keyframes");
+    auto timeline=studio;timeline.animation=timelineFromAnimation(studio.animation);
+    TimelineTrack timelineCamera;timelineCamera.target=TrackTarget::Camera;TimelineKey k;k.pose.time=1000;k.pose.zoom=150;timelineCamera.keys={TimelineKey{},k};timeline.animation.tracks.append(timelineCamera);
+    const auto timelineBytes=encodeNativeProject(timeline);
+    if(QJsonDocument::fromJson(timelineBytes).object().value("version").toInt()!=18||!decodeNativeProject(timelineBytes,restored,error)||
+       !(restored.animation==timeline.animation)||encodeNativeProject(restored)!=timelineBytes||nativeProjectState(restored)!=nativeProjectState(timeline))return fail("schema eighteen timeline round trip: "+error);
+    // Schema nineteen can accompany legacy, advanced, studio and timeline
+    // animation settings, or no motion at all. Old projects retain their
+    // exact previous schema and take the neutral lettering transform.
+    for(auto fixture:{p,sized,crawl,studio,timeline}){
+        fixture.geometry.lettering={135,72,-8,5,13,false};
+        const auto letteringBytes=encodeNativeProject(fixture);
+        auto letteringRoot=QJsonDocument::fromJson(letteringBytes).object();
+        if(letteringRoot.value("version").toInt()!=19||!decodeNativeProject(letteringBytes,restored,error)||
+           !(restored.geometry.lettering==fixture.geometry.lettering)||!(restored.animation==fixture.animation)||
+           !(restored.geometry.design.svgSize==fixture.geometry.design.svgSize)||encodeNativeProject(restored)!=letteringBytes||
+           nativeProjectState(restored)!=nativeProjectState(fixture))return fail("schema nineteen lettering round trip: "+error);
+        for(const auto &field:QStringList{"width","height","offsetX","offsetY","rotation","lockOriginal"}){
+            auto bad=letteringRoot;auto t=bad.value("letteringTransform").toObject();t.remove(field);bad["letteringTransform"]=t;
+            if(!reject(QJsonDocument(bad).toJson()))return fail("missing lettering transform field: "+field);
+        }
+        auto bad=letteringRoot;auto t=bad.value("letteringTransform").toObject();t["rotation"]=181;bad["letteringTransform"]=t;
+        if(!reject(QJsonDocument(bad).toJson()))return fail("invalid lettering rotation");
+        t["rotation"]=13;t["lockOriginal"]=true;bad["letteringTransform"]=t;
+        if(!reject(QJsonDocument(bad).toJson()))return fail("invalid lettering lock");
+    }
+    if(!decodeNativeProject(timelineBytes,restored,error)||!(restored.geometry.lettering==LetteringTransform{})||
+       encodeNativeProject(restored)!=timelineBytes)return fail("schema eighteen neutral lettering migration");
+    auto wrongTimeline=QJsonDocument::fromJson(timelineBytes).object();auto wrongMotion=wrongTimeline.value("animation").toObject();wrongMotion["tracks"]=QJsonArray{};wrongTimeline["animation"]=wrongMotion;
+    if(!reject(QJsonDocument(wrongTimeline).toJson()))return fail("invalid schema eighteen timeline");
+    auto badKeys=QJsonDocument::fromJson(studioBytes).object();auto badMotion=badKeys.value("animation").toObject();
+    badMotion["keys"]=QJsonArray{QJsonArray{0,0,0,100,0,0,0,100}};badKeys["animation"]=badMotion;
+    if(!reject(QJsonDocument(badKeys).toJson()))return fail("invalid keyframe track accepted");
+    auto crawlOnly=p;crawlOnly.animation=crawl.animation;
+    const auto simpleCrawl=encodeNativeProject(crawlOnly);
+    if(!decodeNativeProject(simpleCrawl,restored,error)||!(restored.animation==crawlOnly.animation)||
+       encodeNativeProject(restored)!=simpleCrawl||restored.geometry.design.svgSize.hasTransform())
+        return fail("schema sixteen without SVG");
+    for(const auto &field:QStringList{"mode","strength","easing"}){
+        auto brokenMotion=crawlRoot;auto m=brokenMotion.value("animation").toObject();m.remove(field);brokenMotion["animation"]=m;
+        if(!reject(QJsonDocument(brokenMotion).toJson()))return fail("missing advanced animation field: "+field);
+        m[field]=999;brokenMotion["animation"]=m;
+        if(!reject(QJsonDocument(brokenMotion).toJson()))return fail("advanced animation range: "+field);
+    }
+    if(!decodeNativeProject(transformBytes,restored,error)||encodeNativeProject(restored)!=transformBytes||
+       restored.animation.advanced())return fail("schema fifteen animation compatibility");
     auto broken=selectedRoot;broken["selectedTextureAssets"]=QJsonObject{};
     if(!reject(QJsonDocument(broken).toJson()))return fail("missing selected texture asset");
     auto tintOnly=p;tintOnly.look.textures[0].tint=true;

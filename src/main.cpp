@@ -1,6 +1,7 @@
+#include "production.h"
+#include "production_editor.h"
 #include "mesh.h"
 #include "svg_library.h"
-#include "xara_import.h"
 #include "tests.h"
 #include "colour_inspector.h"
 #include "image_export.h"
@@ -8,6 +9,17 @@
 #include "ambient_occlusion.h"
 #include "style_presets.h"
 #include "project_io.h"
+#include "animation_panel.h"
+#include "animation_export.h"
+#include "model_export.h"
+#include "help_center.h"
+#include "recovery_store.h"
+#include "graphics_preferences.h"
+#include "graphics_benchmark.h"
+#include <QTemporaryDir>
+#include <QTime>
+#include <QElapsedTimer>
+#include <QClipboard>
 #include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -32,6 +44,7 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QTextEdit>
 #include <QTextBlock>
 #include <QTextFragment>
@@ -42,6 +55,12 @@
 #include <QCheckBox>
 #include <QFileDialog>
 #include <QLineEdit>
+#include <QInputDialog>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
 #include <QColorDialog>
 #include <QProgressDialog>
 #include <QMessageBox>
@@ -75,6 +94,7 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QTimer>
+#include <QEventLoop>
 #include <QImage>
 #include <QImageReader>
 #include <QColorSpace>
@@ -82,6 +102,7 @@
 #include <QFileInfo>
 #include <QCloseEvent>
 #include <QFontDatabase>
+#include <QFontMetrics>
 #include <QSet>
 #include <QDir>
 #include <QDebug>
@@ -92,6 +113,7 @@
 #include <memory>
 #include <limits>
 #include <new>
+#include <cstdio>
 
 // Both the compact picker and the visual gallery reference the same
 // append-only shape IDs and model outline generator.
@@ -276,7 +298,72 @@ public:
     MeshOptions geometry;
     float rx=15, ry=-25, rz=0, zoom=1;
     bool ready=false, dirty=true;
-    QString failure;
+    QString failure,previewProblem;
+    // Counters count actual successful work, not repaint requests.
+    struct RenderCounters {
+        quint64 previewUploads=0, stillUploads=0, animationUploads=0, animationFrames=0,
+            shadowBuilds=0, shadowHits=0;
+    };
+    RenderCounters renderCounters() const{return counters;}
+    QString activeGraphicsName() const{
+        if(!ready)return "Not ready";
+        return softwareRenderer?"Software (CPU)":glRenderer;
+    }
+    QJsonObject graphicsIdentity() const{return {{"vendor",glVendor},{"renderer",glRenderer},{"driver",glVersion}};}
+    QJsonObject graphicsMemorySnapshot(){
+        QJsonObject r{{"textureLimit",int(glTextureLimit)},{"renderbufferLimit",int(glRenderbufferLimit)},
+                      {"sampleLimit",int(glSampleLimit)}};
+        if(ready&&!softwareRenderer&&context()&&context()->isValid()&&context()->hasExtension(QByteArrayLiteral("GL_NVX_gpu_memory_info"))){
+            makeCurrent();
+            if(QOpenGLContext::currentContext()==context()){
+                GLint dedicated=0,available=-1;
+                glGetIntegerv(0x9047,&dedicated);glGetIntegerv(0x9049,&available);
+                if(validDedicatedMemoryTelemetry(glRenderer,int(dedicated),int(available))){r["dedicatedKiB"]=int(dedicated);r["availableKiB"]=int(available);}
+                doneCurrent();
+            }
+        }
+        return r;
+    }
+    QString graphicsDiagnostics() const{
+        const QString quality=QStringList{"Preview (Fast)","High","Ultra"}.value(int(geometry.quality),"Unknown");
+        return QString("RBSB 3D Maker 0.9.0-dev12\n"
+                       "Graphics status: %1\nVendor: %2\nRenderer: %3\nOpenGL: %4\n"
+                       "Shading language: %5\nRendering path: %6\n"
+                       "Maximum texture size: %7 px\nMaximum renderbuffer size: %8 px\n"
+                       "Maximum MSAA samples: %9\nViewport limits: %10 × %11 px\n"
+                       "Display scaling: %12%\nEditor mesh quality: %13\n"
+                       "Preview mesh uploads: %14\nStill-image mesh uploads: %15\n"
+                       "Animation mesh uploads: %16\nAnimation frames rendered: %17\n"
+                       "Shadow maps generated: %18\nShadow cache hits: %19\n"
+                       "")
+            .arg(ready?"Ready":failure.isEmpty()?"Not initialized":failure)
+            .arg(glVendor,glRenderer,glVersion,glShading)
+            .arg(softwareRenderer?"Software rendering (CPU)":"OpenGL driver (see renderer above)")
+            .arg(glTextureLimit).arg(glRenderbufferLimit).arg(glSampleLimit)
+            .arg(glViewportLimit.width()).arg(glViewportLimit.height())
+            .arg(qRound(devicePixelRatioF()*100)).arg(quality)
+            .arg(counters.previewUploads).arg(counters.stillUploads).arg(counters.animationUploads).arg(counters.animationFrames)
+            .arg(counters.shadowBuilds).arg(counters.shadowHits)
+            +"\nStartup preference: "+graphicsPreferenceName(graphicsLaunch().preference)
+            +"\nSaved preference (next launch): "+graphicsPreferenceName(savedGraphicsPreference())
+            +"\n"+graphicsRecommendationDescription()
+            +"\nRequested adapter: "+graphicsLaunch().requestedDevice+"\nStartup outcome: "+graphicsLaunch().outcome
+            +"\nThe active renderer above is authoritative. Adapter preference is best effort; no system settings are changed."; 
+    }
+    bool beginAnimationRender(NativeProject project){
+        if(!ready||!context()||!context()->isValid()||animationProject)return false;
+        animationProject=std::make_unique<NativeProject>(std::move(project));
+        return true;
+    }
+    void endAnimationRender(){
+        if(!animationProject)return;
+        // Release the sole cached export buffer with its owning context
+        // active, even after encoder cancellation or an exception.
+        if(context()&&context()->isValid()){
+            makeCurrent();animationBuffer.destroy();doneCurrent();
+        }else animationBuffer.destroy();
+        animationScene=SceneGeometry{};animationProject.reset();update();
+    }
     explicit Viewport(QWidget *parent=nullptr):QOpenGLWidget(parent) {
         // Default interactive artwork to the faster mesh; saved projects restore their own quality.
         geometry.quality=MeshQuality::Preview;
@@ -285,6 +372,7 @@ public:
         lightOverlay=new LightOverlay(this,[this](QPainter &p){paintLightHandles(p);});lightOverlay->setGeometry(rect());
     }
     ~Viewport() override {
+        endAnimationRender();releaseProduction();
         if(ready && context() && context()->isValid()) {
             makeCurrent(); glDeleteTextures(2*TextureCount,textureIds.data()); for(const auto &t:gpuTextures)glDeleteTextures(1,&t.id); glDeleteTextures(1,&shadowTexture);glDeleteTextures(1,&backgroundTexture); glDeleteFramebuffers(1,&shadowFbo); depthProgram.removeAllShaders(); backdropProgram.removeAllShaders(); backgroundProgram.removeAllShaders(); ambientOcclusion.destroy(); vao.destroy(); buffer.destroy(); program.removeAllShaders(); doneCurrent();
         }
@@ -316,6 +404,21 @@ public:
         return width;
     }
     QVector3D angles()const{return {rx,ry,rz};}
+    QVector3D motionOffset; // retained for the original rotation QA
+    AnimationSample motionSample;
+    QVector3D renderAngles()const{
+        if(motionSample.absolutePose)return motionSample.angles;
+        if(motionOffset.isNull())return angles();
+        const auto pose=angles()+motionOffset;
+        return {std::remainder(pose.x(),360.f),std::remainder(pose.y(),360.f),std::remainder(pose.z(),360.f)};
+    }
+    void setAnimationSample(const AnimationSample &sample){
+        const auto old=motionSample.grouped?animationScope(motionSample.local):MotionScope::Artwork;
+        const auto next=sample.grouped?animationScope(sample.local):MotionScope::Artwork;
+        if(old!=next)dirty=true;
+        motionSample=sample;motionOffset=sample.angles;update();
+    }
+    QVector3D motionReference(QVector3D requested)const{return motionSample.absolutePose?QVector3D{}:requested;}
     QVector3D fitAngles()const{return fitReference;}
     void restoreCamera(const NativeProject &p){
         rx=p.angles.x();ry=p.angles.y();rz=p.angles.z();fitReference=p.fitAngles;zoom=p.zoom;panOffset=p.pan;
@@ -329,9 +432,10 @@ public:
     }
     void reset(){rx=15;ry=-25;rz=0;fitReference=angles();zoom=1;panOffset={};emit orientationChanged();update();}
     void fit(){fitReference=angles();zoom=1;panOffset={};emit orientationChanged();update();}
-    RasterRenderResult renderExport(const RasterOptions &o,const StylePreset *preset=nullptr,int forcedTileEdge=0){
+    RasterRenderResult renderExport(const RasterOptions &o,const StylePreset *preset=nullptr,int forcedTileEdge=0,const AnimationSample *animationFrame=nullptr,bool quickPreview=false){
         RasterRenderResult result;
         if(!ready||!context()||!context()->isValid()){result.error="Graphics engine is not ready.";return result;}
+        if(animationFrame&&(!animationProject||preset)){result.error="No active animation render session.";return result;}
         if(!validRasterSize(o.size)){result.error="The selected image size exceeds the export limit.";return result;}
         makeCurrent();
         if(QOpenGLContext::currentContext()!=context()){result.error="Unable to activate the OpenGL context.";return result;}
@@ -346,31 +450,53 @@ public:
                 glGetIntegerv(GL_MAX_VIEWPORT_DIMS,maxViewport);
                 const int limit=std::min({maxTexture,maxRenderbuffer,maxViewport[0],maxViewport[1]});
                 if(limit<64){r.error="Graphics hardware cannot allocate an export tile.";return r;}
-                MeshOptions opts=preset?presetMesh(*preset):geometry;
+                const auto *frozen=animationFrame?animationProject.get():nullptr;
+                MeshOptions opts=preset?presetMesh(*preset):frozen?frozen->geometry:geometry;
                 if(o.meshQuality>=0)opts.quality=MeshQuality(std::clamp(o.meshQuality,0,2));
-                QOpenGLBuffer exportBuffer(QOpenGLBuffer::VertexBuffer);
-                SceneGeometry scene;
-                if(!exportBuffer.create()||!uploadMesh(exportBuffer,opts,scene,preset?preset->sample:text,preset?presetFont(*preset):font)||scene.count==0){
-                    r.error="No artwork could be rendered, or graphics memory is insufficient.";return r;
+                const auto motion=preset?AnimationSample{}:animationFrame?*animationFrame:motionSample;
+                const auto scope=motion.grouped?animationScope(motion.local):MotionScope::Artwork;
+                QOpenGLBuffer singleBuffer(QOpenGLBuffer::VertexBuffer);
+                SceneGeometry singleScene;
+                auto &exportBuffer=frozen?animationBuffer:singleBuffer;
+                auto &scene=frozen?animationScene:singleScene;
+                if(!frozen||!scene.count||animationRequestedQuality!=opts.quality||scene.scope!=scope){
+                    if((!exportBuffer.isCreated()&&!exportBuffer.create())||
+                        !uploadMesh(exportBuffer,opts,scene,preset?preset->sample:frozen?frozen->text:text,
+                                    preset?presetFont(*preset):frozen?frozen->font:font,false,scope)||scene.count==0){
+                        scene=SceneGeometry{};r.error="No artwork could be rendered, or graphics memory is insufficient.";return r;
+                    }
+                    if(frozen){animationRequestedQuality=opts.quality;++counters.animationUploads;}
+                    else ++counters.stillUploads;
                 }
                 r.quality=scene.quality;
                 if(o.meshQuality>=0&&scene.quality!=opts.quality){
                     r.error="The artwork exceeds the requested mesh detail budget. Select High or Match editor explicitly, or simplify the artwork.";return r;
                 }
-                const auto pose=preset?preset->angles:angles();
-                const auto reference=preset||o.fit?pose:fitReference;
-                const auto pan=preset||o.fit?QPointF{}:panOffset;
-                const float zoomFactor=preset||o.fit?1.f:zoom;
-                const auto style=preset?preset->look:look();
-                const auto rig=preset?preset->lighting:lighting;
-                const auto bg=preset?BackgroundSettings{}:backdrop;
+                const auto baseAngles=frozen?frozen->angles:angles();
+                auto pose=preset?preset->angles:renderAngles();
+                if(frozen){
+                    pose=motion.absolutePose?motion.angles:baseAngles;
+                    if(!motion.absolutePose&&!motion.angles.isNull()){
+                        pose+=motion.angles;
+                        pose={std::remainder(pose.x(),360.f),std::remainder(pose.y(),360.f),std::remainder(pose.z(),360.f)};
+                    }
+                }
+                const auto reference=preset?pose:motion.absolutePose?QVector3D{}:
+                    o.fit?(motion.active?baseAngles:pose):frozen?frozen->fitAngles:fitReference;
+                const auto pan=preset||o.fit?QPointF{}:frozen?frozen->pan:panOffset;
+                const float zoomFactor=preset||o.fit?1.f:frozen?frozen->zoom:zoom;
+                const auto style=preset?preset->look:frozen?frozen->look:look();
+                const auto rig=animatedLighting(preset?preset->lighting:frozen?frozen->lighting:lighting,motion);
+                const auto bg=preset?BackgroundSettings{}:frozen?frozen->backdrop:backdrop;
                 if(!o.transparent&&!prepareBackground(bg)){
                     r.error="Unable to allocate the background image on this graphics device.";return r;
                 }
-                if(!prepareShadowMap(exportBuffer,scene,pose,rig.shadows,4096)){
+                const auto draws=motionDraws(scene,motion);
+                auto mapScene=motionMapScene(scene,draws);
+                if(!prepareShadowMap(exportBuffer,mapScene,pose,rig.shadows,quickPreview?1024:4096,draws)){
                     r.error="Unable to allocate the shadow map. Disable cast shadows or try another graphics driver.";return r;
                 }
-                if(!ambientOcclusion.prepare(exportBuffer,scene.count,scene.minCorner,scene.maxCorner,pose,scene.version,rig.occlusion,2048)){
+                if(!ambientOcclusion.prepare(exportBuffer,mapScene.count,mapScene.minCorner,mapScene.maxCorner,pose,mapScene.version,rig.occlusion,quickPreview?512:2048,draws)){
                     r.error="Unable to allocate the ambient occlusion buffers. Disable ambient occlusion or try another graphics driver.";return r;
                 }
                 auto allocate=[&](QSize size,int requested,bool requireMSAA){
@@ -395,7 +521,7 @@ public:
                     auto fb=allocate(o.size,requested,o.antialias);
                     if(fb){
                         r.samples=std::max(1,fb->format().samples());
-                        drawScene(exportBuffer,scene,opts,o.size,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg);
+                        drawScene(exportBuffer,scene,opts,o.size,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg,{},{},motion,draws);
                         r.image=fb->toImage(true);
                     }
                 }
@@ -422,7 +548,7 @@ public:
                         for(int x=0;x<o.size.width();x+=tileSize.width()){
                             const QRect tile(QPoint(x,y),tileSize);
                             if(!fb->bind()){r.image={};r.error="Unable to bind an export tile.";return r;}
-                            drawScene(exportBuffer,scene,opts,tileSize*ss,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg,o.size,tile);
+                            drawScene(exportBuffer,scene,opts,tileSize*ss,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg,o.size,tile,motion,draws);
                             // The shader writes premultiplied RGB and alpha.
                             // Downsample within the *same output pixel*, not
                             // across tile boundaries or in straight alpha.
@@ -459,8 +585,152 @@ public:
         // viewport explicitly so offscreen exports cannot disturb the editor.
         glBindFramebuffer(GL_FRAMEBUFFER,defaultFramebufferObject());
         glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
-        doneCurrent();update();return result;
+        doneCurrent();
+        if(animationFrame){if(result.error.isEmpty()&&!result.image.isNull())++counters.animationFrames;}
+        else update();
+        return result;
     }
+    QImage renderProductionScene(const ProductionScene &production,int ms,const RasterOptions &o,QString &error){
+        RasterRenderResult result;
+        if(!ready||!context()||!context()->isValid()){error="Graphics engine is not ready.";return {};}
+        if(!validRasterSize(o.size)){error="Invalid output dimensions.";return {};}
+        makeCurrent();
+        if(QOpenGLContext::currentContext()!=context()){error="Unable to activate the OpenGL context.";return {};}
+        GLint viewport[4]={0,0,1,1};glGetIntegerv(GL_VIEWPORT,viewport);
+        try{
+            result=[&](){
+                RasterRenderResult r;
+                GLint maxTexture=0,maxRenderbuffer=0,maxSamples=0,maxViewport[2]={0,0};
+                glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maxTexture);
+                glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE,&maxRenderbuffer);
+                glGetIntegerv(GL_MAX_SAMPLES,&maxSamples);
+                glGetIntegerv(GL_MAX_VIEWPORT_DIMS,maxViewport);
+                const int limit=std::min({maxTexture,maxRenderbuffer,maxViewport[0],maxViewport[1]});
+                if(limit<64){r.error="Graphics hardware cannot allocate an export tile.";return r;}
+                const auto &environment=production.environment;
+                const auto motion=productionSample(environment.animation,ms);
+                const auto quality=MeshQuality(o.meshQuality<0?int(environment.geometry.quality):std::clamp(o.meshQuality,0,2));
+                auto *cache=productionMesh(production,quality,r.error);
+                if(!cache)return r;
+                auto &exportBuffer=cache->buffer;auto &scene=cache->scene;
+                const auto &opts=environment.geometry;
+                r.quality=quality;
+                auto pose=motion.absolutePose?motion.angles:environment.angles+motion.angles;
+                const auto reference=environment.fitAngles;
+                const auto pan=environment.pan;
+                const float zoomFactor=environment.zoom;
+                const auto style=environment.look;
+                const auto rig=animatedLighting(environment.lighting,motion);
+                const auto bg=environment.backdrop;
+                const bool quickPreview=quality==MeshQuality::Preview;
+                const int forcedTileEdge=0;
+                if(!o.transparent&&!prepareBackground(bg)){
+                    r.error="Unable to allocate the background image on this graphics device.";return r;
+                }
+                const auto draws=productionDraws(production,*cache,ms,motion);
+                auto mapScene=motionMapScene(scene,draws);
+                if(!prepareShadowMap(exportBuffer,mapScene,pose,rig.shadows,quickPreview?1024:4096,draws)){
+                    r.error="Unable to allocate the shadow map. Disable cast shadows or try another graphics driver.";return r;
+                }
+                if(!ambientOcclusion.prepare(exportBuffer,mapScene.count,mapScene.minCorner,mapScene.maxCorner,pose,mapScene.version,rig.occlusion,quickPreview?512:2048,draws)){
+                    r.error="Unable to allocate the ambient occlusion buffers. Disable ambient occlusion or try another graphics driver.";return r;
+                }
+                auto allocate=[&](QSize size,int requested,bool requireMSAA){
+                    std::unique_ptr<QOpenGLFramebufferObject> fb;
+                    for(int n=requested;;n=n>2?2:0){
+                        if(n==0&&requireMSAA)return fb;
+                        QOpenGLFramebufferObjectFormat format;
+                        format.setInternalTextureFormat(GL_RGBA8);
+                        format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+                        format.setSamples(n);
+                        fb=std::make_unique<QOpenGLFramebufferObject>(size,format);
+                        if(fb->isValid()&&fb->bind()&&(!requireMSAA||fb->format().samples()>1))return fb;
+                        fb.reset();if(n==0)return fb;
+                    }
+                };
+                const qint64 pixels=qint64(o.size.width())*o.size.height();
+                const int requested=o.antialias?std::min(4,std::max(0,int(maxSamples))):0;
+                // Preserve the efficient native MSAA path for smaller images.
+                // Never silently fall back to a single sample when smoothing
+                // is enabled: use bounded tiles with spatial supersampling.
+                if(forcedTileEdge<=0&&pixels<=8500000&&o.size.width()<=limit&&o.size.height()<=limit){
+                    auto fb=allocate(o.size,requested,o.antialias);
+                    if(fb){
+                        r.samples=std::max(1,fb->format().samples());
+                        drawScene(exportBuffer,scene,opts,o.size,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg,{},{},motion,draws,&production,cache);
+                        r.image=fb->toImage(true);
+                    }
+                }
+                if(r.image.isNull()){
+                    // 2x2 real subpixel rendering plus up to 4x hardware
+                    // MSAA. A single reusable tile caps GPU memory even at
+                    // 8K. If MSAA is unavailable, spatial AA still works.
+                    const int ss=o.antialias?2:1;
+                    int edge=std::min(forcedTileEdge>0?forcedTileEdge:1024,limit/ss);
+                    QSize tileSize;
+                    std::unique_ptr<QOpenGLFramebufferObject> fb;
+                    while(edge>=32){
+                        tileSize={std::min(edge,o.size.width()),std::min(edge,o.size.height())};
+                        fb=allocate(tileSize*ss,requested,false);
+                        if(fb)break;
+                        edge/=2;
+                    }
+                    if(!fb){r.error="Unable to allocate even a small offscreen export tile.";return r;}
+                    const int hw=std::max(1,fb->format().samples());
+                    r.samples=ss*ss*hw;r.tiles=0;
+                    r.image=QImage(o.size,QImage::Format_ARGB32_Premultiplied);
+                    if(r.image.isNull()){r.error="Not enough memory for the output image.";return r;}
+                    for(int y=0;y<o.size.height();y+=tileSize.height()){
+                        for(int x=0;x<o.size.width();x+=tileSize.width()){
+                            const QRect tile(QPoint(x,y),tileSize);
+                            if(!fb->bind()){r.image={};r.error="Unable to bind an export tile.";return r;}
+                            drawScene(exportBuffer,scene,opts,tileSize*ss,zoomFactor,o.transparent,reference,pose,style,rig,pan,bg,o.size,tile,motion,draws,&production,cache);
+                            // The shader writes premultiplied RGB and alpha.
+                            // Downsample within the *same output pixel*, not
+                            // across tile boundaries or in straight alpha.
+                            const auto high=fb->toImage(true).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                            if(high.size()!=tileSize*ss){r.image={};r.error="Graphics engine failed to return an export tile.";return r;}
+                            const int w=std::min(tileSize.width(),o.size.width()-x);
+                            const int h=std::min(tileSize.height(),o.size.height()-y);
+                            for(int row=0;row<h;++row){
+                                auto *dst=reinterpret_cast<QRgb*>(r.image.scanLine(y+row))+x;
+                                const auto *a=reinterpret_cast<const QRgb*>(high.constScanLine(row*ss));
+                                if(ss==1){std::memcpy(dst,a,size_t(w)*sizeof(QRgb));continue;}
+                                const auto *b=reinterpret_cast<const QRgb*>(high.constScanLine(row*ss+1));
+                                for(int col=0;col<w;++col){
+                                    const int k=col*2;const QRgb p=a[k],q=a[k+1],s=b[k],t=b[k+1];
+                                    dst[col]=qRgba((qRed(p)+qRed(q)+qRed(s)+qRed(t)+2)/4,
+                                                   (qGreen(p)+qGreen(q)+qGreen(s)+qGreen(t)+2)/4,
+                                                   (qBlue(p)+qBlue(q)+qBlue(s)+qBlue(t)+2)/4,
+                                                   (qAlpha(p)+qAlpha(q)+qAlpha(s)+qAlpha(t)+2)/4);
+                                }
+                            }
+                            ++r.tiles;
+                        }
+                    }
+                }
+                if(r.image.isNull()||r.image.size()!=o.size){r.image={};r.error="The graphics engine did not return the requested image.";}
+                else{
+                    r.image.setColorSpace(QColorSpace(QColorSpace::SRgb));
+                    if(o.transparent&&!r.image.hasAlphaChannel()){r.image={};r.error="The graphics engine did not provide an alpha channel.";}
+                }
+                return r;
+            }();
+        }catch(const std::bad_alloc &){result.image={};result.error="Not enough memory for this export. Try reducing the dimensions.";}
+        // QOpenGLWidget uses its own nonzero framebuffer. Restore it and the
+        // viewport explicitly so offscreen exports cannot disturb the editor.
+        glBindFramebuffer(GL_FRAMEBUFFER,defaultFramebufferObject());
+        glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
+        doneCurrent();
+        error=result.error;return result.image;
+    }
+    void releaseProduction(){
+        if(context()&&context()->isValid())makeCurrent();
+        productionCache={};
+        if(context()&&context()->isValid())doneCurrent();
+        update();
+    }
+
 signals:
     void orientationChanged();
     void lightingChanged();
@@ -471,20 +741,29 @@ signals:
 protected:
     void initializeGL() override {
         if(!initializeOpenGLFunctions()) {failure="OpenGL 3.3 Core unavailable";return;}
+        auto glText=[&](GLenum name){const auto *value=glGetString(name);return value?QString::fromLatin1(reinterpret_cast<const char*>(value)):QString("Unavailable");};
+        glVendor=glText(GL_VENDOR);glRenderer=glText(GL_RENDERER);glVersion=glText(GL_VERSION);glShading=glText(GL_SHADING_LANGUAGE_VERSION);
+        softwareRenderer=softwareGraphicsRenderer(glRenderer);
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE,&glTextureLimit);glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE,&glRenderbufferLimit);
+        glGetIntegerv(GL_MAX_SAMPLES,&glSampleLimit);GLint viewportLimit[2]{};
+        glGetIntegerv(GL_MAX_VIEWPORT_DIMS,viewportLimit);glViewportLimit={viewportLimit[0],viewportLimit[1]};
+        qInfo()<<"Active OpenGL device:"<<glVendor<<glRenderer<<glVersion;
         const char *vs=R"(#version 330 core
 layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=2) in float side;
 uniform mat4 mvp;
+uniform mat4 partTransform;
 uniform mat3 normalMatrix;
 out vec3 N;
 out float S;
 out vec2 contourDir;
 out float localZ;
 out vec3 localPosition;
+out vec3 motionPosition;
 flat out float backSurface;
 void main(){
-  gl_Position=mvp*vec4(position,1);N=normalize(normalMatrix*normal);S=side;
+  vec4 moved=partTransform*vec4(position,1);gl_Position=mvp*moved;motionPosition=moved.xyz;N=normalize(normalMatrix*normal);S=side;
   float h=length(normal.xy);
   contourDir=h>0.000001?normal.xy/h:vec2(0);
   localZ=position.z;localPosition=position;
@@ -535,6 +814,9 @@ in float S;
 in vec2 contourDir;
 in float localZ;
 in vec3 localPosition;
+in vec3 motionPosition;
+uniform float animationOpacity;
+uniform bool layeredMotion;
 flat in float backSurface;
 uniform mat3 normalMatrix;
 uniform bool roundedBevel;
@@ -797,22 +1079,23 @@ if(finish!=0){
 c=clamp(c,0.0,1.0);
 // The depth/normal contact estimate is independent of the directional
 // light, background, alpha and the decorative mirror. It only darkens RGB.
-if(aoEnabled)c*=1.0-contactOcclusion(localPosition);
+if(aoEnabled)c*=1.0-contactOcclusion(motionPosition);
 if(shadowsEnabled){
-    vec3 lightClip=(shadowMatrix*vec4(localPosition,1.0)).xyz;
+    vec3 lightClip=(shadowMatrix*vec4(motionPosition,1.0)).xyz;
     // Slope bias limits self-shadowing artifacts along shallow bevels.
     float bias=.00035+.0011*(1.0-max(dot(normalize(N),shadowDirection),0.0));
     float amount=shadowCoverage(lightClip,bias)*shadowOpacity;
     c=mix(c,c*.25+shadowTint*.55,amount);
 }
+alpha*=animationOpacity;
 if(reflectionPass){
     // A single premultiplied reflection contribution per visible sample.
     // Fade from the bottom of the original object towards its top.
-    float t=clamp((dot(reflectionYAxis,localPosition)-reflectionRange.x)/reflectionRange.y,0.0,1.0);
+    float t=clamp((dot(reflectionYAxis,motionPosition)-reflectionRange.x)/reflectionRange.y,0.0,1.0);
     float fade=mix(1.0,pow(max(0.0,1.0-t),1.35),reflectionFade);
     alpha*=reflectionOpacity*fade;
     FragColor=vec4(c*alpha,alpha);
-}else if(transparentOutput)FragColor=vec4(c*alpha,alpha);
+}else if(transparentOutput||layeredMotion)FragColor=vec4(c*alpha,alpha);
 else FragColor=vec4(mix(canvasColour(),c,alpha),1.0);
 }
 )";
@@ -840,7 +1123,8 @@ uniform bool transparentOutput;
 out vec4 FragColor;
 // SHADOW_HELPER
 void main(){
-  vec3 p=(inverseProjection*vec4(ndc,0.0,1.0)).xyz;p.z=receiverZ;
+  vec4 h=inverseProjection*vec4(ndc,0.0,1.0);
+  vec3 p=h.xyz/max(h.w,0.00001);p.z=receiverZ;
   float a=shadowCoverage((receiverMatrix*vec4(p,1.0)).xyz,.0002)*shadowOpacity;
   FragColor=transparentOutput?vec4(shadowTint*a,a):vec4(mix(canvasColour(),shadowTint,a),1.0);
 }
@@ -875,20 +1159,31 @@ void main(){
     void paintGL() override {
         if(!ready)return;
         if(dirty){
-            if(!uploadMesh(buffer,geometry,cached,text,font,true))cached=SceneGeometry{};
+            previewProblem.clear();
+            try{
+                if(!uploadMesh(buffer,geometry,cached,text,font,true,motionSample.grouped?animationScope(motionSample.local):MotionScope::Artwork)){
+                    cached=SceneGeometry{};previewProblem="Unable to upload preview mesh. Reduce mesh quality or simplify the artwork.";
+                }else if(cached.count>0)++counters.previewUploads;
+            }catch(const std::bad_alloc &){
+                cached=SceneGeometry{};previewProblem="Insufficient memory for preview mesh. Reduce mesh quality or simplify the artwork.";
+            }
+            if(!previewProblem.isEmpty())qWarning()<<previewProblem;
             dirty=false;
             emit geometryChanged(cached.effectiveWidth,cached.count,int(cached.quality),int(cached.outlineVertices));
         }
         const qreal dpr=devicePixelRatioF();
-        if(!prepareShadowMap(buffer,cached,angles(),lighting.shadows,1024))
+        const auto draws=motionDraws(cached,motionSample);
+        const auto rig=animatedLighting(lighting,motionSample);
+        const auto mapScene=motionMapScene(cached,draws);
+        if(!prepareShadowMap(buffer,mapScene,renderAngles(),rig.shadows,1024,draws))
             qWarning()<<"Shadow framebuffer unavailable; showing unshadowed preview";
-        if(!ambientOcclusion.prepare(buffer,cached.count,cached.minCorner,cached.maxCorner,angles(),cached.version,lighting.occlusion,1024))
+        if(!ambientOcclusion.prepare(buffer,mapScene.count,mapScene.minCorner,mapScene.maxCorner,renderAngles(),mapScene.version,rig.occlusion,1024,draws))
             qWarning()<<"Ambient occlusion buffers unavailable; showing unoccluded preview";
         auto bg=backdrop;
         if(!prepareBackground(bg)){
             bg.mode=BackgroundMode::Solid;qWarning()<<"Background image unavailable; using solid preview";
         }
-        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,fitReference,angles(),look(),lighting,panOffset,bg);
+        drawScene(buffer,cached,geometry,QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,false,motionReference(fitReference),renderAngles(),look(),rig,panOffset,bg,{},{},motionSample,draws);
         if(textOverlay&&showTextCursor)textOverlay->update();
     }
     void resizeEvent(QResizeEvent *e) override{
@@ -1036,8 +1331,65 @@ private:
         size_t outlineVertices=0;
         std::vector<MeshBatch> batches;
         std::vector<TextCursorCell> cursorCells;
+        MotionScope scope=MotionScope::Artwork;
+        int motionGroups=0;
+        std::vector<std::pair<QVector3D,QVector3D>> batchBounds;
         QVector3D minCorner{-1,-1,-.5f},maxCorner{1,1,.5f};
     };
+    static LightingRig animatedLighting(LightingRig rig,const AnimationSample &s){
+        if(s.lightSweep!=0)rig.lights[0].azimuth=std::clamp(rig.lights[0].azimuth+90*s.lightSweep,-180.f,180.f);
+        if(s.hue!=0)rig.lights[0].colour=QColor::fromHsvF(std::fmod(s.hue,1.f),.70,1.);
+        for(const auto &p:s.timelinePoses)if(p.target==TrackTarget::Light&&p.index>=0&&p.index<3){
+            auto &light=rig.lights[size_t(p.index)];light.azimuth=std::remainder(light.azimuth+p.angles.y(),360.f);
+            light.elevation=std::clamp(light.elevation+p.angles.x(),-90.f,90.f);
+            light.intensity=p.intensity;light.colour=p.colour;light.enabled=p.intensity>0;
+        }
+        const auto *whole=findTimelinePose(s,TrackTarget::Artwork);
+        rig.shadows.opacity=qRound(rig.shadows.opacity*s.opacity*(whole?whole->opacity:1.f));
+        return rig;
+    }
+    static QVector<MotionDraw> motionDraws(const SceneGeometry &s,const AnimationSample &sample){
+        QVector<MotionDraw> draws;
+        if(!sample.grouped)return draws;
+        if(sample.local.mode==MotionMode::Timeline&&std::none_of(sample.timelinePoses.begin(),sample.timelinePoses.end(),[](const auto &p){return p.target!=TrackTarget::Camera&&p.target!=TrackTarget::Light;}))return draws;
+        int batchIndex=0;
+        for(const auto &batch:s.batches){
+            MotionDraw d;d.first=int(batch.first);d.count=int(batch.count);
+            if(sample.local.mode==MotionMode::Timeline){
+                auto add=[&](TrackTarget target,int index,QVector3D pivot){
+                    if(index<0)return;
+                    if(const auto *p=findTimelinePose(sample,target,index)){d.transform*=timelineTransform(*p,pivot);d.opacity*=p->opacity;}
+                };
+                add(TrackTarget::Artwork,0,{});
+                if(batch.support){
+                    const auto &bounds=s.batchBounds[size_t(batchIndex)];
+                    add(TrackTarget::Support,0,(bounds.first+bounds.second)*.5f);
+                }else{
+                    add(TrackTarget::Lettering,0,{});
+                    add(TrackTarget::Line,batch.motionLine,batch.linePivot);
+                    add(TrackTarget::Word,batch.motionWord,batch.wordPivot);
+                    add(TrackTarget::Character,batch.motionGroup,batch.motionPivot);
+                }
+            }else{
+                auto part=groupAnimationSample(sample,batch.motionGroup,s.motionGroups);
+                d.transform=groupAnimationTransform(part,batch.motionPivot,.38f);d.opacity=part.opacity;
+            }
+            d.visible=d.opacity>.0001f;draws.append(d);++batchIndex;
+        }
+        return draws;
+    }
+    SceneGeometry motionMapScene(const SceneGeometry &base,const QVector<MotionDraw> &draws){
+        SceneGeometry s;s.count=base.count;s.version=draws.isEmpty()?base.version:++geometryVersion;
+        s.minCorner=base.minCorner;s.maxCorner=base.maxCorner;
+        for(int i=0;i<draws.size();++i)if(draws[i].visible){
+            const auto &b=base.batchBounds[size_t(i)];
+            for(int k=0;k<8;++k){
+                const auto v=draws[i].transform.map(QVector3D(k&1?b.first.x():b.second.x(),k&2?b.first.y():b.second.y(),k&4?b.first.z():b.second.z()));
+                for(int c=0;c<3;++c){s.minCorner[c]=std::min(s.minCorner[c],v[c]);s.maxCorner[c]=std::max(s.maxCorner[c],v[c]);}
+            }
+        }
+        return s;
+    }
     struct ScreenCell {
         int start=0,end=0;
         QLineF leading,trailing;
@@ -1045,17 +1397,19 @@ private:
     };
     std::vector<ScreenCell> projectedTextCells()const{
         std::vector<ScreenCell> cells;
-        if(dirty||cached.cursorCells.empty()||width()<=0||height()<=0)return cells;
+        if(motionSample.grouped||dirty||cached.cursorCells.empty()||width()<=0||height()<=0)return cells;
         const qreal dpr=devicePixelRatioF();
-        const auto frame=makeCameraFrame(cached.minCorner,cached.maxCorner,angles(),fitReference,
+        const auto frame=makeCameraFrame(cached.minCorner,cached.maxCorner,renderAngles(),motionReference(fitReference),
             QSize(qRound(width()*dpr),qRound(height()*dpr)),zoom,panOffset,lighting.reflection);
         const float face=frame.model.mapVector(QVector3D(0,0,1)).z();
         // Edge-on projected cells collapse; leave the artwork orbitable.
         // Text on a solid board/button is not editable from its hidden rear.
         if(std::abs(face)<.075f||(face<0&&(geometry.design.mode==DesignMode::Board||geometry.design.mode==DesignMode::Button)))return cells;
-        const auto mvp=frame.projection*frame.model;
+        const auto mvp=animationProjection(motionSample)*frame.projection*frame.model;
+        const auto letteringMatrix=geometry.lettering.matrix();
         auto point=[&](float x,float y,float z){
-            const auto ndc=mvp.map(QVector3D(x,y,z));
+            const auto p=letteringMatrix.map(QPointF(x,y));
+            const auto ndc=mvp.map(QVector3D(float(p.x()),float(p.y()),z));
             return QPointF((ndc.x()+1)*width()*.5,(1-ndc.y())*height()*.5);
         };
         cells.reserve(cached.cursorCells.size());
@@ -1168,11 +1522,21 @@ private:
     GLuint shadowTexture=0,shadowFbo=0;
     int shadowSize=0;
     bool shadowReady=false;
+    quint64 shadowMesh=0;
+    QVector3D shadowPose;
+    int shadowAzimuth=0,shadowElevation=0,shadowDistance=0,shadowRequested=0;
     QMatrix4x4 shadowMatrix,receiverMatrix;
     float receiverZ=0;
-    bool prepareShadowMap(QOpenGLBuffer &target,const SceneGeometry &scene,QVector3D pose,const ShadowSettings &settings,int requested){
+    bool prepareShadowMap(QOpenGLBuffer &target,const SceneGeometry &scene,QVector3D pose,const ShadowSettings &settings,int requested,const QVector<MotionDraw> &draws={}){
+        if(!settings.enabled||settings.opacity==0||scene.count<=0){shadowReady=false;return true;}
+        // Colour, softness, opacity, other lights, pan and zoom only affect
+        // shading. The depth texture can be reused if its projection and mesh
+        // are identical. Export sizes are keyed separately from preview.
+        if(shadowReady&&shadowMesh==scene.version&&shadowPose==pose&&shadowRequested==requested&&
+           shadowAzimuth==settings.azimuth&&shadowElevation==settings.elevation&&shadowDistance==settings.distance){
+            ++counters.shadowHits;return true;
+        }
         shadowReady=false;
-        if(!settings.enabled||settings.opacity==0||scene.count<=0)return true;
         GLint previousFbo=0,previousRead=0,vp[4],limit=0;
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&previousFbo);glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&previousRead);
         glGetIntegerv(GL_VIEWPORT,vp);glGetIntegerv(GL_MAX_TEXTURE_SIZE,&limit);
@@ -1227,7 +1591,11 @@ private:
                 glDisableVertexAttribArray(1);glDisableVertexAttribArray(2);
                 depthProgram.enableAttributeArray(0);depthProgram.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
                 glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(1.f,2.f);
-                glDrawArrays(GL_TRIANGLES,0,scene.count);
+                if(draws.isEmpty())glDrawArrays(GL_TRIANGLES,0,scene.count);
+                else for(const auto &d:draws)if(d.visible){
+                    depthProgram.setUniformValue("shadowMatrix",shadowMatrix*d.transform);
+                    glDrawArrays(GL_TRIANGLES,d.first,d.count);
+                }
                 glDisable(GL_POLYGON_OFFSET_FILL);
                 depthProgram.release();target.release();shadowReady=true;
             }
@@ -1235,6 +1603,11 @@ private:
         glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(previousFbo));glBindFramebuffer(GL_READ_FRAMEBUFFER,GLuint(previousRead));
         glViewport(vp[0],vp[1],vp[2],vp[3]);
+        if(shadowReady){
+            shadowMesh=scene.version;shadowPose=pose;shadowRequested=requested;
+            shadowAzimuth=settings.azimuth;shadowElevation=settings.elevation;shadowDistance=settings.distance;
+            ++counters.shadowBuilds;
+        }
         return shadowReady;
     }
     void bindShadowUniforms(QOpenGLShaderProgram &shader,const ShadowSettings &s){
@@ -1311,16 +1684,37 @@ private:
         glActiveTexture(GL_TEXTURE0);
     }
     SceneGeometry cached;
+    // Exactly one immutable clip snapshot and one transient export VBO.
+    // Still exports, template thumbnails and the interactive preview always
+    // use independent buffers. Nothing is retained after the clip ends.
+    std::unique_ptr<NativeProject> animationProject;
+    QOpenGLBuffer animationBuffer{QOpenGLBuffer::VertexBuffer};
+    SceneGeometry animationScene;
+    MeshQuality animationRequestedQuality=MeshQuality::Preview;
+    RenderCounters counters;
+    QString glVendor="Unavailable",glRenderer="Unavailable",glVersion="Unavailable",glShading="Unavailable";
+    bool softwareRenderer=false;
+    GLint glTextureLimit=0,glRenderbufferLimit=0,glSampleLimit=0;
+    QSize glViewportLimit;
     quint64 geometryVersion=0;
     AmbientOcclusionRenderer ambientOcclusion;
     QVector3D fitReference{15,-25,0};
     QPointF last;
-    bool uploadMesh(QOpenGLBuffer &target,const MeshOptions &options,SceneGeometry &scene,const QString &wording,const QFont &typeface,bool includeCursor=false){
-        const auto mesh=makeTextMesh(wording,typeface,options,includeCursor);
+    bool uploadMesh(QOpenGLBuffer &target,const MeshOptions &options,SceneGeometry &scene,const QString &wording,const QFont &typeface,bool includeCursor=false,MotionScope scope=MotionScope::Artwork){
+        const auto mesh=makeTextMesh(wording,typeface,options,includeCursor,scope);
         scene=SceneGeometry{};scene.version=++geometryVersion;
         if(mesh.vertices.size()>size_t(std::numeric_limits<int>::max()/sizeof(Vertex)))return false;
         scene.count=int(mesh.vertices.size());scene.effectiveWidth=mesh.effectiveBevel;
         scene.quality=mesh.effectiveQuality;scene.outlineVertices=mesh.outlineVertices;scene.batches=mesh.batches;scene.cursorCells=mesh.cursorCells;
+        scene.scope=scope;scene.motionGroups=mesh.motionGroups;
+        for(const auto &b:scene.batches){
+            const auto &v=mesh.vertices[b.first];QVector3D lo(v.px,v.py,v.pz),hi=lo;
+            for(size_t i=b.first;i<b.first+b.count;++i){
+                const auto &p=mesh.vertices[i];const QVector3D pos(p.px,p.py,p.pz);
+                for(int c=0;c<3;++c){lo[c]=std::min(lo[c],pos[c]);hi[c]=std::max(hi[c],pos[c]);}
+            }
+            scene.batchBounds.push_back({lo,hi});
+        }
         if(!scene.count)return true;
         const auto first=mesh.vertices.front();scene.minCorner=scene.maxCorner=QVector3D(first.px,first.py,first.pz);
         for(const auto &p:mesh.vertices){
@@ -1333,7 +1727,75 @@ private:
         const bool ok=target.size()==bytes;
         target.release();return ok;
     }
-    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan,const BackgroundSettings &bg,QSize fullOutput={},QRect tile={}){
+    struct ProductionMesh {
+        QUuid id;quint64 revision=0;MeshQuality quality=MeshQuality::Preview;
+        QVector<MotionScope> scopes;
+        SceneGeometry scene;
+        std::vector<SceneGeometry> layers;
+        std::vector<int> batchLayers;
+        QOpenGLBuffer buffer{QOpenGLBuffer::VertexBuffer};
+    };
+    std::array<std::unique_ptr<ProductionMesh>,2> productionCache;
+    ProductionMesh *productionMesh(const ProductionScene &p,MeshQuality quality,QString &error){
+        QVector<MotionScope> scopes;
+        for(const auto &l:p.layers)scopes.append(animationScope(l.art.animation));
+        for(auto &c:productionCache)if(c&&c->id==p.id&&c->revision==p.revision&&c->quality==quality&&c->scopes==scopes){
+            if(&c!=&productionCache[0])std::swap(productionCache[0],productionCache[1]);
+            return productionCache[0].get();
+        }
+        auto c=std::make_unique<ProductionMesh>();c->id=p.id;c->revision=p.revision;c->quality=quality;c->scopes=scopes;
+        auto &scene=c->scene;scene.version=++geometryVersion;
+        scene.minCorner={-1.5f,-.85f,-.55f};scene.maxCorner={1.5f,.85f,.55f};
+        std::vector<Vertex> vertices;
+        constexpr size_t maxVertices=6000000;
+        for(int i=0;i<p.layers.size();++i){
+            const auto &art=p.layers[i].art;auto opts=art.geometry;opts.quality=quality;
+            const auto mesh=makeTextMesh(art.text,art.font,opts,false,scopes[i]);
+            if(!mesh.vertices.empty()&&mesh.effectiveQuality!=quality){error="A layer exceeds the requested detail budget.";return nullptr;}
+            if(vertices.size()+mesh.vertices.size()>maxVertices){error="Scene exceeds the six-million-vertex budget. Reduce mesh quality or simplify its layers.";return nullptr;}
+            SceneGeometry local;local.quality=quality;local.scope=scopes[i];local.motionGroups=mesh.motionGroups;
+            if(!mesh.vertices.empty()){
+                const auto &v=mesh.vertices.front();local.minCorner=local.maxCorner={v.px,v.py,v.pz};
+            }
+            for(auto batch:mesh.batches){
+                const auto &v=mesh.vertices[batch.first];QVector3D lo(v.px,v.py,v.pz),hi=lo;
+                for(size_t j=batch.first;j<batch.first+batch.count;++j){
+                    const auto &v=mesh.vertices[j];const QVector3D pos(v.px,v.py,v.pz);
+                    for(int a=0;a<3;++a){lo[a]=std::min(lo[a],pos[a]);hi[a]=std::max(hi[a],pos[a]);}
+                }
+                for(int a=0;a<3;++a){local.minCorner[a]=std::min(local.minCorner[a],lo[a]);local.maxCorner[a]=std::max(local.maxCorner[a],hi[a]);}
+                batch.first+=vertices.size();local.batches.push_back(batch);scene.batches.push_back(batch);
+                local.batchBounds.push_back({lo,hi});scene.batchBounds.push_back({lo,hi});c->batchLayers.push_back(i);
+            }
+            vertices.insert(vertices.end(),mesh.vertices.begin(),mesh.vertices.end());c->layers.push_back(std::move(local));
+        }
+        scene.count=int(vertices.size());
+        if(scene.count){
+            if(!c->buffer.create()||!c->buffer.bind()){error="Cannot allocate the scene mesh.";return nullptr;}
+            const int bytes=int(vertices.size()*sizeof(Vertex));c->buffer.allocate(vertices.data(),bytes);
+            const bool ok=c->buffer.size()==bytes;c->buffer.release();
+            if(!ok){error="Scene mesh exceeds available graphics memory.";return nullptr;}
+        }
+        productionCache[1]=std::move(productionCache[0]);productionCache[0]=std::move(c);
+        return productionCache[0].get();
+    }
+    QVector<MotionDraw> productionDraws(const ProductionScene &p,const ProductionMesh &c,int ms,const AnimationSample &sceneMotion){
+        QVector<MotionDraw> result;QMatrix4x4 root;float opacity=1;
+        if(const auto *whole=findTimelinePose(sceneMotion,TrackTarget::Artwork)){root=timelineTransform(*whole);opacity=whole->opacity;}
+        for(int i=0;i<p.layers.size();++i){
+            const auto &l=p.layers[i];const auto &local=c.layers[size_t(i)];
+            const auto sample=productionSample(l.art.animation,ms);
+            const auto parts=motionDraws(local,sample);
+            const auto base=root*l.transform.matrix()*(sample.grouped?QMatrix4x4{}:groupAnimationTransform(sample,{},.9f));
+            for(int j=0;j<int(local.batches.size());++j){
+                MotionDraw d;if(!parts.isEmpty())d=parts[j];
+                else{d.first=int(local.batches[size_t(j)].first);d.count=int(local.batches[size_t(j)].count);}
+                d.transform=base*d.transform;d.opacity*=opacity*(sample.grouped?1.f:sample.opacity);
+                d.visible=l.visible&&d.visible&&d.opacity>.0001f;result.append(d);
+            }
+        }return result;
+    }
+    void drawScene(QOpenGLBuffer &target,const SceneGeometry &scene,const MeshOptions &opts,QSize pixels,float viewZoom,bool transparent,QVector3D referenceAngles,QVector3D pose,const SurfaceLook &style,const LightingRig &rig,QPointF pan,const BackgroundSettings &bg,QSize fullOutput={},QRect tile={},const AnimationSample &motion={},const QVector<MotionDraw> &draws={},const ProductionScene *production=nullptr,const ProductionMesh *productionData=nullptr){
         glViewport(0,0,pixels.width(),pixels.height());
         // Qt's widget compositor and screenshot capture may leave state behind.
         // Establish the same drawing state for the viewport and all offscreen exports.
@@ -1353,7 +1815,11 @@ private:
         if(scene.count<=0){glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);return;}
         const auto frame=makeCameraFrame(scene.minCorner,scene.maxCorner,pose,referenceAngles,fullOutput.isValid()?fullOutput:pixels,viewZoom,pan,rig.reflection);
         if(!target.bind())return;
-        const auto projection=tile.isValid()?exportTileProjection(fullOutput,tile)*frame.projection:frame.projection;
+        auto posedProjection=animationProjection(motion)*frame.projection;
+        // Group motion keeps fixed X/Y framing; allow a conservative depth
+        // range so independently rotating and translating glyphs don't clip.
+        if(!draws.isEmpty()){for(int col=0;col<4;++col)posedProjection(2,col)*=production?.04f:.18f;}
+        const auto projection=tile.isValid()?exportTileProjection(fullOutput,tile)*posedProjection:posedProjection;
         if(shadowReady&&rig.shadows.backdrop){
             glDisable(GL_DEPTH_TEST);
             glDisableVertexAttribArray(0);glDisableVertexAttribArray(1);glDisableVertexAttribArray(2);
@@ -1372,6 +1838,9 @@ private:
         program.setUniformValue("shadowMatrix",shadowMatrix);
         program.setUniformValue("shadowDirection",rig.shadows.direction());
         program.setUniformValue("normalMatrix",frame.model.normalMatrix());
+        program.setUniformValue("partTransform",QMatrix4x4{});
+        program.setUniformValue("animationOpacity",motion.opacity);
+        program.setUniformValue("layeredMotion",false);
         auto rgb=[](const QColor &c){return QVector3D(c.redF(),c.greenF(),c.blueF());};
         program.setUniformValue("localMin",scene.minCorner);
         program.setUniformValue("localSpan",scene.maxCorner-scene.minCorner);
@@ -1387,12 +1856,33 @@ private:
         program.enableAttributeArray(2);program.setAttributeBuffer(2,GL_FLOAT,offsetof(Vertex,side),1,sizeof(Vertex));
         // Share the exact material/texture/lighting path between the main
         // artwork and its reflected silhouette, including per-letter overrides.
-        auto drawBatches=[&](){
-        int boundTarget=-1;TextureSet boundTextures;bool texturesBound=false;
+        auto drawBatches=[&](int only=-1,int opacityMode=0){
+        int boundTarget=-1,boundLayer=-2;TextureSet boundTextures;bool texturesBound=false;
+        int motionIndex=0;
         for(const auto &batch:scene.batches){
+            const int batchIndex=motionIndex++;
+            if(only>=0&&only!=batchIndex)continue;
+            if(!draws.isEmpty()){
+                const auto &d=draws[batchIndex];
+                if(!d.visible||(opacityMode==1&&d.opacity<.9999f))continue;
+                program.setUniformValue("partTransform",d.transform);
+                program.setUniformValue("normalMatrix",(frame.model*d.transform).normalMatrix());
+                program.setUniformValue("animationOpacity",motion.opacity*d.opacity);
+            }
+            const int layer=productionData?productionData->batchLayers[size_t(batchIndex)]:-1;
+            const auto &batchOptions=production?production->layers[layer].art.geometry:opts;
+            const auto &batchLook=production?production->layers[layer].art.look:style;
+            if(layer!=boundLayer){
+                boundTarget=-1;texturesBound=false;boundLayer=layer;
+                if(productionData){
+                    const auto &bounds=productionData->layers[size_t(layer)];
+                    program.setUniformValue("localMin",bounds.minCorner);
+                    program.setUniformValue("localSpan",bounds.maxCorner-bounds.minCorner);
+                }
+            }
             const int targetIndex=batch.support?1:0;
             if(boundTarget!=targetIndex){
-                const auto &material=batch.support?opts.design.advanced:style.advanced;
+                const auto &material=batch.support?batchOptions.design.advanced:batchLook.advanced;
                 program.setUniformValue("roughness",material.roughness/100.f);
                 program.setUniformValue("metalness",material.metalness/100.f);
                 program.setUniformValue("reflections",material.reflections/100.f);
@@ -1400,7 +1890,7 @@ private:
                 program.setUniformValue("indexOfRefraction",material.ior/100.f);
                 boundTarget=targetIndex;
             }
-            auto effectiveTextures=batch.support?opts.design.textures:style.textures;
+            auto effectiveTextures=batch.support?batchOptions.design.textures:batchLook.textures;
             if(!batch.support)for(int i=0;i<TextureCount;++i){
                 const auto &o=batch.style.textures[size_t(i)];if(o.assigned)effectiveTextures[size_t(i)]=o.texture;
             }
@@ -1416,15 +1906,15 @@ private:
             program.setUniformValue("useSurfaceTextures",true);
             const auto &p=batch.style;
             auto colour=[&](int i,const QColor &fallback){
-                if(batch.support)return rgb(opts.design.surfaceColour(i));
+                if(batch.support)return rgb(batchOptions.design.surfaceColour(i));
                 return rgb(p.colours[size_t(i)].isValid()?p.colours[size_t(i)]:fallback);
             };
-            program.setUniformValue("base",colour(0,style.front));
-            program.setUniformValue("flank",colour(1,style.sides));
-            program.setUniformValue("edgeColour",colour(2,style.bevel));
-            program.setUniformValue("backColour",colour(3,style.back));
-            program.setUniformValue("gradientEnd",colour(4,style.gradientEnd));
-            program.setUniformValue("finish",batch.support?opts.design.finish:p.finish>=0?p.finish:int(style.finish));
+            program.setUniformValue("base",colour(0,batchLook.front));
+            program.setUniformValue("flank",colour(1,batchLook.sides));
+            program.setUniformValue("edgeColour",colour(2,batchLook.bevel));
+            program.setUniformValue("backColour",colour(3,batchLook.back));
+            program.setUniformValue("gradientEnd",colour(4,batchLook.gradientEnd));
+            program.setUniformValue("finish",batch.support?batchOptions.design.finish:p.finish>=0?p.finish:int(batchLook.finish));
             glDrawArrays(GL_TRIANGLES,GLint(batch.first),GLsizei(batch.count));
         }
         };
@@ -1443,7 +1933,8 @@ private:
             // blending. Stencil prevents double blending at coplanar joins.
             // The same vertex program and projection are used in both passes.
             glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
-            glDrawArrays(GL_TRIANGLES,0,scene.count);
+            if(draws.isEmpty())glDrawArrays(GL_TRIANGLES,0,scene.count);
+            else drawBatches();
             glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
             program.setUniformValue("reflectionDepthOnly",false);
             glDepthFunc(GL_EQUAL);glDepthMask(GL_FALSE);
@@ -1458,7 +1949,32 @@ private:
             program.setUniformValue("reflectionPass",false);
         }
         program.setUniformValue("mvp",projection*frame.model);
-        drawBatches();
+        bool fractional=false;
+        if(production||motion.local.mode==MotionMode::Timeline)for(const auto &d:draws)if(d.visible&&d.opacity<.9999f){fractional=true;break;}
+        if(!fractional)drawBatches();
+        else{
+            // Draw opaque surfaces first. Each translucent batch gets its own
+            // front-surface depth and stencil pass, composited far to near.
+            drawBatches(-1,1);
+            std::vector<std::pair<float,int>> ordered;
+            for(int i=0;i<draws.size();++i)if(draws[i].visible&&draws[i].opacity<.9999f){
+                const auto &b=scene.batchBounds[size_t(i)];const auto center=(frame.model*draws[i].transform).map((b.first+b.second)*.5f);
+                ordered.emplace_back(center.z(),i);
+            }
+            std::sort(ordered.begin(),ordered.end());
+            program.setUniformValue("layeredMotion",true);
+            for(const auto &item:ordered){
+                glDisable(GL_BLEND);glDisable(GL_STENCIL_TEST);glDepthMask(GL_TRUE);glDepthFunc(GL_LESS);
+                glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);drawBatches(item.second);
+                glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glDepthFunc(GL_EQUAL);glDepthMask(GL_FALSE);
+                glStencilMask(0xff);glClearStencil(0);glClear(GL_STENCIL_BUFFER_BIT);
+                glEnable(GL_STENCIL_TEST);glStencilFunc(GL_EQUAL,0,0xff);glStencilOp(GL_KEEP,GL_KEEP,GL_INCR);
+                glEnable(GL_BLEND);glBlendEquation(GL_FUNC_ADD);glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+                drawBatches(item.second);
+            }
+            glDisable(GL_BLEND);glDisable(GL_STENCIL_TEST);glDepthMask(GL_TRUE);glDepthFunc(GL_LESS);
+            program.setUniformValue("layeredMotion",false);
+        }
         unbindSurfaceTextures();ambientOcclusion.unbind();glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);program.release();target.release();
     }
 };
@@ -1490,11 +2006,132 @@ PartStyle partFormat(const QTextCharFormat &fmt){
     return p;
 }
 }
+
+// Advanced benchmarks run in a dedicated process. They use precisely the
+// existing offscreen raster renderer, not a screen-scaled preview or encoder.
+static QJsonObject advancedWorkerReport(Viewport &view,bool smoke,const std::function<void(int,const QString&)> &progress){
+    QJsonObject result=view.graphicsIdentity();
+    result["profile"]=graphicsBenchmarkProfile(smoke);result["complete"]=false;
+    result["memory"]=view.graphicsMemorySnapshot();
+    QJsonArray rows;
+    auto fail=[&](const QString &why){result["error"]=why;result["cases"]=rows;return result;};
+    if(!view.ready)return fail("Graphics context failed: "+view.failure);
+    NativeProject fixture;fixture.text="RBSB 3D\nBENCHMARK";
+    fixture.geometry.design.mode=DesignMode::Board;fixture.geometry.design.shape=DesignShape::RoundedRectangle;
+    fixture.geometry.depth=.12f;fixture.geometry.bevelWidth=.012f;fixture.geometry.profile=2;
+    fixture.geometry.design.bevel=20;fixture.geometry.design.finish=int(SurfaceFinish::BrushedMetal);
+    fixture.geometry.design.colour=QColor("#37485d");fixture.look.finish=SurfaceFinish::PolishedSilver;
+    fixture.look.front=QColor("#d4e6fa");fixture.look.sides=QColor("#8799a8");fixture.look.bevel=QColor("#e6f4ff");
+    fixture.look.background=QColor("#090e17");fixture.backdrop.mode=BackgroundMode::Radial;
+    fixture.backdrop.secondary=QColor("#263c58");
+    fixture.lighting.shadows.enabled=true;fixture.lighting.reflection.enabled=true;fixture.lighting.occlusion.enabled=true;
+    fixture.lighting.lights[2].enabled=true;
+    QString err;SurfaceTexture metal,weave;
+    if(!makeTexturePreset(2,metal,err)||!makeTexturePreset(3,weave,err))return fail("Benchmark texture: "+err);
+    metal.enabled=true;metal.bump=25;metal.scale=80;metal.rotation=18;
+    weave.enabled=true;weave.bump=35;weave.scale=60;
+    fixture.look.textures[0]=metal;fixture.look.textures[2]=metal;
+    fixture.geometry.design.textures[0]=weave;fixture.geometry.design.textures[3]=weave;
+    AnimationSettings motion;motion.mode=MotionMode::SwingY;motion.startAngle=-32;motion.endAngle=32;motion.durationMs=1000;motion.fps=24;
+    int done=0;
+    for(const auto &c:graphicsBenchmarkCases(smoke)){
+        fixture.geometry.quality=MeshQuality(c.quality);
+        if(!view.beginAnimationRender(fixture))return fail("Could not begin benchmark render.");
+        struct Cleanup{Viewport &view;~Cleanup(){view.endAnimationRender();}} cleanup{view};
+        RasterOptions opt;opt.size=c.size;opt.antialias=true;opt.transparent=false;opt.fit=true;opt.meshQuality=c.quality;
+        double first=0,warm=0;int minSamples=std::numeric_limits<int>::max(),maxSamples=0,maxTiles=0;
+        const auto before=view.renderCounters();
+        for(int i=0;i<c.frames;++i){
+            if(progress)progress(done,c.name);
+            // Every scenario traverses the same motion, sampling fewer poses
+            // for the expensive stages. 8K is a full single still frame.
+            const int frameIndex=c.frames==1?6:i*24/c.frames;
+            const auto sample=animationSample(motion,frameIndex);
+            QElapsedTimer timer;timer.start();
+            const auto frame=view.renderExport(opt,nullptr,0,&sample);
+            const double ms=std::max(.001,timer.nsecsElapsed()/1000000.);
+            if(!frame.error.isEmpty()||frame.image.size()!=c.size||int(frame.quality)!=c.quality||frame.samples<2)
+                return fail(c.name+": "+(frame.error.isEmpty()?QString("unexpected quality, AA or image dimensions"):frame.error));
+            // A completely uniform raster is a rendering failure, not a fast result.
+            const auto base=frame.image.pixel(0,0);bool varied=false;
+            for(int y=1;y<8&&!varied;++y)for(int x=1;x<8&&!varied;++x)
+                varied=frame.image.pixel(x*c.size.width()/8,y*c.size.height()/8)!=base;
+            if(!varied)return fail(c.name+": uniform image returned.");
+            if(i==0)first=ms;else warm+=ms;
+            minSamples=std::min(minSamples,frame.samples);maxSamples=std::max(maxSamples,frame.samples);
+            maxTiles=std::max(maxTiles,frame.tiles);
+            ++done;if(progress)progress(done,c.name);
+        }
+        const auto after=view.renderCounters();
+        rows.append(QJsonObject{{"id",c.id},{"width",c.size.width()},{"height",c.size.height()},
+            {"quality",c.quality},{"frames",int(after.animationFrames-before.animationFrames)},
+            {"meshUploads",int(after.animationUploads-before.animationUploads)},{"minSamples",minSamples},
+            {"maxSamples",maxSamples},{"maxTiles",maxTiles},{"firstMs",first},{"warmMs",warm}});
+    }
+    result["cases"]=rows;result["complete"]=true;
+    QString why;if(!validateGraphicsBenchmark(result,smoke,why)){result["complete"]=false;result["error"]=why;}
+    return result;
+}
+static int runAdvancedWorker(bool smoke){
+    Viewport view;view.setAttribute(Qt::WA_DontShowOnScreen);view.resize(320,240);view.show();
+    QApplication::processEvents();view.grabFramebuffer();
+    auto emitLine=[](const QJsonObject &o){
+        const auto bytes=QJsonDocument(o).toJson(QJsonDocument::Compact)+"\n";
+        std::fwrite(bytes.constData(),1,size_t(bytes.size()),stdout);std::fflush(stdout);
+    };
+    const auto report=advancedWorkerReport(view,smoke,[&](int n,const QString &name){emitLine({{"progress",n},{"stage",name}});});
+    emitLine({{"report",report}});
+    return report.value("complete").toBool()?0:1;
+}
+struct AdvancedProcessResult{QJsonObject report;QString error;bool cancelled=false;};
+static AdvancedProcessResult runBenchmarkProcess(const QProcessEnvironment &environment,bool smoke,
+                    const std::function<bool(int,const QString&)> &progress){
+    AdvancedProcessResult result;QProcess process;process.setProcessEnvironment(environment);
+    process.setProgram(QCoreApplication::applicationFilePath());
+    process.setArguments({smoke?"--advanced-benchmark-worker-smoke":"--advanced-benchmark-worker"});
+    if(progress&&!progress(0,"Starting isolated OpenGL renderer…")){result.cancelled=true;return result;}
+    process.start();
+    if(!process.waitForStarted(2000)){result.error="Could not start the benchmark process: "+process.errorString();return result;}
+    QElapsedTimer timeout;timeout.start();QByteArray pending,stderrTail;
+    int last=0;QString stage="Starting isolated OpenGL renderer…";
+    auto consume=[&]{
+        pending+=process.readAllStandardOutput();stderrTail+=process.readAllStandardError();stderrTail=stderrTail.right(2048);
+        if(pending.size()>256*1024){result.error="Benchmark process returned oversized data.";return;}
+        qsizetype newline;
+        while((newline=pending.indexOf('\n'))>=0){
+            const auto line=pending.left(newline);pending.remove(0,newline+1);
+            const auto object=QJsonDocument::fromJson(line).object();
+            if(object.contains("report"))result.report=object.value("report").toObject();
+            else if(object.contains("progress")){
+                last=std::clamp(object.value("progress").toInt(),0,graphicsBenchmarkFrameCount(smoke));
+                stage=object.value("stage").toString();
+            }
+        }
+    };
+    while(process.state()!=QProcess::NotRunning){
+        process.waitForReadyRead(80);consume();
+        if(progress&&!progress(last,stage)){result.cancelled=true;break;}
+        if(timeout.elapsed()>12*60*1000){result.error="Benchmark timed out after 12 minutes.";break;}
+        if(!result.error.isEmpty())break;
+    }
+    if(process.state()!=QProcess::NotRunning){process.kill();process.waitForFinished(2000);}
+    consume();
+    if(result.cancelled)return result;
+    if(!result.error.isEmpty())return result;
+    QString why;
+    if(process.exitStatus()!=QProcess::NormalExit||process.exitCode()!=0||
+       !validateGraphicsBenchmark(result.report,smoke,why)){
+        result.error=result.report.value("error").toString();
+        if(result.error.isEmpty())result.error=why.isEmpty()?"Benchmark process failed or exited early. "+QString::fromLocal8Bit(stderrTail):why;
+    }
+    return result;
+}
+
 class Window final : public QMainWindow {
 public:
     Viewport *view;
-    Window(){
-        setWindowTitle("RBSB 3D Maker • Development 0.8.0");
+    explicit Window(const QString &protectionRoot={}) : recovery(protectionRoot) {
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev12");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -1519,18 +2156,25 @@ public:
         connect(save,&QAction::triggered,this,[this]{saveProject(false);});
         auto *saveAs=file->addAction("Save project as…");saveAs->setShortcut(QKeySequence::SaveAs);
         connect(saveAs,&QAction::triggered,this,[this]{saveProject(true);});
+        auto *recoveryNow=file->addAction("Create recovery copy now");
+        recoveryNow->setObjectName("recoveryNowAction");
+        connect(recoveryNow,&QAction::triggered,this,[this]{autoRecovery(true);});
+        auto *recoveryCentre=file->addAction("Recovery && backups…");
+        recoveryCentre->setObjectName("recoveryCentreAction");
+        connect(recoveryCentre,&QAction::triggered,this,[this]{showRecovery(false);});
         file->addSeparator();
-        auto *importAction=file->addAction("Import Xara project…");
-        connect(importAction,&QAction::triggered,this,[this]{
-            const auto path=QFileDialog::getOpenFileName(this,"Import Xara project",{},"Xara 3D Maker (*.x3d)");
-            if(!path.isEmpty())loadProject(path,true);
-        });
         auto *templates=file->addAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView),"Templates…");
         templates->setShortcut(QKeySequence("Ctrl+Shift+T"));
         connect(templates,&QAction::triggered,this,[this]{chooseTemplate();});
         auto *exportAction=file->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),"Export image…");
         exportAction->setShortcut(QKeySequence("Ctrl+Shift+E"));
         connect(exportAction,&QAction::triggered,this,[this]{exportArtwork();});
+        auto *exportMotion=file->addAction(style()->standardIcon(QStyle::SP_MediaPlay),"Export animation…");
+        exportMotion->setObjectName("exportAnimationAction");exportMotion->setShortcut(QKeySequence("Ctrl+Shift+A"));
+        connect(exportMotion,&QAction::triggered,this,[this]{exportAnimation();});
+        auto *exportModel=file->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),"Export 3D model…");
+        exportModel->setObjectName("exportModelAction");exportModel->setShortcut(QKeySequence("Ctrl+Shift+M"));
+        connect(exportModel,&QAction::triggered,this,[this]{exportModelArtwork();});
         file->addSeparator();auto *quit=file->addAction("Quit");quit->setShortcut(QKeySequence::Quit);connect(quit,&QAction::triggered,this,&QWidget::close);
         auto *editMenu=menuBar()->addMenu("&Edit");
         undoAction=editMenu->addAction(QIcon::fromTheme("edit-undo"),"&Undo");
@@ -1561,10 +2205,27 @@ public:
             else statusBar()->showMessage("Text cursor hidden",1800);
         });
         viewMenu->addSeparator();
+        auto *gpuPreference=viewMenu->addAction("Graphics preference…");gpuPreference->setObjectName("graphicsPreferenceAction");
+        connect(gpuPreference,&QAction::triggered,this,[this]{showGraphicsPreference();});
         auto *light=viewMenu->addAction("Light interface");light->setCheckable(true);
         connect(light,&QAction::toggled,this,[](bool on){applyTheme(on);});
-        auto *help=menuBar()->addMenu("&Help");auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.8.0 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        auto *help=menuBar()->addMenu("&Help");
+        auto *helpAction=help->addAction("Help Centre…");
+        helpAction->setObjectName("helpCentreAction");helpAction->setShortcut(QKeySequence("F1"));
+        connect(helpAction,&QAction::triggered,this,[this]{showHelp();});
+        auto *shortcuts=help->addAction("Keyboard shortcuts");
+        connect(shortcuts,&QAction::triggered,this,[this]{showHelp("shortcuts");});
+        auto *printing=help->addAction("3D models and printing");
+        connect(printing,&QAction::triggered,this,[this]{showHelp("printing");});
+        auto *diagnostics=help->addAction("Graphics diagnostics…");
+        diagnostics->setObjectName("graphicsDiagnosticsAction");
+        connect(diagnostics,&QAction::triggered,this,[this]{showGraphicsDiagnostics();});
+        auto *benchmark=help->addAction("Graphics benchmark…");benchmark->setObjectName("graphicsBenchmarkAction");
+        connect(benchmark,&QAction::triggered,this,[this]{showGraphicsBenchmark();});
+        auto *advancedBenchmark=help->addAction("Advanced graphics benchmark…");advancedBenchmark->setObjectName("advancedGraphicsBenchmarkAction");
+        connect(advancedBenchmark,&QAction::triggered,this,[this]{showAdvancedGraphicsBenchmark();});
+        help->addSeparator();auto *about=help->addAction("About RBSB 3D Maker");
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev12 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -1732,7 +2393,10 @@ public:
             view->rebuild();queueHistoryCheckpoint();
         });
         connect(view,&Viewport::geometryChanged,this,[this](float width,int vertices,int usedQuality,int outlineVertices){
-            if(!vertices){effective->setText("No outline to display");statusBar()->showMessage("No geometry");return;}
+            if(!vertices){
+                effective->setText(view->previewProblem.isEmpty()?"No outline to display":view->previewProblem);
+                statusBar()->showMessage(view->previewProblem.isEmpty()?"No geometry":view->previewProblem);return;
+            }
             // Keep topology protection in the mesh engine. Report the actual
             // width calmly rather than displaying a warning during editing.
             if(panelTarget()){
@@ -2046,7 +2710,136 @@ public:
         });
         connect(svgRemove,&QPushButton::clicked,this,[this]{
             checkpointHistory();auto &d=view->geometry.design;
-            d.useCustomShape=false;d.customShape=SvgShape{};syncDesignControls();view->rebuild();checkpointHistory();
+            d.useCustomShape=false;d.customShape=SvgShape{};d.svgSize=SvgSizeSettings{};syncDesignControls();view->rebuild();checkpointHistory();
+        });
+        svgSizeControls=new QGroupBox("SVG transform");svgSizeControls->setObjectName("svgSizeControls");
+        auto *svgSizeForm=new QFormLayout(svgSizeControls);svgSizeForm->setContentsMargins(8,9,8,8);
+        svgSizeReference=new QComboBox;svgSizeReference->setObjectName("svgSizeReference");
+        svgSizeReference->addItems({"Relative to SVG","Fixed artwork size"});
+        svgSizeReference->setToolTip("Relative: scale the original SVG and padding. Fixed: set actual width and height as percentages of the neutral artwork span, independent of padding.");
+        svgSizeForm->addRow("Size reference",svgSizeReference);
+        auto svgSpin=[&](const QString &label,const char *name,const QString &tip,int low,int high,int initial,const QString &suffix){
+            auto *field=new QSpinBox;field->setObjectName(name);field->setRange(low,high);
+            field->setValue(initial);field->setSingleStep(1);field->setSuffix(suffix);field->setKeyboardTracking(false);
+            field->setToolTip(tip);svgSizeForm->addRow(label,field);return field;
+        };
+        svgWidth=svgSpin("Width (length)","svgWidth","Stretch or shrink the SVG horizontally without resizing the lettering.",MinSvgScale,MaxSvgScale,100," %");
+        svgHeight=svgSpin("Height","svgHeight","Stretch or shrink the SVG vertically without resizing the lettering.",MinSvgScale,MaxSvgScale,100," %");
+        svgLock=new QCheckBox("Lock original proportions");svgLock->setObjectName("svgLock");
+        svgSizeForm->addRow(svgLock);
+        svgPosX=svgSpin("X offset","svgPosX","Move only the SVG left or right. Positive values move right in its local plane.",-MaxSvgOffset,MaxSvgOffset,0," %");
+        svgPosY=svgSpin("Y offset","svgPosY","Move only the SVG up or down. Positive values move up in its local plane.",-MaxSvgOffset,MaxSvgOffset,0," %");
+        svgRotation=svgSpin("Rotation","svgRotation","Rotate the SVG around its own centre, counterclockwise for positive angles. The lettering stays still.",-MaxSvgRotation,MaxSvgRotation,0,"°");
+        svgSizeReset=new QPushButton("Reset size");svgSizeReset->setObjectName("svgSizeReset");svgSizeForm->addRow(svgSizeReset);
+        svgTransformReset=new QPushButton("Reset transformations");svgTransformReset->setObjectName("svgTransformReset");
+        svgSizeForm->addRow(svgTransformReset);designForm->insertRow(2,svgSizeControls);
+        connect(svgSizeReference,&QComboBox::currentIndexChanged,this,[this](int index){
+            if(designSync)return;
+            auto &d=view->geometry.design;auto &size=d.svgSize;
+            const bool fixed=index==1;
+            if(fixed==size.fixedSize||!d.customShape.valid())return;
+            const auto dims=svgRelativeDimensions(d.customShape,d.padding);
+            // Convert the unrotated dimensions, keeping the visible shape
+            // as close as the integer controls and allowed ranges permit.
+            if(fixed){
+                size.width=qRound(std::clamp(size.width*dims.width()/100.,double(MinSvgDimension),double(MaxSvgDimension)));
+                size.height=qRound(std::clamp(size.height*dims.height()/100.,double(MinSvgDimension),double(MaxSvgDimension)));
+            }else{
+                size.width=qRound(std::clamp(size.width*100./dims.width(),double(MinSvgScale),double(MaxSvgScale)));
+                size.height=qRound(std::clamp(size.height*100./dims.height(),double(MinSvgScale),double(MaxSvgScale)));
+                if(size.width!=size.height)size.lockOriginal=false;
+            }
+            size.fixedSize=fixed;syncDesignControls();view->rebuild();queueHistoryCheckpoint();
+        });
+        auto adjustSvgSize=[this](bool horizontal,int value){
+            if(designSync)return;
+            auto &size=view->geometry.design.svgSize;
+            if(size.lockOriginal&&size.fixedSize){
+                // Fixed dimensions link the current aspect ratio, not the
+                // source dimensions. Constrain both together at the limits.
+                const int old=horizontal?size.width:size.height,other=horizontal?size.height:size.width;
+                const double ratio=double(other)/old;
+                const int low=std::min(old,std::max(MinSvgDimension,int(std::ceil(MinSvgDimension/ratio))));
+                const int high=std::max(old,std::min(MaxSvgDimension,int(std::floor(MaxSvgDimension/ratio))));
+                const int target=std::clamp(value,low,high);
+                const int linked=std::clamp(qRound(target*ratio),MinSvgDimension,MaxSvgDimension);
+                if(horizontal){size.width=target;size.height=linked;}else{size.height=target;size.width=linked;}
+            }else if(size.lockOriginal)size.width=size.height=value;
+            else if(horizontal)size.width=value;else size.height=value;
+            const QSignalBlocker a(svgWidth),b(svgHeight);svgWidth->setValue(size.width);svgHeight->setValue(size.height);
+            view->rebuild();queueHistoryCheckpoint();
+        };
+        connect(svgWidth,&QSpinBox::valueChanged,this,[adjustSvgSize](int value){adjustSvgSize(true,value);});
+        connect(svgHeight,&QSpinBox::valueChanged,this,[adjustSvgSize](int value){adjustSvgSize(false,value);});
+        connect(svgLock,&QCheckBox::toggled,this,[this](bool lock){
+            if(designSync)return;
+            auto &size=view->geometry.design.svgSize;size.lockOriginal=lock;
+            if(lock&&!size.fixedSize){size.height=size.width;const QSignalBlocker block(svgHeight);svgHeight->setValue(size.height);}
+            view->rebuild();queueHistoryCheckpoint();
+        });
+        auto bindSvgTransform=[this](QSpinBox *field,int SvgSizeSettings::*member){
+            connect(field,&QSpinBox::valueChanged,this,[this,member](int value){
+                if(designSync)return;view->geometry.design.svgSize.*member=value;view->rebuild();queueHistoryCheckpoint();
+            });
+        };
+        bindSvgTransform(svgPosX,&SvgSizeSettings::offsetX);bindSvgTransform(svgPosY,&SvgSizeSettings::offsetY);
+        bindSvgTransform(svgRotation,&SvgSizeSettings::rotation);
+        connect(svgSizeReset,&QPushButton::clicked,this,[this]{
+            auto &d=view->geometry.design;auto &size=d.svgSize;
+            if(size.fixedSize){
+                const auto dims=svgRelativeDimensions(d.customShape,d.padding);
+                size.width=std::clamp(qRound(dims.width()),MinSvgDimension,MaxSvgDimension);
+                size.height=std::clamp(qRound(dims.height()),MinSvgDimension,MaxSvgDimension);
+            }else size.width=size.height=100;
+            syncDesignControls();view->rebuild();queueHistoryCheckpoint();
+        });
+        connect(svgTransformReset,&QPushButton::clicked,this,[this]{
+            view->geometry.design.svgSize=SvgSizeSettings{};
+            syncDesignControls();view->rebuild();queueHistoryCheckpoint();
+        });
+        auto *letteringGroup=new QGroupBox("Lettering transformations");letteringGroup->setObjectName("letteringTransformControls");
+        auto *letteringForm=new QFormLayout(letteringGroup);letteringForm->setContentsMargins(8,9,8,8);
+        auto letteringSpin=[&](const QString &label,const char *name,const QString &tip,int low,int high,int initial,const QString &suffix){
+            auto *field=new QSpinBox;field->setObjectName(name);field->setRange(low,high);field->setValue(initial);
+            field->setSuffix(suffix);field->setKeyboardTracking(false);field->setToolTip(tip);letteringForm->addRow(label,field);return field;
+        };
+        letterWidth=letteringSpin("Width (length)","letterWidth","Resize all lettering horizontally, independently of the panel.",MinLetteringScale,MaxLetteringScale,100," %");
+        letterHeight=letteringSpin("Height","letterHeight","Resize all lettering vertically, independently of the panel.",MinLetteringScale,MaxLetteringScale,100," %");
+        letterLock=new QCheckBox("Lock original proportions");letterLock->setObjectName("letterLock");
+        letterLock->setToolTip("Restore the original text aspect ratio, then resize both dimensions together.");letteringForm->addRow(letterLock);
+        letterX=letteringSpin("X position","letterX","Positive moves right in the artwork plane, as a percentage of the original artwork span.",-MaxLetteringOffset,MaxLetteringOffset,0," %");
+        letterY=letteringSpin("Y position","letterY","Positive moves up in the artwork plane, as a percentage of the original artwork span.",-MaxLetteringOffset,MaxLetteringOffset,0," %");
+        letterRotation=letteringSpin("Rotation","letterRotation","Rotate all lettering in its own plane. Positive is counterclockwise; the panel does not rotate.",-MaxLetteringRotation,MaxLetteringRotation,0,"°");
+        letterMatchSvg=new QPushButton("Match SVG rotation");letterMatchSvg->setObjectName("letterMatchSvg");
+        letterMatchSvg->setToolTip("Copy the current SVG angle once. Lettering and SVG remain independently editable.");letteringForm->addRow(letterMatchSvg);
+        letterReset=new QPushButton("Reset lettering transformations");letterReset->setObjectName("letterReset");letteringForm->addRow(letterReset);
+        designForm->insertRow(2,letteringGroup);
+        auto adjustLettering=[this](bool horizontal,int value){
+            if(designSync)return;
+            auto &t=view->geometry.lettering;
+            if(t.lockOriginal)t.width=t.height=value;
+            else if(horizontal)t.width=value;else t.height=value;
+            const QSignalBlocker a(letterWidth),b(letterHeight);letterWidth->setValue(t.width);letterHeight->setValue(t.height);
+            view->rebuild();queueHistoryCheckpoint();
+        };
+        connect(letterWidth,&QSpinBox::valueChanged,this,[adjustLettering](int value){adjustLettering(true,value);});
+        connect(letterHeight,&QSpinBox::valueChanged,this,[adjustLettering](int value){adjustLettering(false,value);});
+        connect(letterLock,&QCheckBox::toggled,this,[this](bool lock){
+            if(designSync)return;
+            auto &t=view->geometry.lettering;t.lockOriginal=lock;
+            if(lock){t.height=t.width;const QSignalBlocker b(letterHeight);letterHeight->setValue(t.height);}
+            view->rebuild();queueHistoryCheckpoint();
+        });
+        auto bindLettering=[this](QSpinBox *field,int LetteringTransform::*member){
+            connect(field,&QSpinBox::valueChanged,this,[this,member](int value){
+                if(designSync)return;view->geometry.lettering.*member=value;view->rebuild();queueHistoryCheckpoint();
+            });
+        };
+        bindLettering(letterX,&LetteringTransform::offsetX);bindLettering(letterY,&LetteringTransform::offsetY);
+        bindLettering(letterRotation,&LetteringTransform::rotation);
+        connect(letterMatchSvg,&QPushButton::clicked,this,[this]{letterRotation->setValue(view->geometry.design.svgSize.rotation);});
+        connect(letterReset,&QPushButton::clicked,this,[this]{
+            view->geometry.lettering=LetteringTransform{};syncDesignControls();view->rebuild();queueHistoryCheckpoint();
         });
         auto designSpin=[&](const QString &label,int low,int high,const QString &suffix){
             auto *field=new QSpinBox;field->setRange(low,high);field->setSuffix(suffix);
@@ -2202,10 +2995,58 @@ public:
             if(i==1||i==6)refreshPartControls();
         });
         connect(dock,&QDockWidget::visibilityChanged,this,[this](bool on){view->setLightHandles(on&&toolbox->currentIndex()==5&&handles->isChecked());});
+        animationPanel=new AnimationPanel;
+        animationDock=new QDockWidget("Animation timeline",this);
+        animationDock->setObjectName("animationDock");
+        animationDock->setAllowedAreas(Qt::BottomDockWidgetArea);
+        animationDock->setFeatures(QDockWidget::DockWidgetClosable);
+        animationDock->setWidget(animationPanel);
+        addDockWidget(Qt::BottomDockWidgetArea,animationDock);
+        animationDock->hide();
+        auto *animationAction=animationDock->toggleViewAction();animationAction->setText("Animation");
+        animationAction->setIcon(style()->standardIcon(QStyle::SP_MediaPlay));
+        animationAction->setToolTip("Show or hide the animation timeline");
+        auto *animationMenu=menuBar()->addMenu("&Animation");animationMenu->addAction(animationAction);
+        auto *animatePlay=animationMenu->addAction("Play preview");
+        auto *animatePause=animationMenu->addAction("Pause preview");
+        auto *animateStop=animationMenu->addAction("Stop preview");
+        connect(animatePlay,&QAction::triggered,this,[this]{animationDock->show();animationPanel->play();});
+        connect(animatePause,&QAction::triggered,this,[this]{animationPanel->pause();});
+        connect(animateStop,&QAction::triggered,this,[this]{animationPanel->stop();});
+        commands->addAction(animationAction);commands->addAction(exportMotion);
+        auto *productionAction=animationMenu->addAction("Production Studio…");
+        productionAction->setObjectName("productionStudioAction");
+        connect(productionAction,&QAction::triggered,this,[this]{
+            if(!view->ready){QMessageBox::warning(this,"Production Studio","Graphics engine is not ready.");return;}
+            animationPanel->pause();openProductionEditor(this,captureProject(),[this](const auto &s,int ms,const auto &o,QString &error){return view->renderProductionScene(s,ms,o,error);});view->releaseProduction();
+        });
+        animationMenu->addSeparator();animationMenu->addAction(exportMotion);
+        auto *togglePreview=animationMenu->addAction("Play / pause preview");togglePreview->setShortcut(QKeySequence("Ctrl+Space"));
+        connect(togglePreview,&QAction::triggered,this,[this]{animationDock->show();if(animationPanel->playing())animationPanel->pause();else animationPanel->play();});
+        animationPanel->settingsChanged=[this]{queueHistoryCheckpoint();};
+        animationPanel->poseChanged=[this](AnimationSample sample){view->setAnimationSample(sample);};
+        animationPanel->exportRequested=[this]{exportAnimation();};
+        animationPanel->beginPreviewSession=[this]{return view->beginAnimationRender(captureProject());};
+        animationPanel->endPreviewSession=[this]{view->endAnimationRender();};
+        animationPanel->renderPreviewFrame=[this](const AnimationSettings &a,int frame){
+            RasterOptions opt;opt.size={480,270};opt.meshQuality=0;opt.antialias=true;
+            const auto sample=animationSample(a,frame);return view->renderExport(opt,nullptr,0,&sample,true).image;
+        };
+        animationPanel->timelineTargets=[this]{return makeTextMesh(view->text,view->font,view->geometry,false,MotionScope::Character).timelineTargets;};
+        auto *professionalTimeline=animationMenu->addAction("Professional timeline…");
+        connect(professionalTimeline,&QAction::triggered,this,[this]{animationDock->show();animationPanel->openProfessionalTimeline();});
+        connect(animationDock,&QDockWidget::visibilityChanged,this,[this](bool on){if(!on)animationPanel->stop();});
         selectInspector(2);
         statusBar()->showMessage("Development preview • OpenGL 3.3");
+        recoveryStatus=new QLabel("Recovery: ready");
+        recoveryStatus->setObjectName("recoveryStatus");
+        recoveryStatus->setToolTip("Automatic local recovery copies every 30 seconds for unsaved artwork.");
+        statusBar()->addPermanentWidget(recoveryStatus);
+        graphicsStatus=new QLabel("GPU: Initializing…");graphicsStatus->setObjectName("graphicsStatus");
+        statusBar()->addPermanentWidget(graphicsStatus);
         statusBar()->addPermanentWidget(new QLabel("Drag to rotate · Shift: fine · Ctrl+drag: move · Wheel: zoom"));
-        QTimer::singleShot(600,this,[this]{if(!view->ready)statusBar()->showMessage("Graphics initialization failed: "+view->failure);});
+        QTimer::singleShot(600,this,[this]{refreshGraphicsStatus();if(!view->ready)statusBar()->showMessage("Graphics initialization failed: "+view->failure);});
+        connect(view,&Viewport::geometryChanged,this,[this]{refreshGraphicsStatus();});
         initialProject=captureProject();
         setProjectIdentity(QString(),false);
         // The document contains more than text: drag gestures, colour and
@@ -2213,6 +3054,8 @@ public:
         // editable state for the title and always check synchronously before
         // a potentially destructive action.
         resetHistory();
+        recoveryTimer=new QTimer(this);recoveryTimer->setInterval(30000);
+        connect(recoveryTimer,&QTimer::timeout,this,[this]{autoRecovery(false);});recoveryTimer->start();
         qApp->installEventFilter(this);
         auto *dirtyTimer=new QTimer(this);dirtyTimer->setInterval(300);
         connect(dirtyTimer,&QTimer::timeout,this,[this]{
@@ -2724,7 +3567,7 @@ public:
             return fail("failed open or save changed active state");
         if(!openNative(copy,false)||encodeNativeProject(captureProject())!=updated||hasUnsavedChanges())return fail("copy reopen");
         // A new/imported design always gets its own native path. No attempt
-        // to save to an Xara source is allowed.
+        // Native save validation must never overwrite an unrelated export.
         if(saveNativeTo(path("source.x3d"),false))return fail("wrong file extension");
         qInfo()<<"Native project workspace passed: full editable round trip, render match, safe Save and Save As, dirty choices, New, corrupted-file protection and failed writes.";
         return true;
@@ -3505,6 +4348,597 @@ public:
         settle();
         if(!grab().save(path("shadow-workspace.png")))return fail("workspace evidence");
         qInfo()<<"Cast shadow QA passed: controls, undo/redo, transparency, direction, softness, zero opacity, board surfaces, tile continuity and project persistence."<<"Partial alpha pixels:"<<shadowPixels<<"Surface pixels:"<<changedPixels<<"Tile differences:"<<different;
+        return true;
+    }
+    bool checkAnimationWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Animation workspace QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        auto wait=[](int ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto state=[&]{return nativeProjectState(captureProject());};
+        if(!view->ready||!QDir().mkpath(folder)||animationDock->isVisible())return fail("graphics/default hidden timeline");
+        resize(1600,900);
+        auto p=captureProject();p.text="RBSB";p.geometry.runs.clear();TextStyleRun run;
+        run.start=0;run.length=p.text.size();run.family="DejaVu Sans";run.bold=true;
+        p.geometry.runs.push_back(run);p.geometry.quality=MeshQuality::Preview;
+        p.geometry.design.mode=DesignMode::Border;p.geometry.design.shape=DesignShape::RoundedRectangle;
+        p.geometry.design.colour=QColor("#d3a85a");p.geometry.depth=.18f;
+        p.look.front=QColor("#4d9ccb");p.look.back=QColor("#a84d37");p.look.finish=SurfaceFinish::Chrome;
+        p.angles=p.fitAngles=QVector3D(0,0,0);p.zoom=.7f;p.pan={};
+        p.lighting.reflection.enabled=true;p.lighting.shadows.enabled=true;
+        p.lighting.occlusion.enabled=true;QString error;
+        if(!makeTexturePreset(0,p.look.textures[0],error))return fail(error);
+        p.look.textures[0].enabled=true;applyNativeState(p);settle();resetHistory();
+        animationDock->show();settle();
+        auto *mode=animationPanel->findChild<QComboBox*>("animationMode");
+        auto *duration=animationPanel->findChild<QDoubleSpinBox*>("animationDuration");
+        auto *fps=animationPanel->findChild<QSpinBox*>("animationFPS");
+        auto *start=animationPanel->findChild<QSpinBox*>("animationStart");
+        auto *end=animationPanel->findChild<QSpinBox*>("animationEnd");
+        auto *speed=animationPanel->findChild<QSpinBox*>("animationSpeed");
+        auto *loop=animationPanel->findChild<QCheckBox*>("animationLoop");
+        auto *slider=animationPanel->findChild<QSlider*>("animationTimeline");
+        auto *play=animationPanel->findChild<QPushButton*>("animationPlay");
+        auto *pause=animationPanel->findChild<QPushButton*>("animationPause");
+        auto *stop=animationPanel->findChild<QPushButton*>("animationStop");
+        if(!mode||!duration||!fps||!start||!end||!speed||!loop||!slider||!play||!pause||!stop||
+           !animationDock->isVisible()||play->isEnabled()||!mode->isVisible())return fail("timeline controls");
+        RasterOptions opt;opt.size={640,360};opt.transparent=true;opt.fit=false;opt.meshQuality=0;
+        auto render=[&](){auto r=view->renderExport(opt);if(!r.error.isEmpty())qWarning()<<r.error;return r.image;};
+        const auto original=render();if(original.isNull())return fail("original frame");
+        const auto before=state();mode->setCurrentIndex(int(MotionMode::RotateY));settle();checkpointHistory();
+        const auto rotary=state();
+        if(!play->isEnabled()||slider->maximum()!=120||before==rotary)return fail("mode change");
+        stepHistory(-1);settle();if(state()!=before||mode->currentIndex()!=0)return fail("undo animation");
+        stepHistory(1);settle();if(state()!=rotary||mode->currentIndex()!=1)return fail("redo animation");
+        const auto h=history.size();const auto camera=view->angles();
+        slider->setValue(30);settle();const auto quarter=render();
+        if(quarter.isNull()||quarter==original||view->angles()!=camera||view->renderAngles()!=QVector3D(0,90,0)||
+           view->fitAngles()!=p.fitAngles||state()!=rotary||history.size()!=h)return fail("scrubbing changed design or missed pose");
+        if(!quarter.save(path("animation-quarter-turn.png")))return fail("quarter evidence");
+        slider->setValue(60);settle();const auto rear=render();
+        if(rear.isNull()||rear==quarter||rear==original||!rear.save(path("animation-rear.png")))return fail("rear render");
+        slider->setValue(30);settle();if(render()!=quarter)return fail("deterministic frame repeat");
+        slider->setValue(120);settle();if(render()!=original)return fail("360-degree loop endpoint");
+        stop->click();settle();if(animationPanel->previewing()||!view->motionOffset.isNull()||render()!=original)return fail("stop restores still");
+        // Real GUI playback on a slow software backend: elapsed time may skip
+        // frames but must advance, pause and eventually finish accurately.
+        mode->setCurrentIndex(int(MotionMode::SwingY));settle();
+        if(start->value()!=-45||end->value()!=45)return fail("swing defaults");
+        start->setValue(-30);end->setValue(70);duration->setValue(2.0);fps->setValue(24);speed->setValue(100);
+        loop->setChecked(true);settle();checkpointHistory();const auto swingState=state();
+        slider->setValue(24);settle();
+        if(view->renderAngles()!=QVector3D(0,70,0)||!grab().save(path("animation-workspace.png")))return fail("swing midpoint/workspace");
+        const auto file=path("animation-saved.rbsb3d");
+        if(!saveNativeTo(file,false)||hasUnsavedChanges())return fail("save during scrub");
+        play->click();wait(220);pause->click();settle();
+        if(animationPanel->playing()||!animationPanel->previewing()||pause->isEnabled())return fail("pause");
+        const int paused=animationPanel->frame();const auto pausedPose=view->renderAngles();
+        wait(120);if(animationPanel->frame()!=paused||view->renderAngles()!=pausedPose||state()!=swingState||hasUnsavedChanges())
+            return fail("paused playback changes project");
+        stop->click();loop->setChecked(false);duration->setValue(.25);fps->setValue(24);speed->setValue(200);
+        settle();checkpointHistory();play->click();wait(1000);settle();
+        if(animationPanel->playing()||animationPanel->frame()!=6||!animationPanel->previewing()||
+           view->renderAngles()!=QVector3D(0,-30,0))return fail("non-loop completion");
+        animationDock->hide();settle();if(animationPanel->previewing()||!view->motionOffset.isNull())return fail("hide stops preview");
+        if(!openNative(file,false))return fail("reopen motion");settle();
+        if(state()!=swingState||animationPanel->playing()||animationPanel->previewing()||!animationDock->isVisible()||
+           slider->maximum()!=48||start->value()!=-30||end->value()!=70)return fail("portable motion state");
+        startNewProject();settle();
+        if(!(animationPanel->settings()==AnimationSettings{})||!view->motionOffset.isNull())return fail("new project resets animation");
+        qInfo()<<"Animation workspace QA passed: real frame rendering with texture, lights, frame, shadow, reflection and AO; deterministic scrub, controls, undo/redo, playback, pause, stop, hide, portable save and new.";
+        return true;
+    }
+    bool checkProductionWorkspace(const QString &folder){
+        auto fail=[&](const QString &why){view->releaseProduction();qCritical()<<"Production smoke:" <<why;return false;};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics/output");
+        const auto original=nativeProjectState(captureProject());NativeProject source;
+        source.font=QFont("DejaVu Sans",12,QFont::Bold);setProductionText(source,"RBSB");
+        source.geometry.quality=MeshQuality::Preview;source.geometry.bevelWidth=.012f;
+        source.angles=source.fitAngles={0,0,0};
+        auto p=newProduction(source);p.fps=8;p.scenes[0].durationMs=1000;
+        auto &s=p.scenes[0];
+        QString error;SvgShape shape;
+        if(!parseSvgShape("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 50'><rect width='100' height='50'/></svg>","Panel",shape,error))return fail(error);
+        auto board=[&](QColor colour,int z){
+            ProductionLayer l;l.name="Panel";l.art=source;setProductionText(l.art,{});
+            l.art.geometry.design.mode=DesignMode::Board;l.art.geometry.design.customShape=shape;l.art.geometry.design.useCustomShape=true;
+            l.art.geometry.design.colour=colour;l.art.geometry.design.finish=int(SurfaceFinish::Matte);l.transform.z=z;return l;
+        };
+        s.layers={board(QColor("#ff2020"),0),board(QColor("#2020ff"),70)};s.touch();
+        RasterOptions o;o.size={640,360};o.meshQuality=0;
+        const ProductionSceneRenderer renderer=[this](const auto &scene,int at,const auto &options,QString &why){return view->renderProductionScene(scene,at,options,why);};
+        auto render=[&]{return renderer(p.scenes[0],0,o,error);};
+        auto blue=render();if(blue.isNull())return fail(error);
+        auto &a=p.scenes[0];a.layers[0].transform.z=120;
+        auto red=render();if(red.isNull())return fail(error);
+        const auto b=blue.pixelColor(320,180),r=red.pixelColor(320,180);
+        if(!(b.blue()>b.red()+20&&r.red()>r.blue()+20))return fail(QString("shared depth: %1 vs %2").arg(b.name(),r.name()));
+        a.layers[0].visible=false;auto hidden=render();if(hidden!=blue)return fail("hidden layer altered other layer");
+        a.layers[0].visible=true;a.layers[0].transform.x=-55;a.layers[0].transform.z=50;
+        a.layers[1].transform.x=45;a.layers[1].transform.z=0;
+        ProductionLayer title;title.name="Text";title.art=source;title.transform={0,10,100,75,75,100,0,0,0};a.layers.append(title);a.touch();
+        a.environment.angles=a.environment.fitAngles={8,-12,0};a.environment.lighting.shadows.enabled=true;a.environment.lighting.occlusion.enabled=true;
+        auto composite=render();if(composite.isNull()||!composite.save(QDir(folder).filePath("layered-scene.png")))return fail(error);
+        // Animate the selected layer without changing other objects, then the shared camera.
+        auto animated=a;animated.layers.last().art.animation.mode=MotionMode::RotateY;
+        animated.layers.last().art.animation.durationMs=1000;animated.layers.last().art.animation.fps=8;
+        const auto rotating=renderer(animated,250,o,error);
+        if(rotating.isNull()||rotating==composite)return fail("layer motion: "+error);
+        animated.environment.animation.mode=MotionMode::SwingY;animated.environment.animation.startAngle=-35;animated.environment.animation.endAngle=35;
+        const auto cameraMotion=renderer(animated,250,o,error);
+        if(cameraMotion.isNull()||cameraMotion==rotating)return fail("scene camera motion: "+error);
+        auto next=newProductionScene(source,"Scene 2");next.durationMs=1000;title.art.look.front=Qt::yellow;title.transform.x=50;title.art.animation.mode=MotionMode::SwingY;title.art.animation.durationMs=1000;next.layers.append(title);
+        a.transition=SceneTransition::Crossfade;a.transitionMs=500;p.scenes.append(next);
+        const auto filename=QDir(folder).filePath("sample.rbsbshow");Production restored;
+        if(!saveProduction(filename,p,error)||!loadProduction(filename,restored,error)||encodeProduction(restored)!=encodeProduction(p))return fail("save/reopen: "+error);
+        auto blend=renderProductionFrame(restored,6,o,renderer,error);if(blend.isNull()||!blend.save(QDir(folder).filePath("crossfade.png")))return fail(error);
+        AnimationExportOptions opt;opt.format=AnimationFormat::PNGSequence;opt.raster=o;opt.raster.size={320,180};
+        const auto settings=productionExportSettings(restored);
+        if(!writeAnimation(QDir(folder).filePath("frames"),settings,opt,[&](int frame,QString &e){return renderProductionFrame(restored,frame,opt.raster,renderer,e);},{},error))return fail("export: "+error);
+        opt.format=AnimationFormat::MP4;
+        if(!writeAnimation(QDir(folder).filePath("production.mp4"),settings,opt,[&](int frame,QString &e){return renderProductionFrame(restored,frame,opt.raster,renderer,e);},{},error))return fail("MP4 export: "+error);
+        if(productionEditorTest(this,source,renderer,folder))return fail("widget controls");
+        view->releaseProduction();
+        if(nativeProjectState(captureProject())!=original)return fail("designer state changed");
+        qInfo()<<"Production smoke: shared-depth XYZ layers, independent materials, hidden layer, SVG, text, save/reopen, transition, export and controls passed.";return true;
+    }
+    bool checkTimelineWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Professional timeline QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output");
+        auto path=[&](QString name){return QDir(folder).filePath(name);};
+        auto state=[&]{return nativeProjectState(captureProject());};
+        resize(1600,960);auto p=captureProject();p.font=QFont("DejaVu Sans",12,QFont::Bold);p.text="AB CD\nEF GH";
+        p.geometry=MeshOptions{};p.geometry.quality=MeshQuality::Preview;p.geometry.depth=.1f;p.geometry.design.mode=DesignMode::Board;
+        p.geometry.design.shape=DesignShape::RoundedRectangle;p.geometry.design.padding=40;
+        p.angles=p.fitAngles={8,-12,0};p.pan={};p.zoom=1;p.lighting=defaultLighting();
+        p.lighting.shadows.enabled=true;p.lighting.occlusion.enabled=true;p.lighting.reflection.enabled=true;
+        auto mesh=makeTextMesh(p.text,p.font,p.geometry,false,MotionScope::Character);
+        if(mesh.timelineTargets.characters!=QStringList{"A","B","C","D","E","F","G","H"}||mesh.timelineTargets.words!=QStringList{"AB","CD","EF","GH"}||
+            mesh.timelineTargets.lines!=QStringList{"AB CD","EF GH"}||!mesh.timelineTargets.support)return fail("mixed hierarchy labels");
+        QVector3D sharedPivot;bool matched=false;
+        for(const auto &b:mesh.batches)if(b.motionGroup==2){if(b.motionWord!=1||b.motionLine!=0)return fail("mixed word/line mapping");sharedPivot=b.wordPivot;matched=true;}
+        if(!matched)return fail("character mapping missing");
+        for(const auto &b:mesh.batches)if(b.motionGroup==3&&b.wordPivot!=sharedPivot)return fail("word pivot coherence");
+        p.animation=AnimationSettings{};p.animation.mode=MotionMode::Timeline;p.animation.durationMs=1000;p.animation.fps=6;p.animation.loop=false;
+        auto add=[&](TrackTarget target,int index,MotionKey first,MotionKey end){
+            TimelineTrack t;t.target=target;t.index=index;TimelineKey a,b;a.pose=first;b.pose=end;a.easing=TrackEase::Smooth;t.keys={a,b};p.animation.tracks.append(t);
+        };
+        add(TrackTarget::Character,0,{0,0,0,100,0,0,0,0},{1000,0,0,100,0,0,0,100});
+        add(TrackTarget::Word,1,{0,0,0,100,0,0,0,100},{1000,24,0,100,0,30,0,100});
+        add(TrackTarget::Line,1,{0,0,0,100,0,0,0,100},{1000,0,-12,100,0,0,-10,100});
+        add(TrackTarget::Support,0,{0,0,0,100,0,0,0,100},{1000,0,0,100,0,-18,0,100});
+        add(TrackTarget::Camera,0,{0,0,0,100,0,0,0,100},{1000,-10,0,105,0,8,0,100});
+        add(TrackTarget::Light,0,{0,0,0,100,0,0,0,100},{1000,0,0,100,15,60,0,100});
+        p.animation.tracks.last().keys.first().intensity=65;p.animation.tracks.last().keys.last().intensity=100;p.animation.tracks.last().keys.last().colour=QColor("#90cbff");
+        if(!validAnimation(p.animation))return fail("fixture validation");
+        applyNativeState(p);animationDock->show();settle();resetHistory();const auto original=state();
+        RasterOptions opt;opt.size={480,270};opt.meshQuality=0;opt.transparent=true;
+        auto render=[&](int frame){animationPanel->seek(frame);settle();const auto r=view->renderExport(opt);if(!r.error.isEmpty())qWarning()<<r.error;return r.image;};
+        const auto a=render(0),b=render(3),c=render(6);
+        if(a.isNull()||b.isNull()||c.isNull()||a==b||b==c||b!=render(3)||state()!=original||
+           !a.save(path("timeline-start.png"))||!b.save(path("timeline-middle.png"))||!c.save(path("timeline-end.png")))return fail("deterministic actual timeline frame rendering");
+        const auto native=path("multi-track.rbsb3d");
+        if(!saveNativeTo(native,false)||!openNative(native,false)||state()!=original)return fail("portable timeline document");
+        // Modal 3D library preview must render using an isolated frozen artwork session.
+        bool gallery=false;const auto galleryStart=view->renderCounters();
+        QTimer::singleShot(600,this,[&]{if(auto *d=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+            gallery=d->objectName()=="animationLibraryDialog"&&view->renderCounters().animationFrames>galleryStart.animationFrames&&d->grab().save(path("real-3d-library.png"));d->reject();
+        }});
+        auto *browse=animationPanel->findChild<QPushButton*>("animationLibrary");if(!browse)return fail("library button");browse->click();
+        if(!gallery||state()!=original)return fail("actual library rendering or document isolation");
+        // Exercise actual draggable diamond and keyframe editor, then atomic apply.
+        bool editor=false;const auto beforeEditor=view->renderCounters();
+        QTimer::singleShot(650,this,[&]{
+            auto *d=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!d)return;
+            auto *canvas=d->findChild<QWidget*>("timelineCanvas");auto *label=d->findChild<QLabel*>("timelinePreview");
+            auto *time=d->findChild<QSpinBox*>("timelineKeyTime");auto *apply=d->findChild<QPushButton*>("timelineApply");
+            if(!canvas||!label||!time||!apply){d->reject();return;}
+            const QPointF from(canvas->width()-30,48),to(205+(canvas->width()-205-30)*.8,48);
+            auto send=[&](QEvent::Type type,QPointF point,Qt::MouseButton button,Qt::MouseButtons buttons){
+                QMouseEvent e(type,point,QPointF(canvas->mapToGlobal(point.toPoint())),button,buttons,Qt::NoModifier);QApplication::sendEvent(canvas,&e);
+            };
+            send(QEvent::MouseButtonPress,from,Qt::LeftButton,Qt::LeftButton);send(QEvent::MouseMove,to,Qt::NoButton,Qt::LeftButton);send(QEvent::MouseButtonRelease,to,Qt::LeftButton,Qt::NoButton);
+            editor=d->objectName()=="timelineEditorDialog"&&std::abs(time->value()-800)<=2&&view->renderCounters().animationFrames>beforeEditor.animationFrames&&d->grab().save(path("professional-timeline.png"));
+            if(editor)apply->click();else d->reject();
+        });
+        animationPanel->openProfessionalTimeline();settle();checkpointHistory();
+        if(!editor||std::abs(animationPanel->settings().tracks[0].keys.last().pose.time-800)>2||state()==original)return fail("visual key drag/apply");
+        const auto changed=state();stepHistory(-1);settle();if(state()!=original)return fail("timeline undo");stepHistory(1);settle();if(state()!=changed)return fail("timeline redo");
+        const auto clip=animationPanel->settings();AnimationExportOptions options;options.raster=opt;options.format=AnimationFormat::PNGSequence;QString error;
+        const auto before=view->renderCounters();const auto frames=path("timeline-frames");
+        if(!renderAnimationTo(frames,clip,options,{},error)||QDir(frames).entryList({"*.png"},QDir::Files).size()!=animationExportFrames(clip))return fail("timeline PNG export "+error);
+        const auto after=view->renderCounters();if(after.animationUploads!=before.animationUploads+1||after.animationFrames-before.animationFrames!=quint64(animationExportFrames(clip))||state()!=changed)return fail("timeline cache/export isolation");
+        qInfo()<<"Professional timeline QA passed: mixed character/word/line hierarchy, board, camera, light, deterministic image frames, 3D gallery, draggable keys, undo/redo, native save and one-mesh PNG export.";
+        return true;
+    }
+    bool checkAnimationStudioWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Animation studio QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output");
+        const QFont f("DejaVu Sans",12,QFont::Bold);MeshOptions mesh;mesh.quality=MeshQuality::Preview;
+        for(const auto scope:{MotionScope::Character,MotionScope::Word,MotionScope::Line}){
+            const auto g=makeTextMesh("AB CD\nEF",f,mesh,false,scope);
+            const int expected=scope==MotionScope::Character?6:scope==MotionScope::Word?3:2;
+            if(g.motionGroups!=expected||g.vertices.empty())return fail("logical mesh groups");
+            for(const auto &b:g.batches)if(b.motionGroup<0||b.motionGroup>=expected||!std::isfinite(b.motionPivot.x()))return fail("group pivot");
+        }
+        resize(1600,960);auto p=captureProject();p.text="AB CD\nEF";p.font=f;p.geometry=mesh;
+        p.angles=p.fitAngles={0,0,0};p.pan={};p.zoom=1;p.lighting=defaultLighting();p.backdrop=BackgroundSettings{};
+        p.animation.mode=MotionMode::Typewriter;p.animation.scope=MotionScope::Character;p.animation.durationMs=1000;
+        p.animation.fps=6;p.animation.loop=false;applyNativeState(p);animationDock->show();settle();resetHistory();
+        auto path=[&](QString name){return QDir(folder).filePath(name);};
+        auto state=[&]{return nativeProjectState(captureProject());};
+        auto saved=state();
+        RasterOptions o;o.size={320,180};o.fit=true;o.transparent=true;o.meshQuality=0;
+        auto frame=[&](int n){animationPanel->seek(n);settle();auto r=view->renderExport(o);if(!r.error.isEmpty())qWarning()<<r.error;return r.image;};
+        auto count=[](const QImage &img){int pixels=0;for(int y=0;y<img.height();++y)for(int x=0;x<img.width();++x)if(qAlpha(img.pixel(x,y))>32)++pixels;return pixels;};
+        auto first=frame(0),middle=frame(3),last=frame(6);
+        if(first.isNull()||middle.isNull()||last.isNull()||count(first)!=0||count(middle)<100||count(last)<=count(middle))return fail("actual character reveal pixels");
+        if(!middle.save(path("typewriter-middle.png"))||!last.save(path("typewriter-final.png"))||saved!=state())return fail("preview persistence");
+        const auto project=path("typewriter.rbsb3d");
+        if(!saveNativeTo(project,false)||!openNative(project,false)||state()!=saved)return fail("studio portable project");
+        // Searchable gallery opens without altering the editable document.
+        auto *browse=animationPanel->findChild<QPushButton*>("animationLibrary");if(!browse)return fail("library control");
+        bool gallery=false;QTimer::singleShot(200,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog)return;gallery=dialog->objectName()=="animationLibraryDialog"&&dialog->grab().save(path("animation-library.png"));dialog->reject();
+        });browse->click();if(!gallery||state()!=saved)return fail("gallery preview");
+        // Render real moving words above a board with all three depth effects.
+        p.animation.mode=MotionMode::Wave;p.animation.scope=MotionScope::Word;p.animation.loop=true;
+        p.geometry.design.mode=DesignMode::Board;p.lighting.shadows.enabled=true;p.lighting.occlusion.enabled=true;p.lighting.reflection.enabled=true;
+        applyNativeState(p);settle();saved=state();o.transparent=false;
+        auto a=frame(0),b=frame(2);
+        if(a.isNull()||b.isNull()||a==b||state()!=saved||!b.save(path("word-wave.png")))return fail("word animation with scene effects");
+        AnimationExportOptions opts;opts.raster=o;opts.format=AnimationFormat::PNGSequence;QString error;
+        const auto counters=view->renderCounters();
+        if(!renderAnimationTo(path("word-wave-frames"),p.animation,opts,{},error))return fail("studio sequence "+error);
+        const auto after=view->renderCounters();
+        if(after.animationUploads!=counters.animationUploads+1||after.animationFrames-counters.animationFrames!=quint64(animationExportFrames(p.animation))||state()!=saved)return fail("group mesh reused during export");
+        qInfo()<<"Animation studio QA: logical groups, live reveal, project persistence, library, moving word effects and PNG sequence passed.";
+        return true;
+    }
+    bool checkAnimationExportWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Animation export QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto state=[&]{return nativeProjectState(captureProject());};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output");
+        resize(1700,1000);
+        auto p=captureProject();p.text="RBSB 3D MAKER\nNEW HORIZONS\nCreate. Explore. Imagine.\nYour next great design starts here.";
+        p.geometry.design=DesignSettings{};p.geometry.runs.clear();p.font=QFont("DejaVu Sans",12,QFont::Bold);
+        const auto lines=p.text.split('\n');int offset=0;
+        for(int i=0;i<lines.size();++i){
+            p.geometry.runs.push_back({offset,int(lines[i].size()),p.font.family(),i==0?100:i==1?65:42,true,false});
+            offset+=lines[i].size()+1;
+        }
+        p.geometry.quality=MeshQuality::Preview;p.geometry.depth=.045f;p.geometry.bevelWidth=.008f;
+        p.angles=p.fitAngles={0,0,0};p.pan={};p.zoom=1;
+        p.look.front=QColor("#76d6e4");p.look.sides=QColor("#306079");p.look.bevel=QColor("#a1dfeb");
+        p.look.background=QColor("#080d17");p.look.finish=SurfaceFinish::SatinMetal;
+        p.backdrop.mode=BackgroundMode::Radial;p.backdrop.secondary=QColor("#1a3148");
+        p.lighting=defaultLighting();p.animation=AnimationSettings{};
+        applyNativeState(p);settle();resetHistory();animationDock->show();settle();
+        auto *templates=animationPanel->findChild<QComboBox*>("animationPresets");
+        auto *timeline=animationPanel->findChild<QSlider*>("animationTimeline");
+        auto *first=animationPanel->findChild<QPushButton*>("animationFirst");
+        auto *last=animationPanel->findChild<QPushButton*>("animationLast");
+        auto *exportButton=animationPanel->findChild<QPushButton*>("animationExport");
+        auto *duration=animationPanel->findChild<QDoubleSpinBox*>("animationDuration");
+        auto *fps=animationPanel->findChild<QSpinBox*>("animationFPS");
+        auto *strength=animationPanel->findChild<QSpinBox*>("animationStrength");
+        auto *ease=animationPanel->findChild<QComboBox*>("animationEasing");
+        if(!templates||!timeline||!first||!last||!exportButton||!duration||!fps||!strength||!ease||templates->count()!=animationPresets().size()+1)
+            return fail("new template and transport controls");
+        const auto before=state();const int preset=templates->findText("Perspective title crawl");
+        if(preset<=0)return fail("crawl template");
+        templates->setCurrentIndex(preset);QMetaObject::invokeMethod(templates,"activated",Qt::DirectConnection,Q_ARG(int,preset));settle();checkpointHistory();
+        const auto chosen=state();
+        if(chosen==before||animationPanel->settings().mode!=MotionMode::PerspectiveCrawl||!exportButton->isEnabled()||
+           view->text!=p.text||view->angles()!=p.angles||!strength->isEnabled())return fail("template applies motion only");
+        stepHistory(-1);settle();if(state()!=before)return fail("template undo");
+        stepHistory(1);settle();if(state()!=chosen)return fail("template redo");
+        last->click();settle();if(animationPanel->frame()!=animationIntervals(animationPanel->settings()))return fail("jump last");
+        first->click();settle();if(animationPanel->frame()!=0||!animationPanel->previewing())return fail("jump first");
+        RasterOptions preview;preview.size={640,360};preview.transparent=true;preview.fit=true;preview.meshQuality=0;
+        auto measure=[](const QImage &img){
+            qint64 pixels=0,ys=0;
+            for(int y=0;y<img.height();y+=2)for(int x=0;x<img.width();x+=2){
+                if(qAlpha(img.pixel(x,y))>127){++pixels;ys+=y;}
+            }
+            return QPointF(double(pixels),pixels?double(ys)/pixels:0);
+        };
+        timeline->setValue(120);settle();const auto early=view->renderExport(preview).image;
+        timeline->setValue(240);settle();const auto later=view->renderExport(preview).image;
+        const auto a=measure(early),b=measure(later);
+        if(early.isNull()||later.isNull()||a.x()<100||b.x()<40||a.x()<=b.x()||a.y()<=b.y()||
+           view->angles()!=p.angles||state()!=chosen)return fail("real perspective crawl must rise and recede");
+        if(!early.save(path("crawl-early.png"))||!later.save(path("crawl-later.png")))return fail("crawl evidence");
+        timeline->setValue(180);settle();if(!grab().save(path("animation-templates-workspace.png")))return fail("workspace evidence");
+        const auto file=path("opening-title.rbsb3d");
+        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=chosen||animationPanel->previewing())return fail("portable crawl preset");
+        // Use a short cycle to exercise actual encoders without producing a
+        // giant CI artifact. Preview speed intentionally differs from FPS.
+        duration->setValue(1);fps->setValue(6);settle();checkpointHistory();
+        const auto clip=animationPanel->settings();const auto clipState=state();
+        timeline->setValue(3);settle();const auto previewSample=view->motionSample;
+        AnimationExportDialog optionsDialog(this,clip);optionsDialog.show();settle();
+        if(!optionsDialog.grab().save(path("animation-export-dialog.png")))return fail("export dialog evidence");
+        optionsDialog.close();settle();
+        const auto ffprobe=QStandardPaths::findExecutable("ffprobe");if(ffprobe.isEmpty())return fail("FFprobe missing");
+        auto checkVideo=[&](const QString &output){
+            QProcess probe;probe.start(ffprobe,{"-v","error","-count_frames","-select_streams","v:0","-show_entries","stream=width,height,nb_read_frames","-of","json",output});
+            if(!probe.waitForStarted(5000)||!probe.waitForFinished(30000)||probe.exitCode()!=0)return false;
+            const auto streams=QJsonDocument::fromJson(probe.readAllStandardOutput()).object().value("streams").toArray();
+            if(streams.size()!=1)return false;
+            const auto stream=streams[0].toObject();
+            return stream.value("width").toInt()==320&&stream.value("height").toInt()==180&&
+                stream.value("nb_read_frames").toString().toInt()==animationExportFrames(clip);
+        };
+        QString error;AnimationExportOptions o;o.raster.size={320,180};o.raster.meshQuality=0;
+        for(auto f:{AnimationFormat::MP4,AnimationFormat::WebM,AnimationFormat::GIF}){
+            o.format=f;const auto output=path("title-crawl."+animationExtension(f));
+            const auto counters=view->renderCounters();
+            if(!renderAnimationTo(output,clip,o,{},error)||!checkVideo(output))return fail("encoded "+animationExtension(f)+": "+error);
+            const auto after=view->renderCounters();
+            if(after.animationUploads!=counters.animationUploads+1||after.animationFrames-counters.animationFrames!=quint64(animationExportFrames(clip)))
+                return fail("video export did not reuse one clip mesh");
+        }
+        o.format=AnimationFormat::PNGSequence;o.raster.transparent=true;
+        const auto frames=path("png-frames");
+        const auto pngStart=view->renderCounters();
+        if(!renderAnimationTo(frames,clip,o,{},error)||QDir(frames).entryList({"*.png"},QDir::Files).size()!=animationExportFrames(clip))
+            return fail("PNG frame sequence: "+error);
+        const auto pngEnd=view->renderCounters();
+        if(pngEnd.animationUploads!=pngStart.animationUploads+1||pngEnd.animationFrames-pngStart.animationFrames!=quint64(animationExportFrames(clip)))
+            return fail("PNG sequence did not reuse one clip mesh");
+        const QImage middle(QDir(frames).filePath("frame-000004.png"));
+        if(middle.size()!=o.raster.size||!middle.hasAlphaChannel()||qAlpha(middle.pixel(0,0))!=0||measure(middle).x()<40)
+            return fail("transparent rendered PNG sequence");
+        const auto cancelled=path("cancelled-frames");
+        if(renderAnimationTo(cancelled,clip,o,[](int n,int,const QString &){return n<1;},error)||QFileInfo::exists(cancelled)||error!="Export cancelled.")
+            return fail("cancelled PNG sequence leaves no target");
+        o.format=AnimationFormat::MP4;o.raster.transparent=false;
+        const auto previous=path("preserved.mp4");QFile sentinel(previous);
+        if(!sentinel.open(QIODevice::WriteOnly)||sentinel.write("previous")!=8)return fail("sentinel");sentinel.close();
+        if(renderAnimationTo(previous,clip,o,[](int n,int,const QString &){return n<1;},error)||error!="Export cancelled."||
+           !sentinel.open(QIODevice::ReadOnly)||sentinel.readAll()!="previous")return fail("cancelled video preserves existing output");
+        sentinel.close();QFile::remove(previous);
+        if(state()!=clipState||animationPanel->frame()!=3||view->motionSample.angles!=previewSample.angles||
+           view->motionSample.x!=previewSample.x||view->motionSample.y!=previewSample.y||view->motionSample.scale!=previewSample.scale)
+            return fail("export mutated document or preview");
+        qInfo()<<"Animation export workspace QA passed: native templates, real receding title crawl, first/last, undo/redo, portable projects, MP4/WebM/GIF frame counts, transparent PNG sequence, cancellation and preview preservation.";
+        return true;
+    }
+    bool checkLetteringWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Lettering transformations QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto state=[&]{return nativeProjectState(captureProject());};
+        if(!view->ready||!QDir().mkpath(folder))return fail("workspace");
+        resize(1700,960);auto p=captureProject();p.text="RBSB\nRespect Between Solid Brothers";
+        p.font=QFont("DejaVu Sans",12,QFont::Bold);p.geometry=MeshOptions{};
+        p.geometry.quality=MeshQuality::Preview;p.geometry.depth=.1f;p.geometry.profile=2;p.geometry.bevelWidth=.008f;
+        p.geometry.runs={{0,4,p.font.family(),100,true,false},{5,int(p.text.size())-5,p.font.family(),19,true,false}};
+        p.geometry.design.mode=DesignMode::Board;p.geometry.design.useCustomShape=true;
+        p.geometry.design.svgSize={180,170,false,false,0,0,13};
+        QString error;bool found=false;
+        for(int i=0;i<svgArtworkLibrary().size();++i)if(svgArtworkLibrary()[i].name=="Arrowhead Sign"){
+            found=loadSvgArtwork(i,p.geometry.design.customShape,error);break;
+        }
+        if(!found)return fail(error);
+        p.angles=p.fitAngles={0,-10,0};p.zoom=.95f;p.pan={};p.animation=AnimationSettings{};
+        applyNativeState(p);selectInspector(9);settle();resetHistory();
+        if(letterRotation->value()!=0||letterWidth->value()!=100||letterHeight->value()!=100||!letterMatchSvg->isEnabled())return fail("default controls");
+        RasterOptions opt;opt.size={1440,810};opt.transparent=true;opt.meshQuality=int(MeshQuality::High);
+        const auto before=state();auto baseline=view->renderExport(opt).image;
+        if(baseline.isNull()||!baseline.save(path("lettering-before.png")))return fail("baseline");
+        letterMatchSvg->click();settle();checkpointHistory();
+        if(letterRotation->value()!=13||view->geometry.lettering.rotation!=13||!(view->geometry.design.svgSize==p.geometry.design.svgSize))return fail("match SVG");
+        const auto matched=state();auto aligned=view->renderExport(opt).image;
+        if(aligned.isNull()||aligned==baseline||!aligned.save(path("lettering-matched.png")))return fail("matched rendering");
+        stepHistory(-1);settle();if(state()!=before||letterRotation->value()!=0)return fail("undo matching");
+        stepHistory(1);settle();if(state()!=matched||letterRotation->value()!=13)return fail("redo matching");
+        svgRotation->setValue(18);settle();checkpointHistory();
+        if(letterRotation->value()!=13)return fail("SVG rotation must remain independent");
+        svgRotation->setValue(13);settle();checkpointHistory();
+        letterWidth->setValue(80);letterHeight->setValue(90);letterX->setValue(-5);letterY->setValue(4);
+        settle();checkpointHistory();
+        if(!(view->geometry.lettering==LetteringTransform{80,90,-5,4,13,false})||!(view->geometry.design.svgSize==p.geometry.design.svgSize))
+            return fail("independent axis and position controls");
+        letterLock->setChecked(true);settle();checkpointHistory();
+        if(letterHeight->value()!=80)return fail("lock original proportions");
+        letterHeight->setValue(85);settle();checkpointHistory();
+        if(letterWidth->value()!=85)return fail("linked resize");
+        letterLock->setChecked(false);letterWidth->setValue(80);letterHeight->setValue(90);settle();checkpointHistory();
+        // The actual mouse hit test must follow the rotated caret, not just
+        // show an overlay at the pre-transform position.
+        cursorAction->setChecked(true);settle();const int begin=p.text.indexOf("Between"),end=begin+7;
+        const auto from=view->cursorScreenPosition(begin),to=view->cursorScreenPosition(end);
+        if(!QRectF(view->rect()).contains(from)||!QRectF(view->rect()).contains(to)||QLineF(from,to).length()<10)return fail("rotated cursor position");
+        auto mouse=[&](QEvent::Type type,QPointF pos,Qt::MouseButton button,Qt::MouseButtons buttons){
+            QMouseEvent e(type,pos,QPointF(view->mapToGlobal(pos.toPoint())),button,buttons,Qt::NoModifier);QApplication::sendEvent(view,&e);
+        };
+        mouse(QEvent::MouseButtonPress,from,Qt::LeftButton,Qt::LeftButton);mouse(QEvent::MouseMove,to,Qt::NoButton,Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,to,Qt::LeftButton,Qt::NoButton);settle();
+        if(edit->textCursor().selectedText()!="Between")return fail("rotated cursor selection");
+        if(!grab().save(path("lettering-selected-workspace.png")))return fail("workspace capture");
+        cursorAction->setChecked(false);settle();const auto transformed=state();
+        const auto file=path("lettering-transformed.rbsb3d");
+        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=transformed||letterRotation->value()!=13||letterWidth->value()!=80)
+            return fail("saved transform round trip");
+        opt.size={3840,2160};opt.meshQuality=int(MeshQuality::Ultra);auto ultra=view->renderExport(opt);
+        if(ultra.image.isNull()||ultra.quality!=MeshQuality::Ultra||!ultra.image.save(path("lettering-4k.png")))return fail("Ultra image export: "+ultra.error);
+        auto geometry=view->geometry;geometry.quality=MeshQuality::High;ModelExportOptions modelOpt;modelOpt.format=ModelFormat::OBJ;
+        ExportModel model;const auto mesh=makeTextMesh(view->text,view->font,geometry);
+        if(!prepareExportModel(mesh,geometry,view->look(),modelOpt,model,error)||!writeExportModel(model,modelOpt,path("lettering.obj"),error))
+            return fail("transformed model export: "+error);
+        auto frozen=captureProject();frozen.animation.mode=MotionMode::RotateZ;frozen.animation.durationMs=250;frozen.animation.fps=8;
+        if(!view->beginAnimationRender(frozen))return fail("animation render session");
+        AnimationExportOptions clip;clip.format=AnimationFormat::PNGSequence;clip.raster=opt;clip.raster.size={480,270};clip.raster.meshQuality=int(MeshQuality::Preview);
+        const bool written=writeAnimation(path("lettering-frames"),frozen.animation,clip,[&](int frame,QString &why){
+            const auto sample=animationSample(frozen.animation,frame);const auto r=view->renderExport(clip.raster,nullptr,0,&sample);why=r.error;return r.image;
+        },{},error);
+        view->endAnimationRender();
+        if(!written||state()!=transformed)return fail("animation export: "+error);
+        letterReset->click();settle();checkpointHistory();
+        if(!(view->geometry.lettering==LetteringTransform{})||letterRotation->value()!=0||letterWidth->value()!=100||
+           !(view->geometry.design.svgSize==p.geometry.design.svgSize))return fail("reset only lettering");
+        stepHistory(-1);settle();if(state()!=transformed)return fail("undo reset");
+        setDesignMode(DesignMode::Text,true);settle();
+        if(letterMatchSvg->isEnabled()||letterRotation->value()!=13)return fail("text-only controls retain transform");
+        startNewProject();settle();if(!(view->geometry.lettering==LetteringTransform{}))return fail("new project reset");
+        qInfo()<<"Lettering transformations workspace passed: match/copy rotation, independent dimensions, positions, lock, undo/redo, cursor selection, saved project, Ultra 4K raster, OBJ model and PNG sequence.";
+        return true;
+    }
+    bool checkSvgSizingWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"SVG sizing workspace QA failed:"<<why;return false;};
+        auto settle=[](){QApplication::sendPostedEvents();QApplication::processEvents();QApplication::processEvents();};
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto state=[&]{return nativeProjectState(captureProject());};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics or output");
+        resize(1700,960);auto p=captureProject();p.text="RBSB\nRespect Between Solid Brothers";
+        p.font=QFont("DejaVu Sans",12,QFont::Bold);p.geometry.runs.clear();
+        p.geometry.runs={{0,4,p.font.family(),100,true,false},{5,int(p.text.size())-5,p.font.family(),19,true,false}};
+        p.geometry.tracking=103;p.geometry.lineSpacing=84;p.geometry.quality=MeshQuality::Preview;
+        p.geometry.depth=.16f;p.geometry.bevelWidth=.015f;p.geometry.profile=2;
+        p.geometry.design=DesignSettings{};p.angles={0,-10,0};p.fitAngles=p.angles;p.zoom=.95f;
+        applyNativeState(p);selectInspector(9);settle();resetHistory();
+        if(svgSizeControls->isVisible())return fail("unavailable controls visible");
+        SvgShape arrow;QString error;const auto &catalog=svgArtworkLibrary();int index=-1;
+        for(int i=0;i<catalog.size();++i)if(catalog[i].name=="Arrowhead Sign"){index=i;break;}
+        if(index<0||!loadSvgArtwork(index,arrow,error)||!applySvgAsset(arrow))return fail("arrow artwork: "+error);
+        settle();checkpointHistory();
+        if(!svgSizeControls->isVisible()||svgWidth->value()!=100||svgHeight->value()!=100||svgLock->isChecked())
+            return fail("default size controls");
+        RasterOptions opt;opt.size={1440,810};opt.transparent=true;opt.fit=true;opt.meshQuality=0;
+        const auto render=[&](){auto r=view->renderExport(opt);if(!r.error.isEmpty())qWarning()<<r.error;return r.image;};
+        const auto initial=state();const auto original=render();
+        if(original.isNull()||!original.save(path("arrow-before.png")))return fail("original arrow");
+        svgWidth->setValue(160);settle();checkpointHistory();
+        const auto wide=state();const auto wider=render();
+        if(wide==initial||svgHeight->value()!=100||wider.isNull()||wider==original)return fail("independent width");
+        svgHeight->setValue(150);settle();checkpointHistory();
+        const auto fitted=state();const auto fitImage=render();
+        if(fitted==wide||svgWidth->value()!=160||fitImage.isNull()||fitImage==wider||
+           view->text!=p.text||view->geometry.depth!=p.geometry.depth||view->geometry.bevelWidth!=p.geometry.bevelWidth)
+            return fail("independent height or altered lettering");
+        if(!fitImage.save(path("arrow-fitted.png"))||!grab().save(path("svg-sizing-workspace.png")))return fail("fitted preview");
+        undoAction->trigger();settle();
+        if(state()!=wide||svgWidth->value()!=160||svgHeight->value()!=100)return fail("undo height");
+        redoAction->trigger();settle();
+        if(state()!=fitted||svgHeight->value()!=150)return fail("redo height");
+        svgLock->setChecked(true);settle();checkpointHistory();
+        if(svgHeight->value()!=160)return fail("lock restores source proportions");
+        svgHeight->setValue(130);settle();checkpointHistory();
+        if(svgWidth->value()!=130||svgHeight->value()!=130)return fail("locked resize");
+        svgSizeReset->click();settle();checkpointHistory();
+        if(svgWidth->value()!=100||svgHeight->value()!=100||!svgLock->isChecked())return fail("reset");
+        svgLock->setChecked(false);svgWidth->setValue(160);svgHeight->setValue(150);settle();checkpointHistory();
+        if(state()!=fitted)return fail("return to exact fitted state");
+        for(const auto mode:{DesignMode::Button,DesignMode::Board,DesignMode::Cutout,DesignMode::Border}){
+            setDesignMode(mode,true);settle();
+            if(!svgSizeControls->isVisible()||svgWidth->value()!=160||svgHeight->value()!=150||render().isNull())
+                return fail("mode sizing "+QString::number(int(mode)));
+        }
+        setDesignMode(DesignMode::Board,true);settle();
+        const auto beforeSwitch=captureProject();
+        const auto beforeSwitchMesh=makeTextMesh(view->text,view->font,view->geometry).vertices;
+        const auto beforeSwitchImage=render();
+        if(beforeSwitchImage.isNull()||beforeSwitchMesh.empty())return fail("board restored");
+        designShapeBox->setCurrentIndex(int(DesignShape::Octagon));settle();
+        if(svgSizeControls->isVisible()||view->geometry.design.svgSize.width!=160)return fail("built-in shape isolation");
+        designShapeBox->setCurrentIndex(int(DesignShape::Count));settle();
+        // The inactive parametric shape ID legitimately changes. Verify
+        // the complete remaining project state and exact geometry separately
+        // from shaded pixels (GPU/AO caches are refreshed by mode switching).
+        auto restored=captureProject();
+        restored.geometry.design.shape=beforeSwitch.geometry.design.shape;
+        if(!svgSizeControls->isVisible()||svgWidth->value()!=160||svgHeight->value()!=150||
+           !view->geometry.design.useCustomShape||view->geometry.design.customShape.digest!=arrow.digest)
+            return fail("SVG size or artwork retained when switching");
+        if(nativeProjectState(restored)!=nativeProjectState(beforeSwitch))return fail("non-shape project state changed when switching");
+        auto sameMesh=[&]{
+            const auto current=makeTextMesh(view->text,view->font,view->geometry).vertices;
+            return current.size()==beforeSwitchMesh.size()&&std::equal(current.begin(),current.end(),beforeSwitchMesh.begin(),
+                [](const Vertex &a,const Vertex &b){return a.px==b.px&&a.py==b.py&&a.pz==b.pz&&a.nx==b.nx&&a.ny==b.ny&&a.nz==b.nz&&a.side==b.side;});
+        };
+        auto sameSilhouette=[&](const QImage &img){
+            if(img.isNull()||img.size()!=beforeSwitchImage.size())return false;
+            qint64 changed=0;
+            for(int y=0;y<img.height();++y)for(int x=0;x<img.width();++x)
+                changed+=std::abs(qAlpha(img.pixel(x,y))-qAlpha(beforeSwitchImage.pixel(x,y)))>32;
+            return changed<=qint64(img.width())*img.height()/200;
+        };
+        if(!sameMesh())return fail("SVG geometry changed when switching");
+        if(!sameSilhouette(render()))return fail("SVG rendered silhouette changed when switching");
+        const auto finalSizedState=state();const auto file=path("arrow-fitted.rbsb3d");
+        if(!saveNativeTo(file,false)||!openNative(file,false)||state()!=finalSizedState)return fail("portable sized SVG state");
+        if(!sameMesh()||!sameSilhouette(render()))return fail("portable sized SVG geometry or silhouette");
+        // New fixed-size controls preserve the current dimensions when
+        // converting mode (rounded to whole percent) and ignore padding.
+        svgSizeReference->setCurrentIndex(1);settle();checkpointHistory();
+        const auto converted=view->geometry.design.svgSize;
+        const auto base=svgRelativeDimensions(arrow,view->geometry.design.padding);
+        if(!converted.fixedSize||designPadding->isEnabled()||
+           converted.width!=qRound(1.6*base.width())||converted.height!=qRound(1.5*base.height()))
+            return fail("fixed size conversion");
+        svgWidth->setValue(230);svgHeight->setValue(105);settle();checkpointHistory();
+        const auto fixedState=state();
+        const auto fixedImage=render();
+        if(fixedImage.isNull()||svgHeight->value()!=105||svgWidth->value()!=230)return fail("fixed dimensions");
+        svgLock->setChecked(true);settle();checkpointHistory();
+        svgWidth->setValue(460);settle();checkpointHistory();
+        if(svgHeight->value()!=210)return fail("fixed size aspect link");
+        svgHeight->setValue(105);settle();checkpointHistory();
+        if(svgWidth->value()!=230)return fail("fixed size reverse aspect link");
+        svgLock->setChecked(false);settle();checkpointHistory();
+        if(state()!=fixedState)return fail("fixed size aspect restoration");
+        svgPosX->setValue(-4);svgPosY->setValue(3);svgRotation->setValue(8);settle();checkpointHistory();
+        const auto transformedState=state();
+        const auto transformedImage=render();
+        const auto transformedMesh=makeTextMesh(view->text,view->font,view->geometry).vertices;
+        if(transformedState==fixedState||transformedImage.isNull()||transformedImage==fixedImage||
+           view->geometry.design.svgSize.offsetX!=-4||view->geometry.design.svgSize.offsetY!=3||
+           view->geometry.design.svgSize.rotation!=8||transformedMesh.empty())return fail("position and rotation controls");
+        // Explicitly exercise high-quality image export with the new
+        // transforms, in addition to Preview meshes in the viewport.
+        opt.meshQuality=int(MeshQuality::Ultra);const auto high=render();opt.meshQuality=0;
+        if(high.isNull()||!high.save(path("arrow-transformed.png")))return fail("transformed ultra export");
+        resize(1700,1030);settle();
+        if(!grab().save(path("svg-transform-workspace.png")))return fail("transform screenshot");
+        undoAction->trigger();settle();
+        if(state()!=fixedState||svgPosX->value()!=0||svgPosY->value()!=0||svgRotation->value()!=0)
+            return fail("undo transforms");
+        redoAction->trigger();settle();
+        if(state()!=transformedState||svgRotation->value()!=8)return fail("redo transforms");
+        const auto transformedFile=path("arrow-transformed.rbsb3d");
+        if(!saveNativeTo(transformedFile,false)||!openNative(transformedFile,false)||state()!=transformedState||
+           svgSizeReference->currentIndex()!=1||svgWidth->value()!=230||svgHeight->value()!=105||
+           svgPosX->value()!=-4||svgPosY->value()!=3||svgRotation->value()!=8||designPadding->isEnabled()||render().isNull())
+            return fail("portable fixed dimensions and transformations");
+        svgTransformReset->click();settle();checkpointHistory();
+        if(!(view->geometry.design.svgSize==SvgSizeSettings{})||!designPadding->isEnabled()||
+           svgSizeReference->currentIndex()!=0)return fail("reset transformations");
+        undoAction->trigger();settle();
+        if(state()!=transformedState)return fail("undo reset transformations");
+        const auto source=path("external.svg");QFile svg(source);
+        const QByteArray fixture="<svg><rect width='220' height='100' rx='12'/></svg>";
+        if(!svg.open(QIODevice::WriteOnly)||svg.write(fixture)!=fixture.size())return fail("external fixture");
+        svg.close();if(!loadSvgFile(source)||!QFile::remove(source))return fail("external sizing import");
+        settle();
+        if(!(view->geometry.design.svgSize==SvgSizeSettings{})||svgWidth->value()!=100||svgHeight->value()!=100||svgLock->isChecked()||svgSizeReference->currentIndex()!=0||svgRotation->value()!=0)return fail("new asset starts at original dimensions");
+        svgWidth->setValue(135);svgHeight->setValue(85);settle();checkpointHistory();
+        if(render().isNull())return fail("external SVG independent sizing");
+        const auto resizedExternal=state();svgRemove->click();settle();
+        if(svgSizeControls->isVisible()||!(view->geometry.design.svgSize==SvgSizeSettings{}))return fail("remove resets size");
+        undoAction->trigger();settle();
+        if(state()!=resizedExternal||svgWidth->value()!=135||svgHeight->value()!=85)return fail("undo remove resized SVG");
+        startNewProject();settle();
+        if(!(view->geometry.design.svgSize==SvgSizeSettings{}))return fail("new project reset");
+        qInfo()<<"SVG sizing workspace QA passed: exact RBSB subtitle, independent width and height, source proportions lock, reset, four modes, shape switching, portable render, library and external SVG, undo/redo.";
+        qInfo()<<"SVG transformation workspace QA passed: fixed size conversion, independent dimensions, aspect link, SVG movement and rotation, Ultra export, portable project, reset and undo/redo.";
         return true;
     }
     bool checkSvgWorkspace(const QString &folder){
@@ -4446,6 +5880,7 @@ public:
         }
         if(interactive&&!maybeSaveChanges())return false;
         applyNativeState(p);setProjectIdentity(QFileInfo(path).absoluteFilePath(),false);resetHistory();
+        if(p.animation.mode!=MotionMode::None)animationDock->show();
         statusBar()->showMessage("Opened "+QFileInfo(path).fileName(),5000);
         if(interactive){
             // Files keep the requested font names, not proprietary font data.
@@ -4459,34 +5894,7 @@ public:
         }
         return true;
     }
-    bool loadProject(const QString &path,bool interactive){
-        QFile file(path);
-        if(!file.open(QIODevice::ReadOnly)){
-            if(interactive)QMessageBox::warning(this,"Open failed",file.errorString());
-            return false;
-        }
-        auto project=importXara3D(file);
-        if(!project.ok){
-            qWarning()<<project.error;
-            if(interactive)QMessageBox::warning(this,"Unable to open Xara project",project.error);
-            return false;
-        }
-        if(interactive&&!maybeSaveChanges())return false;
-        NativeProject p;p.text=project.text;p.font=project.font;p.geometry=project.geometry;
-        // Imported values are approximate and constrained to the same UI limits.
-        p.geometry.depth=std::clamp(qRound(p.geometry.depth*100),1,100)/100.f;
-        p.geometry.bevelWidth=std::clamp(qRound(p.geometry.bevelWidth*1000),0,MaxBevelWidth)/1000.f;
-        p.geometry.tracking=std::clamp(qRound(p.geometry.tracking),50,200);
-        p.geometry.lineSpacing=std::clamp(qRound(p.geometry.lineSpacing),50,250);
-        p.angles=p.fitAngles=QVector3D(project.rx,project.ry,project.rz);
-        p.look={project.face,project.side,project.side,project.face,project.background,QColor("#ffd64a"),SurfaceFinish::Classic};
-        applyNativeState(p);
-        // An imported source is never a native save destination.
-        setProjectIdentity(QString(),true,QFileInfo(path).completeBaseName());resetHistory();
-        if(interactive&&!project.warnings.isEmpty())QMessageBox::information(this,"Xara import — development preview",
-             "The text and supported settings are editable. These properties are approximate or unavailable:\n\n"+project.warnings.join("\n"));
-        return true;
-    }
+
 protected:
     bool eventFilter(QObject *target,QEvent *event)override{
         if(!historyReady||historyApplying)return QMainWindow::eventFilter(target,event);
@@ -4537,9 +5945,590 @@ protected:
         return QMainWindow::eventFilter(target,event);
     }
     void closeEvent(QCloseEvent *event)override{
-        if(maybeSaveChanges())QMainWindow::closeEvent(event);else event->ignore();
+        if(maybeSaveChanges()){clearRecovery();QMainWindow::closeEvent(event);}else event->ignore();
+    }
+public:
+    void offerRecovery(){showRecovery(true);}
+
+    bool checkAdvancedGraphicsWorkspace(const QString &folder,bool full){
+        auto fail=[](const QString &why){qCritical()<<"Advanced benchmark QA failed:"<<why;return false;};
+        if(!view->ready||!QDir().mkpath(folder)||!findChild<QAction*>("advancedGraphicsBenchmarkAction"))return fail("initial workspace");
+        startNewProject();edit->insertPlainText("Unsaved benchmark protection");
+        const auto before=nativeProjectState(captureProject());const auto title=windowTitle();
+        const auto settings=savedGraphicsPreference();const auto renderer=view->graphicsIdentity();
+        const auto env=QProcessEnvironment::systemEnvironment();
+        const auto r=runBenchmarkProcess(env,!full,[](int,const QString &){return true;});
+        QString why;
+        if(r.cancelled||!r.error.isEmpty()||!validateGraphicsBenchmark(r.report,!full,why)||
+           r.report.value("renderer")!=renderer.value("renderer"))return fail(r.error+" "+why);
+        const auto cancelled=runBenchmarkProcess(env,true,[](int n,const QString &){return n<1;});
+        if(!cancelled.cancelled)return fail("isolated worker did not cancel");
+        if(before!=nativeProjectState(captureProject())||title!=windowTitle()||settings!=savedGraphicsPreference()||
+           renderer!=view->graphicsIdentity())return fail("editor artwork, preference or active GPU changed");
+        QFile f(QDir(folder).filePath("advanced-benchmark.json"));
+        if(!f.open(QIODevice::WriteOnly)||f.write(QJsonDocument(r.report).toJson())<0)return fail("JSON evidence");
+        QFile report(QDir(folder).filePath("advanced-benchmark.txt"));
+        if(!report.open(QIODevice::WriteOnly)||report.write(formatGraphicsBenchmark(r.report).toUtf8())<0)return fail("text evidence");
+        qInfo().noquote()<<formatGraphicsBenchmark(r.report);
+        qInfo()<<"Advanced benchmark QA passed: real native resolutions, exact quality/AA, isolation, child cancellation, unchanged editor and graphics preference.";
+        return true;
+    }
+    bool checkGraphicsWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Graphics preference/benchmark QA failed:"<<why;return false;};
+        if(!view->ready||!QDir().mkpath(folder))return fail("graphics/evidence");
+        const auto mem=view->graphicsMemorySnapshot();
+        if(softwareGraphicsRenderer(view->graphicsIdentity().value("renderer").toString())&&mem.contains("dedicatedKiB"))
+            return fail("software renderer advertised synthetic dedicated VRAM");
+        QFile memoryEvidence(QDir(folder).filePath("graphics-memory.json"));
+        if(!memoryEvidence.open(QIODevice::WriteOnly)||memoryEvidence.write(QJsonDocument(mem).toJson())<0)return fail("memory evidence");
+        memoryEvidence.close();
+        startNewProject();edit->insertPlainText("Unsaved user artwork");
+        const auto before=nativeProjectState(captureProject());const auto title=windowTitle();
+        auto *action=findChild<QAction*>("graphicsPreferenceAction");
+        auto *benchmark=findChild<QAction*>("graphicsBenchmarkAction");
+        if(!action||!benchmark||!graphicsStatus||!graphicsStatus->text().startsWith("GPU: "))return fail("menus/status");
+        const auto original=savedGraphicsPreference();bool valid=false;
+        QTimer::singleShot(120,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog)return;
+            auto *choice=dialog->findChild<QComboBox*>("graphicsPreferenceChoice");
+            if(choice&&choice->count()==4){
+                choice->setCurrentIndex(int(GraphicsPreference::PowerSaving));
+                auto *buttons=dialog->findChild<QDialogButtonBox*>();
+                valid=buttons&&dialog->grab().save(QDir(folder).filePath("graphics-preference.png"));
+                if(buttons){buttons->button(QDialogButtonBox::Save)->click();return;}
+            }
+            dialog->reject();
+        });
+        action->trigger();
+        const bool saved=valid&&savedGraphicsPreference()==GraphicsPreference::PowerSaving;
+        // Restoring the original preference keeps the smoke test isolated.
+        if(!saveGraphicsPreference(original)||!saved||graphicsLaunch().preference!=GraphicsPreference::SystemDefault)
+            return fail("persistent setting/launch isolation");
+        const auto counts=view->renderCounters();
+        const auto result=runGraphicsBenchmark({});
+        const auto end=view->renderCounters();
+        if(!result.error.isEmpty()||result.cancelled||result.frames!=8||
+           end.animationUploads-counts.animationUploads!=1||end.animationFrames-counts.animationFrames!=8)
+            return fail("benchmark render: "+result.error);
+        const auto cancelled=runGraphicsBenchmark([](int n){return n<1;});
+        if(!cancelled.cancelled||cancelled.frames!=1||!cancelled.error.isEmpty())return fail("benchmark cancellation");
+        if(!view->beginAnimationRender(captureProject()))return fail("cache leaked");
+        view->endAnimationRender();
+        if(before!=nativeProjectState(captureProject())||title!=windowTitle()||
+           !view->graphicsDiagnostics().contains("Startup preference:"))return fail("artwork/diagnostics");
+        QFile log(QDir(folder).filePath("benchmark.txt"));
+        if(!log.open(QIODevice::WriteOnly|QIODevice::Text)||log.write(benchmarkReport(result).toUtf8())<0)return fail("evidence");
+        qInfo().noquote()<<benchmarkReport(result);
+        qInfo()<<"Graphics QA passed: persistent preference, active status and diagnostics, eight real benchmark frames, cancel and unchanged artwork.";
+        return true;
+    }
+    bool checkPerformanceWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Performance QA failed:"<<why;return false;};
+        if(!view->ready||folder.isEmpty()||!QDir().mkpath(folder))return fail("graphics or evidence folder");
+        auto path=[&](const QString &name){return QDir(folder).filePath(name);};
+        auto refresh=[&](){view->update();QApplication::processEvents();return view->grabFramebuffer();};
+        resize(1280,800);startNewProject();edit->insertPlainText("RBSB\nPerformance");
+        auto p=captureProject();p.geometry.quality=MeshQuality::Preview;
+        p.geometry.design.mode=DesignMode::Board;p.geometry.design.shape=DesignShape::RoundedRectangle;
+        p.lighting.shadows.enabled=true;p.lighting.shadows.opacity=65;p.lighting.shadows.softness=24;
+        applyNativeState(p);const auto first=refresh();const auto built=view->renderCounters();
+        if(first.isNull()||built.shadowBuilds==0)return fail("shadow preview");
+        const auto repeated=refresh();const auto reuse=view->renderCounters();
+        if(first!=repeated||reuse.shadowBuilds!=built.shadowBuilds||reuse.shadowHits<=built.shadowHits||
+           reuse.previewUploads!=built.previewUploads)return fail("identical preview must reuse mesh and shadow");
+        view->lighting.shadows.opacity=35;view->lighting.shadows.softness=42;
+        view->lighting.shadows.colour=QColor("#303b4f");view->color=QColor("#d6a759");
+        const auto shaded=refresh();const auto shadeStats=view->renderCounters();
+        if(shaded==repeated||shadeStats.shadowBuilds!=reuse.shadowBuilds||shadeStats.previewUploads!=reuse.previewUploads)
+            return fail("shading-only change regenerated the map or failed to change pixels");
+        view->setPanOffset({.03,-.025});view->zoom=.93f;refresh();
+        const auto moved=view->renderCounters();
+        if(moved.shadowBuilds!=shadeStats.shadowBuilds)return fail("pan/zoom invalidated shadow map");
+        view->lighting.shadows.azimuth+=30;refresh();const auto angled=view->renderCounters();
+        if(angled.shadowBuilds!=moved.shadowBuilds+1)return fail("changed shadow direction kept stale map");
+        view->ry+=17;refresh();const auto posed=view->renderCounters();
+        if(posed.shadowBuilds!=angled.shadowBuilds+1)return fail("changed pose kept stale map");
+        view->lighting.shadows.distance+=4;refresh();const auto distance=view->renderCounters();
+        if(distance.shadowBuilds!=posed.shadowBuilds+1)return fail("changed receiver distance kept stale map");
+        view->geometry.depth=.31f;view->rebuild();refresh();const auto mesh=view->renderCounters();
+        if(mesh.shadowBuilds!=distance.shadowBuilds+1||mesh.previewUploads!=distance.previewUploads+1)
+            return fail("changed geometry kept stale map");
+        view->lighting.shadows.enabled=false;refresh();const auto disabled=view->renderCounters();
+        if(disabled.shadowBuilds!=mesh.shadowBuilds)return fail("disabled shadows rendered");
+        view->lighting.shadows.enabled=true;refresh();const auto enabled=view->renderCounters();
+        if(enabled.shadowBuilds!=disabled.shadowBuilds+1)return fail("shadow re-enable failed to refresh");
+        // Compare fresh per-frame meshes against an immutable clip session.
+        // Include relative motion and an absolute perspective title crawl with
+        // non-default camera framing. Use identical raster quality/settings.
+        view->lighting.shadows.enabled=false;
+        view->lighting.reflection.enabled=true;view->lighting.reflection.opacity=30;
+        view->lighting.occlusion.enabled=false;
+        SurfaceTexture tex;QString err;
+        if(!makeTexturePreset(0,tex,err))return fail("texture fixture: "+err);
+        view->textures[0]=tex;view->textures[0].enabled=true;
+        refresh();
+        const auto frozen=captureProject();const auto before=nativeProjectState(frozen);
+        const auto originalSample=view->motionSample;
+        AnimationSettings rotate;rotate.mode=MotionMode::RotateY;rotate.durationMs=1000;rotate.fps=6;
+        AnimationSettings crawl=rotate;crawl.mode=MotionMode::PerspectiveCrawl;
+        const std::vector<AnimationSample> samples{animationSample(rotate,0),animationSample(rotate,1),
+            animationSample(rotate,3),animationSample(crawl,1),animationSample(crawl,2),animationSample(crawl,3)};
+        RasterOptions opt;opt.size={640,360};opt.transparent=true;opt.antialias=true;opt.fit=false;opt.meshQuality=int(MeshQuality::High);
+        std::vector<QImage> reference;QElapsedTimer clock;
+        const auto prior=view->renderCounters();clock.start();
+        for(const auto &sample:samples){
+            view->setAnimationSample(sample);const auto r=view->renderExport(opt);
+            if(r.image.isNull()||!r.error.isEmpty()||r.quality!=MeshQuality::High)return fail("fresh render: "+r.error);
+            reference.push_back(r.image);
+        }
+        const auto freshMs=clock.elapsed();view->setAnimationSample(originalSample);
+        const auto fresh=view->renderCounters();
+        if(fresh.stillUploads-prior.stillUploads!=samples.size())return fail("fresh baseline upload count");
+        if(!view->beginAnimationRender(frozen))return fail("begin clip session");
+        if(view->beginAnimationRender(frozen))return fail("nested clip session accepted");
+        bool match=true;clock.restart();
+        for(size_t i=0;i<samples.size();++i){
+            const auto r=view->renderExport(opt,nullptr,0,&samples[i]);
+            if(r.image.isNull()||!r.error.isEmpty()||r.quality!=MeshQuality::High||r.image!=reference[i]){match=false;break;}
+        }
+        const auto cachedMs=clock.elapsed();const auto endStats=view->renderCounters();
+        // A live edit between frames cannot change already-frozen output.
+        const auto originalColour=view->color;view->color=QColor("#ff4567");
+        const auto frozenFrame=view->renderExport(opt,nullptr,0,&samples.front());
+        view->color=originalColour;view->endAnimationRender();
+        if(!match||frozenFrame.image!=reference.front()||endStats.animationUploads-fresh.animationUploads!=1||
+           endStats.animationFrames-fresh.animationFrames!=samples.size()||
+           nativeProjectState(captureProject())!=before||view->motionSample.angles!=originalSample.angles)
+            return fail("cached frames, frozen state or one-upload invariant");
+        if(view->renderExport(opt,nullptr,0,&samples.front()).error.isEmpty())return fail("clip cache remained available after release");
+        // Reopen with a different quality. Previous clip mesh must not leak.
+        opt.meshQuality=int(MeshQuality::Preview);
+        if(!view->beginAnimationRender(frozen))return fail("second clip session");
+        const auto next=view->renderExport(opt,nullptr,0,&samples.front());
+        view->endAnimationRender();
+        if(next.image.isNull()||next.quality!=MeshQuality::Preview||
+           view->renderCounters().animationUploads!=endStats.animationUploads+1)return fail("new clip did not allocate its own mesh");
+        if(!reference.front().save(path("fresh-frame.png"))||!frozenFrame.image.save(path("cached-frame.png")))return fail("frame evidence");
+        auto *action=findChild<QAction*>("graphicsDiagnosticsAction");if(!action)return fail("diagnostics menu");
+        bool reportValid=false;
+        QTimer::singleShot(120,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(dialog){
+                auto *report=dialog->findChild<QTextEdit*>("graphicsDiagnosticsReport");
+                reportValid=report&&report->isReadOnly()&&report->toPlainText().contains("Renderer:")&&
+                    report->toPlainText().contains("Graphics status: Ready")&&
+                    report->toPlainText().contains("Animation mesh uploads:")&&dialog->grab().save(path("graphics-diagnostics.png"));
+                dialog->reject();
+            }
+        });
+        action->trigger();if(!reportValid)return fail("diagnostics dialog");
+        const QJsonObject evidence{{"frames",int(samples.size())},{"freshMeshUploads",int(fresh.stillUploads-prior.stillUploads)},
+            {"cachedMeshUploads",int(endStats.animationUploads-fresh.animationUploads)},
+            {"freshElapsedMs",double(freshMs)},{"cachedElapsedMs",double(cachedMs)},
+            {"pixelIdentical",true},{"previewShadowHits",double(reuse.shadowHits-built.shadowHits)},
+            {"previewRebuildsDuringShading",double(shadeStats.shadowBuilds-reuse.shadowBuilds)},
+            {"graphics",view->graphicsDiagnostics()}};
+        QFile log(path("performance-results.json"));
+        if(!log.open(QIODevice::WriteOnly))return fail("report file");
+        const auto bytes=QJsonDocument(evidence).toJson(QJsonDocument::Indented);
+        if(log.write(bytes)!=bytes.size())return fail("report write");
+        qInfo()<<"Performance QA passed: fresh vs frozen pixel-identical frames,"<<samples.size()<<"mesh uploads reduced to 1;"
+               <<"fresh"<<freshMs<<"ms; cached"<<cachedMs<<"ms; shadow reuse and invalidation; graphics diagnostics.";
+        return true;
+    }
+    bool checkRecoveryWorkspace(const QString &folder){
+        auto fail=[](const QString &why){qCritical()<<"Recovery integration failed:"<<why;return false;};
+        if(!view->ready||!QDir().mkpath(folder))return fail("initial workspace");
+        const auto path=QDir(folder).filePath("original.rbsb3d");
+        startNewProject();edit->insertPlainText("Original RBSB");
+        if(!saveNativeTo(path,false))return fail("first save");
+        NativeProject original;QString error;
+        if(!readNativeProject(path,original,error))return fail(error);
+        edit->insertPlainText(" — unsaved");checkpointHistory();
+        const auto pending=nativeProjectState(captureProject());
+        const auto index=historyIndex;const auto count=history.size();
+        recoveryTimer->setInterval(40);
+        QEventLoop loop;QTimer::singleShot(180,&loop,&QEventLoop::quit);loop.exec();
+        recoveryTimer->setInterval(30000);
+        if(!QFileInfo::exists(recovery.snapshotPath())||recoveryState!=pending||!hasUnsavedChanges()||
+           historyIndex!=index||history.size()!=count)return fail("automatic timer or history");
+        NativeProject disk;
+        if(!readNativeProject(path,disk,error)||nativeProjectState(disk)!=nativeProjectState(original))return fail("autosave modified native file");
+        if(saveNativeTo(QDir(folder).filePath("missing/fail.rbsb3d"),false)||!QFileInfo::exists(recovery.snapshotPath()))return fail("failed save discarded recovery");
+        const auto copy=recovery.snapshotPath();
+        if(!saveNativeTo(path,false)||hasUnsavedChanges()||QFileInfo::exists(copy))return fail("successful save cleanup");
+        const auto backups=recovery.entries(true);
+        if(backups.size()!=1||!backups.front().backup)return fail("backup list");
+        bool captured=false;
+        QTimer::singleShot(120,this,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(dialog&&dialog->isVisible()){
+                auto *list=dialog->findChild<QListWidget*>("recoveryEntries");
+                captured=list&&list->count()==1&&dialog->grab().save(QDir(folder).filePath("recovery-centre.png"));
+                dialog->reject();
+            }
+        });
+        showRecovery(false);if(!captured)return fail("recovery centre");
+        if(!restoreEntry(backups.front(),false)||!projectPath.isEmpty()||!hasUnsavedChanges()||
+           !windowTitle().contains("(recovered)")||nativeProjectState(captureProject())!=nativeProjectState(original)||
+           !QFileInfo::exists(recovery.snapshotPath())||!QFileInfo::exists(backups.front().file))return fail("restore saved version as separate unsaved project");
+        const auto restored=recovery.snapshotPath();
+        startNewProject();
+        if(QFileInfo::exists(restored)||hasUnsavedChanges())return fail("new/discard cleanup");
+        qInfo()<<"Recovery integration passed: timer, preserved original, undo history, failed save, saved-version browser, restore and clean discard.";
+        return true;
+    }
+    bool createCrashFixture(const QString &ready){
+        startNewProject();edit->insertPlainText("RBSB CRASH RECOVERY");
+        auto p=captureProject();p.geometry.depth=.33f;p.animation.mode=MotionMode::RotateY;
+        p.look.front=QColor("#c7ab54");
+        applyNativeState(p);
+        if(!autoRecovery(false))return false;
+        QFile marker(ready);
+        const auto bytes=encodeNativeProject(captureProject());
+        return marker.open(QIODevice::WriteOnly)&&marker.write(bytes)==bytes.size()&&marker.flush();
+    }
+    bool checkAfterCrash(const QString &folder,const QString &expected){
+        auto fail=[](const QString &why){qCritical()<<"Process crash recovery failed:"<<why;return false;};
+        NativeProject p;QString error;
+        if(!readNativeProject(expected,p,error))return fail(error);
+        const auto entries=recovery.entries(false);
+        if(entries.size()!=1||!restoreEntry(entries.front(),false))return fail("missing crashed session");
+        if(nativeProjectState(captureProject())!=nativeProjectState(p)||!projectPath.isEmpty()||!hasUnsavedChanges()||
+           QFileInfo::exists(entries.front().file)||!QFileInfo::exists(recovery.snapshotPath()))return fail("recovered state or transition");
+        if(!QDir().mkpath(folder)||!saveNativeTo(QDir(folder).filePath("recovered-artwork.rbsb3d"),false)||hasUnsavedChanges())return fail("save recovered artwork");
+        qInfo()<<"Real process crash recovery passed: stale lock, exact artwork and saved recovered copy.";
+        return true;
+    }
+    bool checkHelpWorkspace(const QString &folder){
+        auto fail=[](const QString &message){qCritical()<<"Help integration failed:"<<message;return false;};
+        const auto before=nativeProjectState(captureProject());const auto title=windowTitle();
+        auto *action=findChild<QAction*>("helpCentreAction");
+        if(!action||action->shortcut()!=QKeySequence("F1"))return fail("F1 help action");
+        action->trigger();QApplication::processEvents();
+        if(!helpCentre||!helpCentre->isVisible()||helpCentre->isModal())return fail("modeless help");
+        helpCentre->openTopic("printing");QApplication::processEvents();
+        if(!folder.isEmpty()){
+            if(!QDir().mkpath(folder)||!helpCentre->grab().save(QDir(folder).filePath("installed-help.png")))
+                return fail("help screenshot");
+        }
+        helpCentre->close();QApplication::processEvents();
+        action->trigger();QApplication::processEvents();
+        if(!helpCentre->isVisible())return fail("reopen");
+        helpCentre->close();
+        if(before!=nativeProjectState(captureProject())||title!=windowTitle())return fail("project changed");
+        qInfo()<<"Help integration passed: F1 action, non-modal Help Centre, reopen and unchanged project.";
+        return true;
     }
 private:
+    RecoveryStore recovery;
+    QTimer *recoveryTimer=nullptr;
+    QLabel *recoveryStatus=nullptr,*graphicsStatus=nullptr;
+    void refreshGraphicsStatus(){
+        if(!graphicsStatus)return;
+        const auto name=view->activeGraphicsName();
+        graphicsStatus->setText("GPU: "+graphicsStatus->fontMetrics().elidedText(name,Qt::ElideRight,160));
+        graphicsStatus->setToolTip(name+"\n"+graphicsLaunch().outcome+"\nHelp → Graphics diagnostics");
+    }
+    QByteArray recoveryState;
+    QString recoveredSource;
+    void clearRecovery(){
+        recoveryState.clear();
+        QString error;
+        const bool ok=recovery.clear(error);
+        if(recoveryStatus){
+            recoveryStatus->setText(ok?"Recovery: ready":"Recovery: cleanup failed");
+            recoveryStatus->setToolTip(ok?"Automatic local recovery copies every 30 seconds for unsaved artwork.":error);
+        }
+        if(!ok){qWarning()<<error;statusBar()->showMessage(error,9000);}
+    }
+    bool autoRecovery(bool manual){
+        if(!historyReady||historyApplying)return false;
+        const auto p=captureProject();const auto state=nativeProjectState(p);
+        if(!importedUnsaved&&state==savedProjectState){
+            if(!recovery.snapshotPath().isEmpty())clearRecovery();
+            if(manual)statusBar()->showMessage("No unsaved changes to protect.",5000);
+            return true;
+        }
+        if(!manual&&state==recoveryState)return true;
+        const auto source=projectPath.isEmpty()?recoveredSource:projectPath;
+        const auto name=projectPath.isEmpty()?(importName.isEmpty()?QString("Untitled"):importName):QFileInfo(projectPath).completeBaseName();
+        QString error;
+        if(!recovery.snapshot(p,source,name,error)){
+            recoveryStatus->setText("Recovery: failed");
+            recoveryStatus->setToolTip(error);
+            qWarning()<<"Recovery copy failed:"<<error;
+            if(manual)QMessageBox::warning(this,"Recovery copy failed",error+"\nSave your artwork manually. Any previous recovery copy has been retained.");
+            return false;
+        }
+        recoveryState=state;
+        recoveryStatus->setText("Recovery: "+QTime::currentTime().toString("hh:mm:ss"));
+        recoveryStatus->setToolTip("Latest automatic recovery copy. Your saved project has not been changed.");
+        if(manual)statusBar()->showMessage("Recovery copy created; original project unchanged.",5000);
+        return true;
+    }
+    bool restoreEntry(const RecoveryEntry &entry,bool interactive){
+        NativeProject p;QString error;std::unique_ptr<QLockFile> claim;
+        if(!recovery.read(entry,p,claim,error)){
+            qWarning()<<error;
+            if(interactive)QMessageBox::warning(this,"Recovery failed",error);
+            return false;
+        }
+        if(interactive&&!maybeSaveChanges())return false;
+        applyNativeState(p);
+        setProjectIdentity(QString(),true,entry.name,true,entry.source);resetHistory();
+        if(p.animation.mode!=MotionMode::None)animationDock->show();
+        // First protect the restored artwork in this live session, then
+        // consume the old crash copy. Saved-version backups are retained.
+        if(autoRecovery(false)){
+            if(!entry.backup&&!recovery.remove(entry,claim,error)){
+                qWarning()<<error;
+                if(interactive)QMessageBox::warning(this,"Recovery copy retained",error);
+            }
+        }else if(interactive)QMessageBox::warning(this,"Recovered artwork","The artwork is open, but a new recovery copy could not be written. The original protection copy remains; use Save As now.");
+        statusBar()->showMessage("Recovered as unsaved artwork. Use Save As to keep it.",9000);
+        return true;
+    }
+    void showRecovery(bool startup){
+        for(;;){
+            QString warning;
+            const auto entries=recovery.entries(!startup,&warning);
+            if(entries.isEmpty()){
+                if(startup){if(!warning.isEmpty())statusBar()->showMessage(warning,9000);return;}
+                QMessageBox::information(this,"Recovery & backups",
+                    "No inactive recovery copies or saved-version backups are available.\n\nAutomatic recovery protects unsaved work every 30 seconds. Previous saved versions are kept locally (last three per project).\n\n"+recovery.directory()+"\n"+warning);
+                return;
+            }
+            QDialog dialog(this);dialog.setObjectName("recoveryDialog");
+            dialog.setWindowTitle(startup?"Recover unsaved artwork":"Recovery & backups");dialog.resize(670,410);
+            auto *layout=new QVBoxLayout(&dialog);
+            auto *intro=new QLabel(startup?"Unsaved artwork from an earlier session was found. Recover an editable copy or leave it for later.":"Restore an earlier recovery copy or saved version. Recovered artwork opens unsaved; the original is never overwritten.");
+            intro->setWordWrap(true);layout->addWidget(intro);
+            auto *list=new QListWidget;list->setObjectName("recoveryEntries");list->setAlternatingRowColors(true);
+            for(const auto &entry:entries){
+                auto *item=new QListWidgetItem(QString("%1 · %2\n%3 — %4").arg(entry.backup?"Saved version":"Unsaved recovery",entry.name,entry.time.toLocalTime().toString("yyyy-MM-dd hh:mm:ss"),entry.source.isEmpty()?"Untitled artwork":entry.source),list);
+                item->setToolTip(entry.file);item->setSizeHint(QSize(0,54));
+            }
+            list->setCurrentRow(0);layout->addWidget(list,1);
+            if(!warning.isEmpty()){auto *note=new QLabel(warning);note->setWordWrap(true);layout->addWidget(note);}
+            auto *buttons=new QDialogButtonBox;
+            auto *restore=buttons->addButton("Recover as unsaved",QDialogButtonBox::AcceptRole);
+            auto *discard=buttons->addButton("Discard recovery copy",QDialogButtonBox::DestructiveRole);
+            auto *later=buttons->addButton(startup?"Later":"Close",QDialogButtonBox::RejectRole);
+            auto select=[&](int row){restore->setEnabled(row>=0);discard->setEnabled(row>=0&&!entries.at(row).backup);};
+            connect(list,&QListWidget::currentRowChanged,&dialog,select);select(0);
+            connect(restore,&QPushButton::clicked,&dialog,[&]{dialog.done(10);});
+            connect(discard,&QPushButton::clicked,&dialog,[&]{dialog.done(11);});
+            connect(later,&QPushButton::clicked,&dialog,&QDialog::reject);
+            layout->addWidget(buttons);
+            const auto result=dialog.exec();const int row=list->currentRow();
+            if(row<0||row>=entries.size())return;
+            if(result==10){restoreEntry(entries.at(row),true);return;}
+            if(result!=11)return;
+            if(QMessageBox::question(this,"Discard recovery copy?","Permanently discard this unsaved recovery copy? Your saved artwork will not be affected.",QMessageBox::Yes|QMessageBox::No,QMessageBox::No)==QMessageBox::Yes){
+                std::unique_ptr<QLockFile> claim;QString error;
+                if(!recovery.remove(entries.at(row),claim,error))QMessageBox::warning(this,"Discard failed",error);
+            }
+        }
+    }
+    void showGraphicsPreference(){
+        QDialog dialog(this);dialog.setObjectName("graphicsPreferenceDialog");
+        dialog.setWindowTitle("Graphics preference");dialog.resize(590,340);
+        auto *layout=new QVBoxLayout(&dialog);
+        auto *form=new QFormLayout;
+        auto *choice=new QComboBox;choice->setObjectName("graphicsPreferenceChoice");
+        for(int i=0;i<4;++i)choice->addItem(graphicsPreferenceName(GraphicsPreference(i)),i);
+        choice->setCurrentIndex(int(savedGraphicsPreference()));form->addRow("Preferred graphics",choice);layout->addLayout(form);
+        auto *explain=new QLabel;explain->setWordWrap(true);layout->addWidget(explain);
+        auto update=[&]{
+            const QStringList descriptions{"Prefer a detected alternative performance adapter on hybrid systems.",
+                "Request the detected performance adapter for rendering and exports.",
+                "Prefer the detected integrated or boot adapter on hybrid systems.",
+                "Use the Linux session and driver defaults without an app override."};
+            explain->setText(descriptions.value(choice->currentIndex())+
+                "\n\nActive now: "+view->activeGraphicsName()+"\n"+graphicsRecommendationDescription()+
+                "\n\nSave, close and reopen the app to apply. Driver support is required. Explicit launch environment overrides are respected; failed adapter probes fall back to the system environment.");
+        };
+        connect(choice,&QComboBox::currentIndexChanged,&dialog,[&]{update();});update();
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+        auto *clear=buttons->addButton("Clear measured recommendation",QDialogButtonBox::ActionRole);
+        connect(clear,&QPushButton::clicked,&dialog,[&]{
+            if(!clearGraphicsRecommendation())QMessageBox::warning(&dialog,"Graphics preference","Could not clear saved recommendation.");
+            update();
+        });
+        layout->addWidget(buttons);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{
+            if(!saveGraphicsPreference(GraphicsPreference(choice->currentIndex()))){
+                QMessageBox::warning(&dialog,"Graphics preference","Could not save the local graphics preference.");return;
+            }
+            dialog.accept();
+            statusBar()->showMessage("Graphics preference saved. It applies the next time you open RBSB 3D Maker.",8000);
+        });
+        dialog.exec();
+    }
+    struct BenchmarkResult{
+        qint64 firstMs=0,warmMs=0;
+        int frames=0;
+        QString error;
+        bool cancelled=false;
+    };
+    // A fixed independent artwork and fixed raster settings make successive
+    // runs comparable. This measures the real export renderer, including
+    // mesh construction, GPU work, readback and AA, not a synthetic FPS claim.
+    BenchmarkResult runGraphicsBenchmark(const std::function<bool(int)> &progress){
+        BenchmarkResult result;
+        NativeProject fixture;fixture.text="RBSB 3D\nGraphics benchmark";
+        fixture.geometry.design.mode=DesignMode::Board;
+        fixture.geometry.design.shape=DesignShape::RoundedRectangle;
+        fixture.geometry.quality=MeshQuality::High;fixture.geometry.depth=.12f;
+        fixture.look.finish=SurfaceFinish::SatinMetal;
+        fixture.lighting.shadows.enabled=true;fixture.lighting.reflection.enabled=true;
+        fixture.lighting.occlusion.enabled=true;
+        if(progress&&!progress(0)){result.cancelled=true;return result;}
+        if(!view->beginAnimationRender(fixture)){result.error="Graphics not ready, or another render is active.";return result;}
+        struct Cleanup {Viewport *view;~Cleanup(){view->endAnimationRender();}} cleanup{view};
+        RasterOptions opt;opt.size={960,540};opt.antialias=true;opt.transparent=false;
+        opt.fit=true;opt.meshQuality=int(MeshQuality::High);
+        AnimationSettings motion;motion.mode=MotionMode::SwingY;motion.startAngle=-30;motion.endAngle=30;
+        motion.durationMs=1000;motion.fps=8;
+        for(int i=0;i<8;++i){
+            QElapsedTimer timer;timer.start();
+            const auto sample=animationSample(motion,i);
+            const auto frame=view->renderExport(opt,nullptr,0,&sample);
+            const auto ms=timer.elapsed();
+            if(frame.image.isNull()||!frame.error.isEmpty()){
+                result.error=frame.error.isEmpty()?"Benchmark frame could not be rendered.":frame.error;return result;
+            }
+            ++result.frames;if(i==0)result.firstMs=ms;else result.warmMs+=ms;
+            if(progress&&!progress(result.frames)){result.cancelled=true;return result;}
+        }
+        return result;
+    }
+    QString benchmarkReport(const BenchmarkResult &r)const{
+        const auto total=r.firstMs+r.warmMs;
+        return QString("RBSB 3D Maker 0.9.0-dev12 — Graphics benchmark v1\n"
+                       "Active renderer: %1\nFixture: 960 × 540, High mesh, anti-aliasing, shadows, reflection, AO\n"
+                       "Frames: %2 of 8\nFirst frame (including mesh): %3 ms\n"
+                       "Warm frames: %4 ms\nTotal render time: %5 ms\n"
+                       "Mean warm render rate: %6 frames/s\n"
+                       "\nEnd-to-end offscreen rendering and readback; not interactive viewport FPS or encoder speed. "
+                       "Compare only completed v1 runs with the same software version and fixture. "
+                       "Power mode, other workloads and graphics driver can affect results.")
+            .arg(view->activeGraphicsName()).arg(r.frames).arg(r.firstMs).arg(r.warmMs).arg(total)
+            .arg(r.warmMs>0&&r.frames>1?QString::number(1000.*(r.frames-1)/r.warmMs,'f',2):"N/A");
+    }
+    void showGraphicsBenchmark(){
+        QProgressDialog progress("Rendering the standard graphics test…","Cancel",0,8,this);
+        progress.setWindowTitle("Graphics benchmark");progress.setWindowModality(Qt::WindowModal);
+        progress.setMinimumDuration(0);progress.setAutoClose(false);progress.setAutoReset(false);progress.show();
+        auto result=runGraphicsBenchmark([&](int n){progress.setValue(n);QApplication::processEvents();return !progress.wasCanceled();});
+        progress.close();
+        if(result.cancelled){statusBar()->showMessage("Benchmark cancelled. Artwork unchanged.",5000);return;}
+        if(!result.error.isEmpty()){QMessageBox::warning(this,"Graphics benchmark",result.error);return;}
+        QDialog dialog(this);dialog.setObjectName("graphicsBenchmarkDialog");dialog.setWindowTitle("Graphics benchmark results");dialog.resize(590,410);
+        auto *layout=new QVBoxLayout(&dialog);auto *report=new QTextEdit;report->setObjectName("graphicsBenchmarkReport");
+        report->setReadOnly(true);report->setPlainText(benchmarkReport(result));layout->addWidget(report,1);
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close);auto *copy=buttons->addButton("Copy report",QDialogButtonBox::ActionRole);
+        connect(copy,&QPushButton::clicked,&dialog,[&]{QApplication::clipboard()->setText(report->toPlainText());copy->setText("Copied");});
+        connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);layout->addWidget(buttons);dialog.exec();
+    }
+
+    void showAdvancedGraphicsBenchmark(){
+        if(animationPanel&&animationPanel->playing()){
+            QMessageBox::information(this,"Advanced graphics benchmark","Pause animation playback before benchmarking for a comparable result.");return;
+        }
+        const auto original=graphicsOriginalEnvironment();
+        const auto adapters=detectedGraphicsAdapters();
+        const auto high=planGraphics(GraphicsPreference::HighPerformance,adapters,original);
+        const auto low=planGraphics(GraphicsPreference::PowerSaving,adapters,original);
+        const bool comparisonAvailable=high.requested&&low.requested&&high.target!=low.target;
+        QDialog choose(this);choose.setObjectName("advancedBenchmarkOptions");choose.setWindowTitle("Advanced graphics benchmark");choose.resize(530,300);
+        auto *layout=new QVBoxLayout(&choose);
+        auto *details=new QLabel("Render the fixed textured, lit, beveled artwork with shadows, reflection and ambient occlusion.\n\n"
+            "1080p High — 24 animation frames\n4K Ultra — 4 animation frames\n8K Ultra — 1 still frame (tiled)\n\n"
+            "This can take several minutes on slower hardware. Results measure rendering and readback, not UI FPS or video encoding.");
+        details->setWordWrap(true);layout->addWidget(details);
+        auto *mode=new QComboBox;mode->setObjectName("advancedBenchmarkMode");
+        mode->addItem("Current graphics adapter");if(comparisonAvailable)mode->addItem("Compare both supported adapters");
+        mode->setCurrentIndex(comparisonAvailable?1:0);layout->addWidget(mode);
+        auto *hint=new QLabel(comparisonAvailable?high.target+" vs "+low.target:
+            "Automatic two-adapter comparison is unavailable: "+high.explanation);
+        hint->setWordWrap(true);layout->addWidget(hint);
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        buttons->button(QDialogButtonBox::Ok)->setText("Run benchmark");layout->addWidget(buttons);
+        connect(buttons,&QDialogButtonBox::accepted,&choose,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&choose,&QDialog::reject);
+        if(choose.exec()!=QDialog::Accepted)return;
+        const bool compare=mode->currentIndex()==1&&comparisonAvailable;
+        const int frames=graphicsBenchmarkFrameCount();
+        QProgressDialog progress("Starting graphics benchmark…","Cancel",0,frames*(compare?2:1),this);
+        progress.setWindowTitle("Advanced graphics benchmark");progress.setWindowModality(Qt::WindowModal);
+        progress.setMinimumDuration(0);progress.setAutoClose(false);progress.setAutoReset(false);progress.show();
+        auto run=[&](const QProcessEnvironment &env,int offset,const QString &name){
+            return runBenchmarkProcess(env,false,[&](int n,const QString &stage){
+                progress.setLabelText(name+" — "+stage);
+                progress.setValue(offset+n);QApplication::processEvents();return !progress.wasCanceled();
+            });
+        };
+        const auto a=run(compare?high.environment:QProcessEnvironment::systemEnvironment(),0,compare?high.target:view->activeGraphicsName());
+        AdvancedProcessResult b;if(compare&&!a.cancelled)b=run(low.environment,frames,low.target);
+        progress.close();
+        if(a.cancelled||b.cancelled){statusBar()->showMessage("Advanced benchmark cancelled. Artwork unchanged.",5000);return;}
+        QString report=formatGraphicsBenchmark(a.report);
+        if(!a.error.isEmpty())report+="\nRun error: "+a.error;
+        BenchmarkRecommendation rec;
+        if(compare){
+            report+="\n\n--------------------------------\n"+formatGraphicsBenchmark(b.report);
+            if(!b.error.isEmpty())report+="\nRun error: "+b.error;
+            if(a.error.isEmpty()&&b.error.isEmpty())rec=recommendGraphicsBenchmark(a.report,high,b.report,low);
+            else rec.message="No recommendation: at least one adapter failed to complete the suite.";
+            report+="\n\nCOMPARISON\n"+rec.message;
+            if(rec.valid)report+="\nUse the recommendation to make Automatic prefer the measured winner on next launch.";
+        }else{
+            if(a.report.value("renderer").toString()!=view->graphicsIdentity().value("renderer").toString())
+                report+="\nNote: the isolated worker reported a different renderer from the editor.";
+        }
+        QDialog resultDialog(this);resultDialog.setObjectName("advancedBenchmarkReportDialog");
+        resultDialog.setWindowTitle("Advanced benchmark results");resultDialog.resize(730,650);
+        auto *resultLayout=new QVBoxLayout(&resultDialog);auto *text=new QTextEdit; text->setObjectName("advancedBenchmarkReport");
+        text->setReadOnly(true);text->setPlainText(report);resultLayout->addWidget(text,1);
+        auto *actions=new QDialogButtonBox(QDialogButtonBox::Close);
+        auto *copy=actions->addButton("Copy report",QDialogButtonBox::ActionRole);
+        connect(copy,&QPushButton::clicked,&resultDialog,[&]{QApplication::clipboard()->setText(text->toPlainText());copy->setText("Copied");});
+        if(rec.valid){
+            auto *apply=actions->addButton("Use recommendation in Automatic",QDialogButtonBox::ActionRole);
+            connect(apply,&QPushButton::clicked,&resultDialog,[&]{
+                const auto winner=rec.preference==GraphicsPreference::HighPerformance?a.report:b.report;
+                if(!saveGraphicsRecommendation(rec.preference,high,low,winner.value("renderer").toString(),winner.value("driver").toString())){
+                    QMessageBox::warning(&resultDialog,"Graphics preference","Could not save benchmark recommendation.");return;
+                }
+                apply->setEnabled(false);text->append("\nRecommendation saved. Close and reopen RBSB 3D Maker to apply Automatic selection.");
+            });
+        }
+        connect(actions,&QDialogButtonBox::rejected,&resultDialog,&QDialog::reject);resultLayout->addWidget(actions);resultDialog.exec();
+    }
+    void showGraphicsDiagnostics(){
+        QDialog dialog(this);dialog.setObjectName("graphicsDiagnosticsDialog");
+        dialog.setWindowTitle("Graphics diagnostics");dialog.resize(650,530);
+        auto *layout=new QVBoxLayout(&dialog);
+        auto *label=new QLabel("Active graphics adapter and render activity for this application session.");
+        label->setWordWrap(true);layout->addWidget(label);
+        auto *report=new QTextEdit;report->setObjectName("graphicsDiagnosticsReport");
+        report->setReadOnly(true);report->setPlainText(view->graphicsDiagnostics());layout->addWidget(report,1);
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close);
+        auto *copy=buttons->addButton("Copy report",QDialogButtonBox::ActionRole);
+        connect(copy,&QPushButton::clicked,&dialog,[&]{QApplication::clipboard()->setText(report->toPlainText());copy->setText("Copied");});
+        connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        layout->addWidget(buttons);dialog.exec();
+    }
+    HelpCenter *helpCentre=nullptr;
+    void showHelp(const QString &id={}){
+        if(!helpCentre)helpCentre=new HelpCenter(this);
+        if(!id.isEmpty())helpCentre->openTopic(id);
+        helpCentre->show();helpCentre->raise();helpCentre->activateWindow();
+    }
+    AnimationPanel *animationPanel=nullptr;
+    QDockWidget *animationDock=nullptr;
     QString projectPath,importName;
     QByteArray savedProjectState;
     bool importedUnsaved=false;
@@ -4638,17 +6627,19 @@ private:
     NativeProject captureProject()const{
         NativeProject p;p.text=view->text;p.font=view->font;p.geometry=view->geometry;
         p.look=view->look();p.lighting=view->lighting;p.backdrop=view->backdrop;p.angles=view->angles();p.fitAngles=view->fitAngles();
-        p.zoom=view->zoom;p.pan=view->positionOffset();return p;
+        p.zoom=view->zoom;p.pan=view->positionOffset();
+        if(animationPanel)p.animation=animationPanel->settings();return p;
     }
     bool hasUnsavedChanges()const{return importedUnsaved||nativeProjectState(captureProject())!=savedProjectState;}
     void updateDirtyIndicator(){
         const bool dirty=hasUnsavedChanges();if(isWindowModified()!=dirty)setWindowModified(dirty);
     }
-    void setProjectIdentity(const QString &path,bool imported,const QString &name={}){
-        projectPath=path;importedUnsaved=imported;importName=name;
+    void setProjectIdentity(const QString &path,bool imported,const QString &name={},bool recovered=false,const QString &source={}){
+        clearRecovery();
+        projectPath=path;importedUnsaved=imported;importName=name;recoveredSource=source;
         savedProjectState=nativeProjectState(captureProject());
-        const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+" (imported)"):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.8.0 — "+display+"[*]");
+        const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+(recovered?" (recovered)":" (imported)")):QFileInfo(path).fileName();
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev12 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -4683,6 +6674,7 @@ private:
             spacing->setValue(qRound(p.geometry.lineSpacing));align->setCurrentIndex(int(p.geometry.align));
         }
         view->backdrop=p.backdrop;view->applyLook(p.look);refreshBackground();view->setLighting(p.lighting);syncDesignControls();refreshObjectTarget(wasText&&p.geometry.design.mode!=DesignMode::Text);syncEditingTarget();
+        if(animationPanel)animationPanel->setSettings(p.animation);
         view->restoreCamera(p);refreshStyleControls();syncText();refreshAngles();
     }
     void startNewProject(){
@@ -4692,7 +6684,7 @@ private:
     bool saveNativeTo(const QString &path,bool interactive){
         checkpointHistory();
         QString error;
-        if(!writeNativeProject(path,captureProject(),error)){
+        if(!recovery.saveWithBackup(path,captureProject(),error)){
             qWarning()<<error;
             if(interactive)QMessageBox::warning(this,"Save project failed",error+"\nYour previous saved project has not been replaced.");
             return false;
@@ -4979,14 +6971,120 @@ private:
             quality->setCurrentIndex(int(MeshQuality::High));
             view->geometry.tracking=100;view->geometry.lineSpacing=p.lineSpacing;view->geometry.align=TextAlign::Center;
             view->geometry.quality=MeshQuality::High;
-            view->geometry.design=DesignSettings{};syncDesignControls();refreshObjectTarget();
+            view->geometry.design=DesignSettings{};view->geometry.lettering=LetteringTransform{};syncDesignControls();refreshObjectTarget();
         }
         view->backdrop=BackgroundSettings{};view->applyLook(p.look);refreshBackground();view->setLighting(p.lighting);syncEditingTarget();
         view->rx=p.angles.x();view->ry=p.angles.y();view->rz=p.angles.z();view->fit();
         refreshStyleControls();syncText();
         statusBar()->showMessage("Template applied: "+p.name,3000);
     }
+    void exportModelArtwork(){
+        animationPanel->pause();
+        ModelExportDialog dialog(this);
+        if(dialog.exec()!=QDialog::Accepted)return;
+        const auto options=dialog.options();
+        auto geometry=view->geometry;geometry.quality=options.quality;
+        QString error;ExportModel model;
+        {
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            bool ok=false;
+            try{ok=prepareExportModel(makeTextMesh(view->text,view->font,geometry),geometry,view->look(),options,model,error);}
+            catch(const std::bad_alloc&){error="Insufficient memory. Choose a lower mesh quality or simplify the artwork.";}
+            QApplication::restoreOverrideCursor();
+            if(!ok){QMessageBox::warning(this,"Export 3D model",error);return;}
+        }
+        const auto dims=model.dimensions;
+        QString summary=QString("%1 × %2 × %3 mm · %4 triangles · %5 parts")
+            .arg(dims.x(),0,'f',2).arg(dims.y(),0,'f',2).arg(dims.z(),0,'f',2).arg(model.triangles).arg(model.parts.size());
+        if(!model.closed()){
+            summary+=QString("\n%1 boundary edges, %2 other edge defects. Mesh repair may be needed.").arg(model.openEdges).arg(model.badEdges);
+            if(options.format==ModelFormat::ThreeMF){
+                QMessageBox::warning(this,"3MF mesh validation",summary+"\n3MF requires closed surfaces. Try a simpler bevel or export OBJ for repair.");return;
+            }
+        }
+        if(options.format==ModelFormat::ThreeMF||options.format==ModelFormat::STL){
+            if(model.overlappingPartsPossible)summary+="\nSeparate or intersecting parts may need a boolean union for printing.";
+            summary+="\nEdge validation does not establish self-intersection, minimum wall thickness or printability. Check in your slicer.";
+        }
+        if(QMessageBox::question(this,"Confirm 3D model",summary,QMessageBox::Ok|QMessageBox::Cancel)!=QMessageBox::Ok)return;
+        QFileDialog save(this,"Save 3D model",QDir::homePath(),modelFilter(options.format));
+        save.setAcceptMode(QFileDialog::AcceptSave);save.setFileMode(QFileDialog::AnyFile);
+        save.setDefaultSuffix(modelExtension(options.format));save.selectFile("RBSB-model."+modelExtension(options.format));
+        if(save.exec()!=QDialog::Accepted||save.selectedFiles().isEmpty())return;
+        const auto path=save.selectedFiles().first();QString sidecar;
+        QProgressDialog progress("Writing model…","Cancel",0,0,this);
+        progress.setWindowTitle("Export 3D model");progress.setWindowModality(Qt::ApplicationModal);progress.setMinimumDuration(0);progress.show();
+        bool ok=false;
+        try{ok=writeExportModel(model,options,path,error,[&](const QString &step){
+            progress.setLabelText(step);QApplication::processEvents();return !progress.wasCanceled();
+        },&sidecar);}catch(const std::bad_alloc&){error="Insufficient memory during model export.";}
+        progress.close();
+        if(!ok){if(error!="Export cancelled.")QMessageBox::warning(this,"Export 3D model",error);return;}
+        statusBar()->showMessage("3D model exported: "+QFileInfo(path).fileName(),6000);
+        if(!sidecar.isEmpty())QMessageBox::information(this,"OBJ exported","Keep the companion material file beside the OBJ:\n"+QFileInfo(sidecar).fileName());
+    }
+    bool renderAnimationTo(const QString &path,const AnimationSettings &settings,const AnimationExportOptions &options,
+                           const AnimationExportProgress &progress,QString &error){
+        try{
+            if(!view->beginAnimationRender(captureProject())){error="The graphics engine is not ready, or an export is already active.";return false;}
+            // Freeze the complete clip, then vary only its offscreen pose.
+            // Do not move or repaint the live timeline for every output frame.
+            struct ReleaseSession {Viewport *viewport;~ReleaseSession(){viewport->endAnimationRender();}} release{view};
+            return writeAnimation(path,settings,options,[&](int frame,QString &reason){
+                const auto sample=animationSample(settings,frame);
+                const auto result=view->renderExport(options.raster,nullptr,0,&sample);
+                reason=result.error;return result.image;
+            },progress,error);
+        }catch(const std::bad_alloc &){
+            error="Insufficient memory during animation export. Reduce the export size or mesh quality.";return false;
+        }
+    }
+    void exportAnimation(){
+        if(!animationPanel||!view->ready){QMessageBox::warning(this,"Export animation","The graphics engine is not ready.");return;}
+        animationDock->show();animationPanel->pause();
+        const auto settings=animationPanel->settings();
+        if(settings.mode==MotionMode::None){
+            QMessageBox::information(this,"Export animation","Choose an animation template or motion in the Animation timeline first.");return;
+        }
+        AnimationExportDialog dialog(this,settings);if(dialog.exec()!=QDialog::Accepted)return;
+        const auto options=dialog.options();QString path;
+        if(options.format==AnimationFormat::PNGSequence){
+            const auto parent=QFileDialog::getExistingDirectory(this,"Choose a parent folder for the PNG sequence",QDir::homePath());
+            if(parent.isEmpty())return;
+            bool accepted=false;
+            const auto name=QInputDialog::getText(this,"PNG sequence","New folder name:",QLineEdit::Normal,"RBSB-frames",&accepted).trimmed();
+            if(!accepted)return;
+            if(name.isEmpty()||name=="."||name==".."||name.contains('/')||name.contains('\\')){
+                QMessageBox::warning(this,"Export animation","Enter a simple new folder name.");return;
+            }
+            path=QDir(parent).filePath(name);
+        }else{
+            QFileDialog save(this,"Save animation",QDir::homePath(),animationFormatFilter(options.format));
+            save.setAcceptMode(QFileDialog::AcceptSave);save.setFileMode(QFileDialog::AnyFile);
+            save.setDefaultSuffix(animationExtension(options.format));save.selectFile("RBSB-animation."+animationExtension(options.format));
+            if(save.exec()!=QDialog::Accepted||save.selectedFiles().isEmpty())return;
+            path=save.selectedFiles().first();
+        }
+        QString error;const int count=animationExportFrames(settings);
+        QProgressDialog progress("Rendering animation…","Cancel",0,count,this);
+        progress.setWindowTitle("Export animation");progress.setWindowModality(Qt::ApplicationModal);
+        progress.setMinimumDuration(0);progress.setAutoClose(false);progress.setAutoReset(false);progress.show();
+        const bool ok=renderAnimationTo(path,settings,options,[&](int frame,int total,const QString &message){
+            progress.setLabelText(QString("%1\nFrame %2 / %3").arg(message).arg(frame).arg(total));
+            if(progress.value()!=frame)progress.setValue(frame);
+            QApplication::processEvents();return !progress.wasCanceled();
+        },error);
+        progress.close();
+        if(!ok){
+            if(error=="Export cancelled.")statusBar()->showMessage("Animation export cancelled; no partial output saved.",5000);
+            else QMessageBox::warning(this,"Animation export failed",error.isEmpty()?"Unable to render the animation.":error);
+            return;
+        }
+        statusBar()->showMessage(QString("Exported %1 · %2 frames · %3 FPS").arg(QFileInfo(path).fileName()).arg(count).arg(settings.fps),12000);
+    }
     void exportArtwork(){
+        // Freeze a displayed animation frame through the modal export dialogs.
+        if(animationPanel)animationPanel->pause();
         if(!view->ready){QMessageBox::warning(this,"Export image","The graphics engine is not ready.");return;}
         const qreal dpr=view->devicePixelRatioF();
         RasterExportDialog optionsDialog(this,QSize(qRound(view->width()*dpr),qRound(view->height()*dpr)),view->geometry.quality);
@@ -5067,6 +7165,12 @@ private:
     QPushButton *browseShapes=nullptr,*svgImport=nullptr,*svgRemove=nullptr,*svgLibraryButton=nullptr;
     QToolButton *svgLibraryRail=nullptr;
     QLabel *svgName=nullptr;QString svgError;
+    QSpinBox *letterWidth=nullptr,*letterHeight=nullptr,*letterX=nullptr,*letterY=nullptr,*letterRotation=nullptr;
+    QCheckBox *letterLock=nullptr;QPushButton *letterMatchSvg=nullptr,*letterReset=nullptr;
+    QGroupBox *svgSizeControls=nullptr;
+    QComboBox *svgSizeReference=nullptr;
+    QSpinBox *svgWidth=nullptr,*svgHeight=nullptr,*svgPosX=nullptr,*svgPosY=nullptr,*svgRotation=nullptr;
+    QCheckBox *svgLock=nullptr;QPushButton *svgSizeReset=nullptr,*svgTransformReset=nullptr;
     bool loadSvgFile(const QString &file){
         SvgShape asset;
         if(!importSvgShape(file,asset,svgError))return false;
@@ -5085,6 +7189,9 @@ private:
         }
         checkpointHistory();auto &d=view->geometry.design;
         d.customShape=std::move(asset);d.useCustomShape=true;
+        // Each new artwork begins at its source proportions. Using the
+        // shape dropdown to revisit the current SVG keeps its saved sizing.
+        d.svgSize=SvgSizeSettings{};
         const bool wasText=d.mode==DesignMode::Text;if(wasText)d.mode=DesignMode::Board;
         syncDesignControls();refreshObjectTarget(wasText);syncEditingTarget();view->rebuild();selectInspector(9);checkpointHistory();
         return true;
@@ -5106,15 +7213,30 @@ private:
         designShapeBox->setCurrentIndex(d.useCustomShape?customIndex:int(d.shape));designPadding->setValue(d.padding);designThickness->setValue(d.thickness);
         designBorder->setValue(d.borderWidth);designBevel->setValue(d.bevel);designFinishBox->setCurrentIndex(d.finish);designProfile->setCurrentIndex(d.profile);
         const bool panel=d.mode!=DesignMode::Text;
+        const auto &letter=view->geometry.lettering;
+        letterWidth->setValue(letter.width);letterHeight->setValue(letter.height);letterLock->setChecked(letter.lockOriginal);
+        letterX->setValue(letter.offsetX);letterY->setValue(letter.offsetY);letterRotation->setValue(letter.rotation);
+        letterMatchSvg->setEnabled(panel&&d.useCustomShape&&d.customShape.valid());
+        svgSizeControls->setVisible(panel&&d.useCustomShape&&d.customShape.valid());
+        const auto &t=d.svgSize;
+        svgSizeReference->setCurrentIndex(t.fixedSize?1:0);
+        const int low=t.fixedSize?MinSvgDimension:MinSvgScale,high=t.fixedSize?MaxSvgDimension:MaxSvgScale;
+        svgWidth->setRange(low,high);svgHeight->setRange(low,high);
+        svgWidth->setValue(t.width);svgHeight->setValue(t.height);svgLock->setChecked(t.lockOriginal);
+        svgLock->setText(t.fixedSize?"Lock proportions":"Lock original proportions");
+        svgLock->setToolTip(t.fixedSize?"Preserve the current width-to-height ratio while resizing.":"Match height to width to restore the source aspect ratio, then adjust both together.");
+        svgPosX->setValue(t.offsetX);svgPosY->setValue(t.offsetY);svgRotation->setValue(t.rotation);
         for(QWidget *field:std::initializer_list<QWidget*>{designShapeBox,browseShapes,designPadding,designThickness,designBevel,designColour,designFinishBox,designProfile})
             field->setEnabled(panel);
+        designPadding->setEnabled(panel&&!(d.useCustomShape&&t.fixedSize));
+        designPadding->setToolTip(d.useCustomShape&&t.fixedSize?"Fixed artwork size ignores auto-padding. Switch to Relative to SVG to adjust padding.":"Add space around the lettering.");
         designBorder->setEnabled(d.mode==DesignMode::Border);if(resetPanelColours)resetPanelColours->setEnabled(panel);
         designColour->setText(d.colour.name().toUpper());
         designColour->setStyleSheet(QString("QPushButton { background: %1; color: %2; }").arg(d.colour.name(),d.colour.lightness()>128?"#111111":"#ffffff"));
         const QStringList hints{"Free-standing 3D text.","Flat lettering on a solid button.","Raised 3D letters on a solid plaque.",
                                 "True holes through the plaque. Letter counters may form separate islands.",
                                 "An open 3D frame surrounding free-standing letters."};
-        designHint->setText(hints.value(mode)+(d.useCustomShape&&panel?" SVG proportions are preserved. Adjust padding to fit lettering.":""));designSync=false;
+        designHint->setText(hints.value(mode)+(d.useCustomShape&&panel?" Resize, move or rotate the SVG independently.":""));designSync=false;
     }
     bool panelTarget()const{return objectTarget&&objectTarget->currentIndex()==1&&view->geometry.design.mode!=DesignMode::Text;}
     void refreshObjectTarget(bool preferPanel=false){
@@ -5455,30 +7577,108 @@ static int geometryTest(){
     qInfo()<<"Geometry tests passed: blank, invalid depth, glyphs, depth, surfaces and hole preservation";
     return 0;
 }
+// Prefer native PNG sizes to guarantee sharp branding without relying on an
+// optional Qt SVG image plugin or the user's desktop icon theme.
+static const int appIconSizes[]={16,22,24,32,48,64,128,256,512};
+static QIcon brandedAppIcon(){
+    QIcon icon;
+    for(int size:appIconSizes)
+        icon.addFile(QString(":/app-icons/%1.png").arg(size),QSize(size,size));
+    return icon;
+}
+static int appIconTest(){
+    const auto icon=QApplication::windowIcon();
+    if(icon.isNull()||QGuiApplication::desktopFileName()!="rbsb-3d-maker")return 1;
+    QWidget sample; // Top-level windows inherit the application icon.
+    const auto windowIcon=sample.windowIcon();
+    for(int size:appIconSizes){
+        const QSize requested(size,size);
+        if(!icon.availableSizes().contains(requested))return 2;
+        const auto pix=windowIcon.pixmap(requested);
+        if(pix.isNull()||pix.size()!=requested||!pix.hasAlphaChannel())return 3;
+        const auto image=pix.toImage();
+        if(qAlpha(image.pixel(0,0))!=0||qAlpha(image.pixel(size/2,size/3))<200)return 4;
+    }
+    qInfo()<<"Branded application icon: all nine native sizes, desktop identity and window inheritance passed";
+    return 0;
+}
 int main(int argc,char **argv){
+    bool probe=false,testSession=false,advancedWorker=false,advancedSmoke=false;
+    for(int i=1;i<argc;++i){
+        const QString a=QString::fromLocal8Bit(argv[i]);
+        if(a=="--graphics-probe")probe=true;
+        if(a=="--advanced-benchmark-worker"||a=="--advanced-benchmark-worker-smoke"){advancedWorker=true;advancedSmoke=a.endsWith("-smoke");}
+        if(a.endsWith("-test")||a=="--smoke"||a.endsWith("-smoke")||a.startsWith("--recovery-"))testSession=true;
+    }
+    if(!probe&&!advancedWorker)prepareGraphicsLaunch(QString::fromLocal8Bit(argv[0]),testSession);
     QSurfaceFormat format;format.setVersion(3,3);format.setProfile(QSurfaceFormat::CoreProfile);
     format.setDepthBufferSize(24);format.setStencilBufferSize(8);format.setSamples(4);QSurfaceFormat::setDefaultFormat(format);
     QApplication app(argc,argv);
+    if(probe)return graphicsProbe();
+    if(advancedWorker)return runAdvancedWorker(advancedSmoke);
+    QGuiApplication::setDesktopFileName("rbsb-3d-maker");
+    QApplication::setWindowIcon(brandedAppIcon());
+    if(app.arguments().contains("--app-icon-test"))return appIconTest();
+    if(app.arguments().contains("--graphics-benchmark-test"))return graphicsBenchmarkTest();
+    if(app.arguments().contains("--graphics-policy-test"))return graphicsPolicyTest();
     app.setStyle(QStyleFactory::create("Fusion"));Window::applyTheme(false);
+    if(app.arguments().contains("--model-export-test")){
+        const int i=app.arguments().indexOf("--model-export-test");
+        auto folder=app.arguments().value(i+1);if(folder.startsWith("--"))folder.clear();
+        return modelExportTest(folder,app.arguments().contains("--require-blender"));
+    }
+    if(app.arguments().contains("--help-test")){const int i=app.arguments().indexOf("--help-test");return HelpCenter::selfTest(app.arguments().value(i+1));}
     if(app.arguments().contains("--geometry-test"))return geometryTest();
     if(app.arguments().contains("--design-test"))return designTest();
     if(app.arguments().contains("--svg-test"))return svgShapeTest()||svgGeometryTest();
     if(app.arguments().contains("--svg-library-test"))return svgLibraryTest();
+    if(app.arguments().contains("--animation-test"))return animationTest();
+    if(app.arguments().contains("--production-test"))return productionTest();
+    if(app.arguments().contains("--timeline-test"))return timelineTest();
     if(app.arguments().contains("--camera-test"))return cameraMathTest();
     if(app.arguments().contains("--bevel-test"))return bevelTest();
     if(app.arguments().contains("--typography-test"))return typographyTest();
-    if(app.arguments().contains("--import-test"))return importTest();
     if(app.arguments().contains("--smooth-test"))return smoothTest();
     if(app.arguments().contains("--part-test"))return partTest();
     if(app.arguments().contains("--project-test"))return nativeProjectTest();
     if(app.arguments().contains("--texture-test"))return textureTest();
-    Window w;
+    if(app.arguments().contains("--recovery-store-test"))return RecoveryStore::selfTest();
     const auto args=app.arguments();
-    if(args.contains("--open-xara")){const int i=args.indexOf("--open-xara");if(i+1>=args.size()||!w.loadProject(args.at(i+1),false))return 4;}
+    QTemporaryDir temporaryProtection;
+    QString protectionRoot;
+    for(const auto &arg:args)if(arg=="--smoke"||arg.endsWith("-smoke"))protectionRoot=temporaryProtection.path();
+    if(args.contains("--recovery-crash-fixture"))protectionRoot=args.value(args.indexOf("--recovery-crash-fixture")+1);
+    if(args.contains("--recovery-after-crash"))protectionRoot=args.value(args.indexOf("--recovery-after-crash")+1);
+    Window w(protectionRoot);
     if(args.contains("--open-project")){const int i=args.indexOf("--open-project");if(i+1>=args.size()||!w.openNative(args.at(i+1),false))return 4;}
     // Desktop/file-manager association invokes the binary with a single path.
     if(args.size()==2&&args.at(1).endsWith(".rbsb3d",Qt::CaseInsensitive)&&!w.openNative(args.at(1),true))return 4;
     w.show();
+    if(args.size()==1)QTimer::singleShot(650,&w,[&]{w.offerRecovery();});
+    if(args.contains("--advanced-benchmark-smoke")){
+        const int i=args.indexOf("--advanced-benchmark-smoke");
+        QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAdvancedGraphicsWorkspace(args.value(i+1),args.contains("--full"))?0:38);});
+    }
+    if(args.contains("--graphics-smoke")){
+        const int i=args.indexOf("--graphics-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkGraphicsWorkspace(args.value(i+1))?0:37);});
+    }
+    if(args.contains("--performance-smoke")){
+        const int i=args.indexOf("--performance-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkPerformanceWorkspace(args.value(i+1))?0:36);});
+    }
+    if(args.contains("--recovery-smoke")){
+        const int i=args.indexOf("--recovery-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkRecoveryWorkspace(args.value(i+1))?0:33);});
+    }
+    if(args.contains("--recovery-crash-fixture")){
+        const int i=args.indexOf("--recovery-crash-fixture");
+        QTimer::singleShot(650,&app,[&,i]{if(!w.createCrashFixture(args.value(i+2)))app.exit(34);});
+    }
+    if(args.contains("--recovery-after-crash")){
+        const int i=args.indexOf("--recovery-after-crash");
+        QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAfterCrash(args.value(i+2),args.value(i+3))?0:35);});
+    }
+    if(args.contains("--help-smoke")){
+        const int i=args.indexOf("--help-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkHelpWorkspace(args.value(i+1))?0:32);});
+    }
     if(args.contains("--camera-smoke")){
         const int i=args.indexOf("--camera-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkCameraWorkspace(args.value(i+1),args.value(i+2),args.value(i+3))?0:11);});
     }
@@ -5502,6 +7702,30 @@ int main(int argc,char **argv){
     }
     if(args.contains("--shadow-smoke")){
         const int i=args.indexOf("--shadow-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkShadowWorkspace(args.value(i+1))?0:21);});
+    }
+    if(args.contains("--production-smoke")){
+        const int i=args.indexOf("--production-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkProductionWorkspace(args.value(i+1))?0:41);});return app.exec();
+    }
+    if(args.contains("--timeline-smoke")){
+        const int i=args.indexOf("--timeline-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkTimelineWorkspace(args.value(i+1))?0:40);});return app.exec();
+    }
+    if(args.contains("--animation-studio-smoke")){
+        const int i=args.indexOf("--animation-studio-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAnimationStudioWorkspace(args.value(i+1))?0:39);});
+        return app.exec();
+    }
+    if(args.contains("--animation-export-smoke")){
+        const int i=args.indexOf("--animation-export-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAnimationExportWorkspace(args.value(i+1))?0:31);});
+    }else if(args.contains("--animation-smoke")){
+        const int i=args.indexOf("--animation-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAnimationWorkspace(args.value(i+1))?0:29);});
+        return app.exec();
+    }
+    if(args.contains("--lettering-smoke")){
+        const int i=args.indexOf("--lettering-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkLetteringWorkspace(args.value(i+1))?0:42);});
+        return app.exec();
+    }
+    if(args.contains("--svg-sizing-smoke")){
+        const int i=args.indexOf("--svg-sizing-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSvgSizingWorkspace(args.value(i+1))?0:30);});
+        return app.exec();
     }
     if(args.contains("--svg-smoke")){
         const int i=args.indexOf("--svg-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkSvgWorkspace(args.value(i+1))?0:28);});

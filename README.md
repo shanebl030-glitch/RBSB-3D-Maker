@@ -37,8 +37,6 @@ Development prototype, not a production release.
 - Real extruded glyph meshes with holes, shaped font runs, editable multiline text and independent font family, relative size, bold/italic styling on selected text.
 - Tracking, line spacing, alignment, 33 original bevel profiles (plus no bevel), adjustable bevel width (0.0–36.0) with automatic topology protection, adaptive Bézier flattening, analytic side/bevel normals, continuous sharp-terminal normal transitions and refined bevel-ring sampling, Preview/High/Ultra geometry detail, independent front, back, bevel, extrusion and background colours with live in-panel saturation/value field, hue spectrum, RGB/HSV channels and hexadecimal entry.
 - Canvas-first workspace with two compact top toolbars, original quick-tool rail, dockable and collapsible right properties inspector, dark/light themes, large automatic-fit OpenGL preview, rotation and zoom.
-- Experimental Xara 3D Maker XML `.x3d` import: editable characters and font runs, approximate size, colours, global depth, bevel and view angles. Missing fonts use the system fallback. Import warns about unsupported or approximate settings. This is not standard X3D scene import, and does not overwrite the source.
-- No production release; exact Xara appearance, imported mixed depths/materials, imported lighting, texture and animation import are pending.
 
 Not yet implemented: full HDR environment maps, multi-interface/ray-traced scene refraction, vector shape import, animation, and vector/animation export.
 
@@ -54,7 +52,7 @@ Choose a design directly from the left-hand **Design** group. The right-hand ins
 - **Cut-out**: genuine three-dimensional letter-shaped holes through the panel, including preserved counters (e.g. the centres of O and B). These counters may be separate islands; this is not a fabrication-ready stencil.
 - **Border**: open extruded frame surrounding the lettering; no background panel.
 
-Choose any of 32 original shape presets from **Design settings → Shape**, or open **Browse shapes…** for the searchable visual gallery. Shapes include the four original presets, square, capsule, chamfered and inset-corner rectangles, diamond, triangle/inverted triangle, regular polygons (5–12 sides, excluding 11), trapezoids, parallelogram, shield, arch, heart, four stars, cross, gear, scalloped and ticket. New shapes fit the padded text envelope, preserving multiline lettering even across concave notches. New frames use a true outward offset so their opening remains continuous. Very deep bevels may automatically narrow to preserve topology. Adjust padding, panel thickness, edge bevel, border width, panel colour and panel finish independently of text. Panel geometry fits the complete text outline, including multiple lines. Select **Panel** or **Frame** from the Edit object dropdown above Properties to use the existing Extrusion, Bevel, Surface colours, Advanced materials and Surface textures tools on that object. Choose Lettering to return to text. Every panel has an independent bevel profile, front/side/bevel/back/gradient-end colours, advanced finish parameters and four independent texture assignments; the scene background and lighting remain shared. Other unset panel colours are derived from the front colour until individually edited. Reset other panel colours restores that convenient linked default. The same real meshes render in preview and exported images. Design selections and settings participate in editable projects, Undo/Redo and unsaved-change tracking. Sample-text templates intentionally restore Text only; style-only templates preserve the active design. Xara design flags are approximated using the original oval geometry; original shape assets, proportions and panel materials are not imported.
+Choose any of 32 original shape presets from **Design settings → Shape**, or open **Browse shapes…** for the searchable visual gallery. Shapes include the four original presets, square, capsule, chamfered and inset-corner rectangles, diamond, triangle/inverted triangle, regular polygons (5–12 sides, excluding 11), trapezoids, parallelogram, shield, arch, heart, four stars, cross, gear, scalloped and ticket. New shapes fit the padded text envelope, preserving multiline lettering even across concave notches. New frames use a true outward offset so their opening remains continuous. Very deep bevels may automatically narrow to preserve topology. Adjust padding, panel thickness, edge bevel, border width, panel colour and panel finish independently of text. Panel geometry fits the complete text outline, including multiple lines. Select **Panel** or **Frame** from the Edit object dropdown above Properties to use the existing Extrusion, Bevel, Surface colours, Advanced materials and Surface textures tools on that object. Choose Lettering to return to text. Every panel has an independent bevel profile, front/side/bevel/back/gradient-end colours, advanced finish parameters and four independent texture assignments; the scene background and lighting remain shared. Other unset panel colours are derived from the front colour until individually edited. Reset other panel colours restores that convenient linked default. The same real meshes render in preview and exported images. Design selections and settings participate in editable projects, Undo/Redo and unsaved-change tracking. Sample-text templates intentionally restore Text only; style-only templates preserve the active design.
 
 ## Advanced materials
 
@@ -80,7 +78,7 @@ Saving or Save As retains the history and returning to the saved state clears th
 
 Use **File → New project** (Ctrl+N), **Open project** (Ctrl+O), **Save project** (Ctrl+S), and **Save project as** (Ctrl+Shift+S). Native `.rbsb3d` files contain versioned JSON with the complete supported editable artwork: text and UTF-16 style runs, fonts/relative size/bold/italic, tracking/line spacing/alignment, mesh quality, default and per-part geometry, exact RGBA colours, material finishes, three-light rig, rotation, fit-reference orientation, zoom and canvas offsets. Fonts are referenced by name, not embedded, and absent fonts use the system fallback. Native projects are distinct from exported raster images. File-manager MIME association and command-line `--open-project path.rbsb3d` are supported.
 
-Save writes atomically without direct-write fallback. Opening validates format, schema version, bounds and character runs before replacing the active design; malformed, oversized (over 48 MiB or 20,000 UTF-16 text units) and newer-version files are rejected. Mesh rendering still has its existing 2,000-unit limit. Dirty-state protection covers text, styles, lighting, colour, geometry and camera changes; New/Open/Import/Quit ask to Save, Discard or Cancel when changes are unsaved. **File → Import Xara project** remains experimental, and imported artwork saves to a new native file without modifying the original .x3d. Unsaved crash recovery/autosave and future non-texture asset embedding are not yet implemented.
+Save writes atomically without direct-write fallback. Opening validates format, schema version, bounds and character runs before replacing the active design; malformed, oversized (over 48 MiB or 20,000 UTF-16 text units) and newer-version files are rejected. Mesh rendering still has its existing 2,000-unit limit. Dirty-state protection covers text, styles, lighting, colour, geometry and camera changes; New/Open/Quit ask to Save, Discard or Cancel when changes are unsaved. See the automatic recovery and backup workflow below.
 
 ## Selection properties
 
@@ -100,7 +98,7 @@ Choose whether to keep text and font styling, keep the text with the template's 
 
 Open the **Lighting** tool in the left tool rail. Select key, fill or rim light, set Enabled, RGB colour, intensity (0–200%), azimuth and elevation, and adjust the independent ambient level. Lights are directional in view space; spinning the artwork changes its orientation relative to the lights. Drag a numbered handle to aim a light without rotating or zooming the artwork. Hold Shift while dragging to switch between front and rear hemispheres. The dotted circle represents the direction sphere, and a dashed handle indicates a rear light. Hide the controls with Show light direction handles, or leave the Lighting panel. Reset lighting returns the original neutral key/fill (rim is available but initially disabled).
 
-Lighting changes the real OpenGL output across all surface finishes. Templates apply a lighting rig; applying a classic Xara import resets it to the neutral default. An offscreen export renders the lighting but never the edit handles. This is directional lighting plus procedural studio reflections, not physically based global illumination or cast shadows.
+Lighting changes the real OpenGL output across all surface finishes. Templates apply a lighting rig. An offscreen export renders the lighting but never the edit handles. This is directional lighting plus procedural studio reflections, not physically based global illumination or cast shadows.
 
 ## Bevel width
 
@@ -131,7 +129,7 @@ cmake --build build
 
 GitHub Actions builds the project, runs geometry, bevel, typography and import tests and software OpenGL smoke tests under Xvfb, and generates an installable development package. Real Intel/NVIDIA/AMD driver validation is a separate hardware acceptance gate. No production release without owner approval.
 
-See [development roadmap](docs/ROADMAP.md). The Xara import fixture is synthetic and does not contain a user's private artwork or project.
+See [development roadmap](docs/ROADMAP.md).
 
 License decision is pending owner approval; public visibility does not grant a software license.
 
@@ -149,3 +147,218 @@ This is a silhouette importer, not a full SVG renderer. It accepts filled paths 
 ### Built-in SVG artwork library — Stage 5A / 0.8.0-dev5
 
 Click **SVG library** on the left or **SVG artwork library…** in Design settings. Browse 24 original local vector artworks with real silhouette previews, name search and four categories: Badges & emblems, Plaques & signs, Open frames and Decorative. Selecting an artwork uses the same SVG mesh, materials and editable panel controls as importing your own file. In Text only mode, selection switches to Board; other design modes remain unchanged. For an artwork with a pre-cut centre opening, Board preserves its original open-frame silhouette. The separate **Import SVG…** button remains available. The chosen library artwork is stored as an embedded SVG in schema 12, so projects never depend on a separately installed asset or catalogue index. Library browsing/cancelling does not change the project; applying, replacing and removing are undoable. The bundled library is offline and read-only (individual imported SVGs are retained in their projects, not automatically added to the catalogue).
+
+### Animation foundation — Stage 6A / 0.9.0-dev1
+
+Open **Animation** from the workspace toolbar or the Animation menu. Choose horizontal/vertical rotation or swing, then set duration, FPS and the start/end offsets relative to your View settings. Play, pause, stop, step or scrub with the frame slider. Loop repeats the cycle; Preview speed changes playback only, not the intended frame timing. Stop or close the timeline to return to the original artwork view. The saved project retains animation settings (schema 13), not the transient playhead. Existing non-animated files keep their previous schema. Export image pauses playback and renders the displayed pose; animated file export is a later milestone. The same mesh and effects renderer is used for preview; real-time smoothness depends on artwork complexity and the GPU.
+
+### Independent SVG sizing — 0.9.0-dev1.1
+
+Select a library artwork or import an SVG, then open **Design settings → SVG size**. Width (length) and height each range from 25% to 400% of the original auto-sized silhouette. The default is 100% on both axes. **Lock original proportions** matches height to the current width when enabled, and then links the two. Reset size returns both to 100%. Only the SVG changes: the lettering, depth and bevel settings remain independent. Size changes persist in schema 14 (older unmodified shapes still save in the prior schema) and use the same contour pipeline for preview and export. The controls are hidden for parametric shapes, and switching back to the currently embedded SVG restores its settings. A different SVG starts at its original proportions. Some arbitrary open or concave shapes still require manual sizing/letter placement; no automatic containment is promised.
+
+### SVG transformations — 0.9.0-dev1.2
+
+Under **Design settings → SVG transform**, choose **Fixed artwork size** to specify the SVG's actual unrotated width (length) and height independently (1–800% of the neutral artwork span; 100% = 2 mesh units). Unlike **Relative to SVG**, fixed dimensions ignore the auto-padding setting and do not depend on the source aspect ratio. Switching modes converts the current dimensions to the nearest permitted whole percentage. Lock proportions links the current fixed-size aspect ratio; relative mode retains the existing original-proportions lock. X/Y offsets (±200% of the neutral span) and rotation (±180°, positive counterclockwise) move the SVG in the local artwork plane, not the lettering. Reset size restores the original proportions; Reset transformations returns to the original relative sizing, centred and unrotated. Geometry is transformed before text cuts, border offsets and bevels, preserving editable text, materials, original embedded SVG and export quality. The viewport can still automatically fit the entire scene, so apparent on-screen size may change. New transforms save in schema 15; unchanged projects continue to use the older schema, including schema 14 sizing. A new SVG starts untransformed. Arbitrary shapes may require manual placement to contain all letters.
+
+### Animation templates and animated export (0.9.0-dev2)
+
+The Animation workspace includes 25 motion templates: rotation, tumble,
+swing, rock, slide, zoom, pulse, bounce, orbit, spiral, fly-through and
+perspective title crawl. Templates change motion only, retaining the artwork.
+Adjust duration, FPS, strength, easing, loop and direction as applicable.
+Use Play/Pause (Ctrl+Space), first/last frame, previous/next frame and the
+timeline to preview; stop restores the still composition.
+Animation settings are saved with native projects and participate in undo/redo.
+Older native projects retain their previous animation behaviour.
+
+Choose **File → Export animation…**, the Animation menu or the timeline
+export button to render an animation with the same 3D materials, lighting
+and geometry used by still-image export:
+
+- MP4 (H.264), WebM (VP9), animated GIF, or numbered PNG frames.
+- MP4, WebM and PNG sequences support up to 3840 × 2160 at up to 60 FPS
+  (even dimensions for video, within the supported pixel limit).
+- GIF is limited to 720p and 30 FPS; its palette is quantised.
+- PNG sequences support transparent backgrounds.
+- Animation exports are silent; FFmpeg encodes video locally, without a network service.
+- Choose fit-artwork or match-view framing, mesh quality and antialiasing.
+  Output keeps a fixed frame while the artwork moves.
+- Export renders every frame; rendering high-resolution or complex artwork
+  can take considerably longer than playback. Cancelling preserves existing
+  output and discards partial renders.
+
+The Debian package includes FFmpeg as a dependency. Advanced motion settings
+use native format 16; projects using legacy motion and other legacy settings
+retain the earlier compatible format where possible.
+
+### Static 3D model export (0.9.0-dev3)
+
+Choose **File → Export 3D model…** (Ctrl+Shift+M) to export the actual
+extruded artwork, not a raster image. Choose High/Ultra detail, a physical
+width in millimetres (default 100 mm), and face-up or upright orientation.
+Geometry is placed with its lowest point at Z=0 and centred in X/Y.
+The view camera and transient animation pose do not change the model.
+
+- **3MF:** standard ZIP-packaged manufacturing model, explicit millimetres
+  and per-face base colours. Requires closed, consistently oriented surfaces.
+- **STL:** binary mesh in millimetre coordinates, including holes and bevels;
+  STL has no units field, materials or colours.
+- **OBJ:** indexed mesh, corner normals and companion MTL for base colours.
+  Keep both files together; existing MTL files are never overwritten.
+- **PLY:** indexed binary little-endian mesh with vertex and per-face colours;
+  colour support varies by reader.
+- **BLEND:** native mesh objects and approximate Principled BSDF materials
+  saved using locally installed Blender in background mode. Install with
+  `sudo apt install blender` if desired. No online service or Blender add-on
+  is required; Blender is optional for all other formats.
+
+Exports retain text geometry, SVG outlines, board/border/cutout geometry,
+individual styles and actual extrusion. They do not recreate the editor's
+procedural textures, lighting, reflection, shadow, camera or animation.
+The model exporter welds coincident vertices, attempts to stitch collinear
+boundary T-junctions, drops degenerate triangles and checks edge orientation.
+Closed edges do not guarantee absence of self-intersections, sufficient
+wall thickness or printability. Separate and overlapping artwork parts are
+not automatically boolean-unioned; check or repair in the intended slicer
+before printing. Model export has a 1.5 million triangle limit and does not
+silently reduce requested mesh quality.
+
+
+### Offline Help Centre (0.9.0-dev4)
+
+Open **Help → Help Centre…** or press **F1**. The non-modal window includes
+34 guided topics in 11 categories, full-text keyword search (Ctrl+F), internal
+links, back/forward history and a return-to-home button. The documentation is
+bundled in the executable, so no network connection or external files are
+required. Help also has direct keyboard shortcut and 3D printing menu entries.
+Topics cover projects, templates, selection, typography, shapes and SVG sizing,
+geometry, materials, textures, lighting and scene effects, mesh/export quality,
+animation, model formats, Blender imports/navigation, slicers and print-job
+transfer. Model exports are geometry, not printer-ready instructions; the
+printer's own slicer and validation remain necessary. Opening, searching and
+closing Help does not modify the artwork or its history.
+
+
+### Automatic recovery and saved-version backups (0.9.0-dev5)
+
+Unsaved artwork receives a separate local recovery copy every 30 seconds
+(or immediately via **File → Create recovery copy now**). A successful save
+clears the active recovery copy; New/Open/Import and normal close clear it
+only after the existing unsaved-work decision. A normal launch offers
+inactive crash copies. **File → Recovery & backups…** lists inactive recovery
+copies and the last three previous saved versions per native project.
+Restore opens editable, unsaved artwork and does not overwrite the source.
+The old recovery copy is removed only after the recovered artwork has a
+new durable recovery copy. Native project schemas are unchanged.
+
+Protection records are local under the XDG user data directory (normally
+`~/.local/share/rbsb-3d-maker`), use atomic writes, validation, checksums and
+session locks. Backup failure prevents overwriting an existing project;
+Save As can write a new file. Recovery is not a substitute for normal saves
+and external backups; recent edits since the last successful snapshot can
+be lost. Undo history is session-only. The offline Help Centre now includes
+the recovery workflow.
+
+
+### Graphics diagnostics and render-efficiency pass (0.9.0-dev6)
+
+**Help → Graphics diagnostics…** reports the active OpenGL renderer/vendor,
+driver and shading language, device limits, display scale, editor quality
+and counts of mesh uploads, animation frames and shadow-map reuse. Copy
+the report for support. This is detection, not a change to hybrid GPU
+selection or graphics-driver settings.
+
+Animation export freezes the editable artwork and reuses a single transient
+GPU mesh per clip, including exact selected quality, textures, lighting and
+camera. It renders sampled poses offscreen without moving the editor playhead.
+The buffer is released on completion, cancellation or error. Preview and still
+exports keep independent buffers. Directional shadow depth maps are cached
+by mesh version, pose, light direction, receiver distance and requested map
+resolution; shading-only changes reuse the map. No mesh detail, MSAA,
+shadow resolution or 8K export quality is reduced. The preview catches mesh
+allocation failures and supplies an actionable status rather than crashing.
+
+Focused real-OpenGL QA compares fresh and cached frames pixel-for-pixel,
+checks six same-artwork mesh uploads become one, exercises cache invalidation,
+verifies the diagnostic dialog and checks real encoders and cancellation.
+Software-renderer timing is evidence for the fixture only, not a claim about
+physical Intel/NVIDIA performance.
+
+### Hybrid graphics preferences and benchmark (0.9.0-dev7)
+
+**View → Graphics preference…** offers Automatic (default), High Performance,
+Power Saving and System Default. Preferences are local application settings,
+not native project changes. Restart normally after saving the setting. On
+supported hybrid Linux systems, Automatic/High Performance requests a detected
+performance adapter via NVIDIA PRIME or Mesa PCI selection. Power Saving
+requests the detected Intel/boot adapter. Device classification is heuristic
+and the exact adapter depends on the driver; unsupported or single-adapter
+systems use the system default. Explicit environment overrides are respected.
+A separate, bounded Qt OpenGL probe must return a usable context and the
+expected vendor before the app applies the request; otherwise the original
+environment is retained. No system configuration, drivers or power settings
+are changed. Actual renderer and startup outcome appear in diagnostics and the
+status bar. If startup still fails, use the system-default preference in the
+local settings file (~/.config/RBSB/RBSB 3D Maker.ini, graphics/preference =
+system-default), or the launch environment you normally use.
+
+**Help → Graphics benchmark…** renders a fixed eight-frame 960 × 540 real
+offscreen animation fixture, High mesh detail, anti-aliasing, shadows,
+reflection and AO. Reports first-frame setup, warm-frame and total elapsed
+time and warm rendered frames/s, including readback (not viewport FPS or
+encoding performance). Cancellation takes effect between frames; no changes
+to the user's artwork, playhead settings, export defaults or native schema.
+Compare completed v1 reports under similar conditions. Physical hybrid
+hardware testing remains necessary; CI uses a software OpenGL renderer.
+
+### Advanced graphics benchmarking (0.9.0-dev8)
+
+The original 960 × 540 quick benchmark v1 remains unchanged. **Help →
+Advanced graphics benchmark…** runs fixed native 1080p High (24 frames),
+4K Ultra (4 frames), 8K Ultra (one tiled still) cases in separate processes
+with textured, beveled artwork, studio background, three lights, shadows,
+reflection and AO. Actual render times include mesh setup, AA and readback,
+not encoding. Report actual dimensions/quality, frame counts, first/warm
+timings, AA samples, tiles, four-byte output image storage and driver limits.
+Dedicated/available VRAM telemetry is queried only when the active OpenGL
+driver advertises NVX_gpu_memory_info; the values are approximate, not peak
+allocations. Shared or unsupported devices report unavailable.
+
+On a supported hybrid pair, run both adapter plans sequentially with the
+original session environment, without restarting or changing the live editor.
+Explicit external overrides disable auto comparison. Each worker is isolated,
+cancellable, bounded to 12 minutes and leaves no project output. A recommendation
+requires complete full v2 runs, distinct confirmed renderers, equal effective
+AA and tiling, and at least 5% lower combined time. This is a weighted-by-workload
+suite, not a universal hardware ranking. Apply only by clicking **Use
+recommendation in Automatic**; it stores the detected pair, winner and GL
+renderer/driver, then uses them on the next launch only if the probe matches.
+Stale recommendations fall back to ordinary Automatic; clear in Graphics
+preference. Current project, preview and export defaults remain unchanged.
+Reduced-frame QA still uses all three native resolutions and is not eligible
+for a recommendation. Physical two-adapter v2 acceptance remains required.
+
+### Application branding (0.9.0-dev8.1)
+
+An original sculpted cyan R icon now replaces the generic graphics icon in
+the Linux application menu and desktop launcher. The same multi-resolution
+icon is embedded in Qt for its windows and taskbar/panel entries (16–512 px
+native PNGs, with scalable SVG installed through the hicolor icon theme).
+No background tray service is introduced; closing the editor still follows
+its normal unsaved-project protection. Older pinned launchers may need to
+be unpinned and pinned again if the desktop shell caches their former icon.
+
+### Advanced Animation Studio (0.9.0-dev9 development)
+
+The native animation library now includes over 100 original presets in a searchable gallery, with a live schematic motion preview. Apply a preset and use the timeline for actual 3D playback. Additional motions include perspective crawl variations, entrances, exits, waves, reveals and lighting effects. Motion settings control character, word and line grouping, stagger, alternation, reversal and repeating cycles; cut-out boards require whole-artwork motion. The keyframe editor supports whole-artwork position, zoom, three-axis rotation and opacity; not independent keyframe tracks per letter. New settings use schema 17 only when required. Older native project schemas remain readable. MP4, WebM, GIF and PNG sequences retain the independent export quality controls.
+
+### Professional Animation Timeline (0.9.0-dev10 development)
+
+Use **Animation → Professional timeline…** for simultaneous whole-artwork, lettering, support, character, word, line, camera and three light tracks. Drag keyframe diamonds or edit precise values and per-segment easing (including bounce, elastic and custom cubic controls). Insert compatible motion templates as 17 editable samples in selected intervals. The modal editor and animation gallery render actual current artwork with a bounded preview mesh, and Apply commits one undoable change. Save reusable motion-only .rbsbanim presets. Schema 18 stores timeline data; schemas 1–17 remain supported and are still used when possible. Glyph groups are based on shaped ink, and numbered targets are reused on replacement text. The maximum is 64 tracks with 64 keys per track. Cut-out boards require whole-artwork/support motion; partial transparency uses sorted batch blending, not fully physical transparent shadows.
+
+### Production Studio (0.9.0-dev11 development)
+Open Animation → Production Studio to compose editable, independently positioned text and SVG artwork layers in one 3D stage. Each scene has a shared camera and lighting, motion, duration and an outgoing cut, crossfade, fade through black or slide. Play and scrub a whole production, save it as a separate portable .rbsbshow document, or export MP4, WebM, GIF and PNG sequences. The original designer and .rbsb3d format remain unchanged. Detailed material/typography editing remains in the designer; production has basic layer editing and separate scene/layer timeline targets. Initial limits: 8 scenes, 12 layers per scene, 60 seconds combined duration, 96 MiB documents and six million vertices per scene. Production autosave and physical GPU acceptance remain outstanding.
+
+### Independent lettering transformations (0.9.0-dev12 development)
+
+In **Design settings → Lettering transformations**, resize all lettering independently in width and height (5–400%), position it in X/Y, and rotate it in the artwork plane. **Match SVG rotation** copies the current SVG angle without linking the two rotations. Lock original proportions links both dimensions; reset affects lettering only. The SVG, board and frame do not move or resize. Cut-out letters change the holes in the panel. Text cursor, animation pivots and all geometry-based exports use the same transformed layout. Native schema 19 is used only if a lettering transform or its proportion lock is set; older native projects keep their previous schema. No automatic containment or individual-character transformation is implied.

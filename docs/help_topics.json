@@ -1,0 +1,275 @@
+[
+  {
+    "id": "welcome",
+    "category": "Getting started",
+    "title": "Welcome to RBSB 3D Maker",
+    "keywords": "home guide manual overview tutorial first project",
+    "body": "RBSB 3D Maker creates editable 3D text, signs, badges, frames and animations. This guide is included with the application and works without internet access.\n\n**A quick first project**\n\n1. Choose **File → New project**.\n2. Click **Text** and type your headline. Add a second line if you want a slogan.\n3. Select a design on the left: Text only, Button, Board, Cut-out or Border.\n4. Use Properties to adjust extrusion, bevel, colours, materials and lighting.\n5. Save the editable project, then export an image, animation or 3D model.\n\n[Workspace and navigation](help:workspace) · [Designs and SVG artwork](help:designs) · [Image export](help:images) · [3D printing workflow](help:printing)\n\nSearch the left-hand panel by a tool name, format or task. Press Ctrl+F here to jump into search. Help can remain open while you work."
+  },
+  {
+    "id": "workspace",
+    "category": "Getting started",
+    "title": "Workspace and navigation",
+    "keywords": "toolbar properties inspector rail dock view dark light rotate pan zoom",
+    "body": "The canvas shows the live 3D artwork. The left rail chooses design modes and tools; the right **Properties** dock contains their editable settings. The top toolbars contain project and typography actions. Use **Properties** to restore the dock if you close it.\n\n- **Edit object** above Properties selects Lettering, Panel or Frame where available.\n- Left-drag empty canvas to rotate. Hold Shift for fine rotation.\n- Ctrl+left drag, middle drag or right drag pans; the wheel zooms.\n- **Fit artwork** (Ctrl+0) reframes the design at its current angle. **Reset view** restores the default orientation and framing.\n- **View → Light interface** switches the interface theme, not the artwork colour.\n\nWith the text cursor enabled, drag on letters selects text instead of rotating. [Text cursor](help:cursor) · [Camera and mesh quality](help:view)"
+  },
+  {
+    "id": "projects",
+    "category": "Projects and templates",
+    "title": "New, open, save and import",
+    "keywords": "rbsb3d native file project save as fonts",
+    "body": "Use **File → New project**, **Open project**, **Save project** or **Save project as**. Native `.rbsb3d` files preserve editable text, fonts, geometry, design, lighting, embedded textures, SVGs, backgrounds, camera and motion settings. Keep this file even after exporting. Fonts are referenced by name, not embedded; another computer may need the same font installed.\n\nUnsaved changes prompt you before replacing or closing the project. Save As makes a separate editable copy. Session undo history is not stored in the file. Automatic recovery and previous saved versions are available in [Recovery and backups](help:recovery).\n\nOlder RBSB builds may reject newer project features; keep a backup before upgrading."
+  },
+  {
+    "id": "recovery",
+    "category": "Projects and templates",
+    "title": "Autosave, recovery and backups",
+    "keywords": "crash force close automatic autosave recovery unsaved backup restore previous version data loss",
+    "body": "When artwork is unsaved, RBSB 3D Maker automatically writes a local recovery copy every 30 seconds. Choose **File → Create recovery copy now** for an immediate checkpoint. The recovery status in the bottom bar shows the last successful write or a failure. These copies do not overwrite the original editable project. Save normally with Ctrl+S.\n\nAfter an unexpected shutdown, starting the app normally offers inactive recovery copies. Choose **Recover as unsaved** to reopen editable artwork, or **Later** to leave it for another session. Use **File → Recovery & backups…** at any time. Recovery restores artwork, not the prior Undo history. Save the recovered copy under a name of your choice. Discarding a recovery copy requires confirmation.\n\nWhen you overwrite an existing native project, the previous saved version is backed up first; the most recent three previous versions per project are retained. If the backup cannot be written, the existing file is protected; use Save As to a new filename. Backups are not altered when opened for recovery. A normal successful Save, New, Open or close removes the current recovery copy after you decide what to do with unsaved changes.\n\nProtection files are stored locally in the RBSB 3D Maker data directory (normally ~/.local/share/rbsb-3d-maker). This is not cloud storage or a substitute for external backups. Up to 30 seconds of recent changes, or more if a write fails or the app is busy, may be lost."
+  },
+  {
+    "id": "templates",
+    "category": "Projects and templates",
+    "title": "Artwork templates and finishes",
+    "keywords": "preset gallery style heritage gold template text sample",
+    "body": "Open **File → Templates…** (Ctrl+Shift+T). Browse 25 original editable styles in Metals, Gradients, Iridescent, Enamel and Classic. Search by name or category. Thumbnails render locally.\n\nChoose whether to keep your text and fonts, keep text but use the template font, or use the template sample. Sample mode restores its standard Text only layout and High mesh quality. Style-only mode preserves the active design. Templates can change geometry, colours, finish, lighting and camera. Everything remains editable afterward. Cancel does not apply changes, and Undo restores the previous artwork.\n\nFor a different kind of template, use [Animation templates](help:motion), which change motion rather than the visual design."
+  },
+  {
+    "id": "undo",
+    "category": "Projects and templates",
+    "title": "Undo and redo",
+    "keywords": "history Ctrl+Z Ctrl+Y Ctrl+Shift+Z",
+    "body": "**Ctrl+Z** undoes the latest artwork edit; **Ctrl+Shift+Z** or **Ctrl+Y** redoes it. The Edit menu and text editor context menu expose the same commands.\n\nHistory includes text, selection overrides, colours, geometry, design, textures, scene settings, view and motion. Continuous drags are grouped. Selection, inspector navigation and Help do not add edits. Making a new edit after Undo discards the redo branch. Saving retains history; New/Open/Import start a new session history. Up to 64 undo steps are kept, subject to the memory budget."
+  },
+  {
+    "id": "text",
+    "category": "Text and selection",
+    "title": "Text, fonts and layout",
+    "keywords": "typing multiline lettering headline slogan bold italic tracking line gap size alignment",
+    "body": "Click **Text** or press Ctrl+T to edit text. Enter a headline and press Enter to add a second line. Select letters or an entire line before changing the font, size percentage, bold or italic. Relative size is 10–300%; tracking is 50–200% and line gap 50–250%. Align Left, Center or Right.\n\n**Example:** type RBSB, then Respect Between Solid Brothers on the next line. Select the slogan and reduce its size; adjust tracking and line gap to suit the design. To fit a long phrase inside a board, adjust the text and the [SVG width, height and position](help:svg-transform) separately.\n\nFonts use your installed system fonts. Missing fonts may use a fallback when opening another project."
+  },
+  {
+    "id": "cursor",
+    "category": "Text and selection",
+    "title": "Show or hide the text cursor",
+    "keywords": "Ctrl+E select word Between caret highlight drag keyboard",
+    "body": "Click **Text cursor** on the toolbar or press **Ctrl+E**. The 3D view displays a caret and a highlight matching the selection in the text editor. Click a letter, drag across text, double-click a word, or Shift-click to extend a selection. Standard text navigation and editing keys work while the text cursor has focus.\n\nExample: select only **Between** in a slogan, then apply a different colour or texture. With Automatic or Selected text only scope, other letters stay unchanged. Use empty canvas for orbiting; hide the cursor to return to ordinary dragging.\n\nThe cursor and highlights are editing aids only; they do not appear in exports. Hidden back lettering and edge-on faces may be difficult or impossible to pick. Rotate toward the text or select it in the Text editing panel instead.\n\n[Surface colour scopes](help:colour) · [Surface textures](help:textures)"
+  },
+  {
+    "id": "selection",
+    "category": "Text and selection",
+    "title": "Independent character properties",
+    "keywords": "selected text overrides inheritance depth bevel finish per letter",
+    "body": "Highlight specific text and open **Selection**. Set depth (1–100), bevel profile and width, finish, and independent surface colours. Restore individual settings to inherit the lettering defaults; clearing overrides does not remove the text or font styling.\n\n**Extrusion** automatically applies depth to highlighted characters when a text selection is active. Without a selection it edits the shared lettering depth, keeping explicit overrides. The selection scope label explains the target. A shared shaped ligature is one visual glyph.\n\nFor a smaller slogan, select the entire line, use a shallower extrusion and a narrower bevel. Use the dedicated selection controls for per-character bevels and finishes. [Bevels and extrusion](help:geometry)"
+  },
+  {
+    "id": "designs",
+    "category": "Designs and SVG artwork",
+    "title": "Design modes and shape presets",
+    "keywords": "text only button board cut-out border frame shapes stencil shape gallery",
+    "body": "Select a design in the left rail:\n\n- **Text only:** free-standing extruded letters.\n- **Button:** solid panel with near-flat lettering.\n- **Board:** panel with independently raised letters.\n- **Cut-out:** letter-shaped holes through the panel. Letter counters may form separate islands; this is not automatically a printable stencil.\n- **Border:** extruded open frame around the lettering.\n\nUnder **Design settings → Shape**, choose from 32 shape presets, or **Browse shapes…** for the visual gallery. Includes rectangles, rounded shapes, polygons, stars, shields, hearts, gears, scalloped shapes and more. Adjust padding, border width and panel geometry to suit the text.\n\nSelect Panel or Frame in **Edit object** to adjust its own extrusion, bevel, surface colours, materials and textures. Choose Lettering to return to text. Text and panel share the scene lighting and background."
+  },
+  {
+    "id": "svg-library",
+    "category": "Designs and SVG artwork",
+    "title": "Built-in SVG artwork library",
+    "keywords": "SVG library arrow signs badge plaques frames decorative artwork import",
+    "body": "Open **SVG library** on the left, or **Design settings → SVG artwork library…**. Choose from 24 locally bundled original artworks in Badges & emblems, Plaques & signs, Open frames and Decorative. Search or browse the previews; applying an artwork changes the selected design silhouette.\n\nApplying a library shape while in Text only switches to Board. Other modes retain their type. Use the same extrusion, bevel and material controls as normal panels or frames. Open silhouettes can remain open in Board mode.\n\nProjects embed the SVG, not just the library index. The library is read-only but you can import your own SVG separately. [Import SVG](help:svg-import) · [Resize an actual SVG](help:svg-transform)"
+  },
+  {
+    "id": "svg-import",
+    "category": "Designs and SVG artwork",
+    "title": "Import custom SVG artwork",
+    "keywords": "vector Inkscape paths filled silhouettes import SVG",
+    "body": "In **Design settings**, choose **Import SVG…**. The importer uses filled outlines as actual 3D geometry. Supported shapes include filled paths, polygons, polylines, rectangles, ellipses and circles, with transforms and fill rules. Compound holes are preserved and overlapping fills are unioned.\n\nThis is a silhouette importer, not a complete SVG renderer. In a vector editor such as Inkscape, convert text and strokes to filled paths, and flatten or remove masks, clips and referenced objects. Images, CSS stylesheets and scripts are not supported. SVG paint colours do not become materials.\n\nThe file limit is 512 KiB, with limits on path count, complexity and nesting. Your chosen SVG is embedded in the project. Use the shape picker to reuse it, or remove/replace it when required. Import and replacement are undoable."
+  },
+  {
+    "id": "svg-transform",
+    "category": "Designs and SVG artwork",
+    "title": "SVG width, height, position and rotation",
+    "keywords": "resize length height arrow fit text fixed artwork size offset lock proportions stretch transform dimension",
+    "body": "Select a library shape or import a custom SVG. Open **Design settings → SVG size / SVG transform**.\n\n- **Relative to SVG:** width and height independently range from 25–400% of the original auto-sized silhouette. 100% restores the original size. Lock original proportions links the dimensions.\n- **Fixed artwork size:** width and height each range from 1–800% of the neutral artwork span. The dimensions no longer depend on auto-padding or the source aspect ratio. Lock proportions keeps the current ratio.\n- X/Y offsets move the SVG in the artwork plane (±200% of the neutral span); rotation goes from −180° to +180°, positive counterclockwise.\n- Reset size / Reset transformations restore sizing or the original centred relative silhouette.\n\n**To fit a long slogan inside an arrow:** unlock proportions, widen the actual SVG (or choose Fixed artwork size), then increase height or shift the shape if required. Keep the lettering unchanged while resizing the shape. Check both lines from the front and rotated views. Fit artwork can change the displayed scale, so judge the shape relative to the text, not the screen. Concave or open designs may need manual placement; automatic containment is not guaranteed.\n\nThese settings affect the SVG geometry, not text scale or extrusion, and are saved in native projects."
+  },
+  {
+    "id": "lettering-transform",
+    "category": "Designs and SVG artwork",
+    "title": "Rotate, resize and position lettering independently",
+    "keywords": "lettering text rotation match SVG position angle rotate align arrow scale width height stretch",
+    "body": "Open **Design settings → Lettering transformations**. These controls apply to all the lettering, independent of the selected Edit object. Width and height range from 5–400% of the original lettering layout. Lock original proportions restores the original aspect ratio and links both dimensions. X/Y positions move the lettering in the artwork plane (±200% of the neutral span); rotation ranges from −180° to +180°, positive counterclockwise.\n\n**Match an angled SVG:** set the SVG rotation in SVG transform, then click Match SVG rotation. This copies that angle once; both angles remain independently editable afterwards. Adjust X/Y position and dimensions to fit the letters inside the shape. Reset lettering transformations resets only lettering.\n\nExtrusion depth and panel/frame geometry remain independent. In Cut-out mode the letter holes move with the lettering; they may cross the panel edge. These controls do not automatically constrain text inside a shape. Text cursor selection follows the transformed letters. Changes are undoable and saved in native projects; image, animation and 3D model export use the transformed geometry. [SVG transformations](help:svg-transform)"
+  },
+  {
+    "id": "geometry",
+    "category": "Geometry, colours and textures",
+    "title": "Extrusion and bevel profiles",
+    "keywords": "depth thickness edge round bevel width profile geometry smooth",
+    "body": "Use **Extrude** to set the thickness of the artwork, or **Bevel** to choose the edge cross-section and width. There are 33 original bevel profiles plus no bevel, with smooth and faceted options. Width ranges from 0–36. The engine may narrow deep bevels to protect small holes and thin strokes.\n\nSelect Panel or Frame via Edit object to change its thickness or profile independently from lettering. For raised letters on a board, use a shallower panel and the desired letter depth. For near-flat text use Button mode.\n\nTo give just a headline or slogan a unique profile, select the text and use Selection properties. The geometry is real 3D mesh geometry, not a drawn outline. More detail can improve smooth curves; [mesh quality](help:view) controls preview performance."
+  },
+  {
+    "id": "colour",
+    "category": "Geometry, colours and textures",
+    "title": "Surface colours and Apply to scope",
+    "keywords": "color RGB HSV hexadecimal gradient front back extrusion bevel selected text all panel frame tint",
+    "body": "Use **Surface colours**. Choose Front face, Back face, Bevel, Extrusion, Gradient end or All as appropriate. Set colours with the saturation/value field, hue spectrum, RGB/HSV channels or hexadecimal input. Gradient and gloss finishes use the gradient end colour as their second stop.\n\n**Apply to** controls which artwork changes:\n\n- **Automatic:** highlighted lettering if selected; otherwise the active object/defaults.\n- **Selected text only:** requires highlighted text and guards against accidental global edits.\n- **All lettering:** changes shared defaults; explicit character overrides remain.\n- **All:** edits every letter including overrides and the active panel/frame.\n\nFor panel-only edits choose Panel or Frame as the Edit object. The separate Background colour remains scene-wide. Unset panel colours derive from the front colour until you edit them individually; Reset other panel colours restores that default. Select All in the surface selector to edit multiple artwork surfaces together."
+  },
+  {
+    "id": "materials",
+    "category": "Geometry, colours and textures",
+    "title": "Classic and advanced materials",
+    "keywords": "chrome gold silver brushed glass metallic roughness reflections gloss transmission IOR",
+    "body": "Surface colours offers Classic, Studio metal, Gradient, Iridescent, Gloss enamel, Satin metal and Matte. **Advanced materials** adds polished gold, polished silver, chrome, brushed metal and glass. Adjust roughness (opposite of gloss), metallic, reflections and glass transmission/refraction (IOR 1.00–2.50).\n\nUse the separate panel/frame target for different panel materials. Selection properties can assign a finish to individual letters. Advanced finish parameter controls are shared by the relevant artwork object.\n\nThe studio reflections are procedural. Glass simulates a single-interface refraction with transparent alpha, not full ray-traced refraction of surrounding objects. Use transparent PNG to preserve glass alpha. Procedural lighting/texture effects do not automatically become printable materials or native Blender textures. [Model export limitations](help:models)"
+  },
+  {
+    "id": "textures",
+    "category": "Geometry, colours and textures",
+    "title": "Textures, angle, size and tint",
+    "keywords": "surface texture selected text only all automatic import image bump pan X Y rotation mapping tile carbon fibre marble wood",
+    "body": "Open **Surface textures** (Textures). Select Front face, Back face, Bevel, Extrusion or All. Use one of the original offline presets (warm wood, brushed steel, white marble, carbon fibre, natural stone), or load a PNG, JPEG, BMP, WebP or TIFF.\n\n- **Tile size** (10–400%) controls pattern scale relative to artwork height; change Angle to rotate the mapping.\n- X/Y offsets slide the pattern; Bump changes the apparent lighting relief, not the mesh.\n- Enable/disable the texture; Tint blends it with the selected colour. Transparent texture pixels blend with the surface colour and do not create holes.\n- The thumbnail previews the texture angle. Select All surfaces to adjust mappings together without replacing distinct images.\n- **Apply to** works like [Surface colours](help:colour): Automatic, Selected text only, All lettering or All (including active panel/frame).\n\nTo texture just one word: select the word, choose Selected text only, select the surface, then load the texture. Remove texture suppresses inherited textures for those characters; Use all-lettering texture restores inheritance. With no selection, change All lettering defaults or select the panel/frame explicitly.\n\nSource files are limited to 32 MiB / 4096 px per side / 16 megapixels. Stored images are processed to at most 2048 px per side and 3 MiB each and embedded in the project."
+  },
+  {
+    "id": "lighting",
+    "category": "Lighting and scene effects",
+    "title": "Lighting rig",
+    "keywords": "key fill rim direction ambient azimuth elevation handles reset",
+    "body": "Click **Lighting**. Choose key, fill or rim light, enable/disable it, and set colour, intensity (0–200%), azimuth and elevation. Adjust Ambient separately. Drag a numbered handle to aim a light; Shift changes front/rear hemisphere. A dashed handle indicates a rear light.\n\nHide the direction handles or leave the Lighting panel for a clean view. Reset lighting restores the neutral rig. Lights are directional in view space: rotating artwork changes how it catches light. Handles are never exported. Materials and shadow direction are separate controls."
+  },
+  {
+    "id": "shadows",
+    "category": "Lighting and scene effects",
+    "title": "Cast shadows",
+    "keywords": "shadow opacity softness colour direction backdrop distance board receiver",
+    "body": "Open **Cast shadows**. Enable shadows, adjust colour, opacity, softness, azimuth/elevation and backdrop options including distance. Raised text can cast onto a board, and holes or a border allow the shadow to pass through its open geometry.\n\nUse lower opacity and greater softness for a soft studio look, or a stronger sharper shadow for a dramatic effect. Shadow direction is independently adjustable from the lighting rig. Transparent exports can preserve the backdrop shadow's partial alpha. This is a filtered directional shadow-map effect, not ray tracing or translucent-material transmission."
+  },
+  {
+    "id": "reflection",
+    "category": "Lighting and scene effects",
+    "title": "Floor reflection",
+    "keywords": "mirror floor strength length gap fade glossy surface",
+    "body": "Open **Floor reflection** and enable it. Adjust Strength (0–100%), Length (10–100%), Gap (0–30%) and Fade (0–100%). The reflection mirrors the posed artwork including shapes, textures and lighting. Fit artwork includes its occupied area; disable reflection if you want ordinary artwork framing.\n\nChoose a small gap, moderate strength and generous fade for a subtle presentation. The reflection uses a decorative view-aligned mirror, not a physical reflective floor or ray-traced scene. It remains separate from cast shadows and is included in raster and animation output, not model exports."
+  },
+  {
+    "id": "occlusion",
+    "category": "Lighting and scene effects",
+    "title": "Ambient occlusion",
+    "keywords": "AO contact shading depth darken strength radius",
+    "body": "Open **Ambient occlusion** and enable it for contact darkening around closely spaced surfaces. Strength ranges from 0–100% and radius from 2–60% of artwork height. Start low to emphasise the contact between raised lettering and a panel.\n\nThe effect complements shadows and reflection. It is a view-dependent depth/normal approximation; it does not model all hidden occluders or transparent transmission. It changes surface shading, not geometry or alpha. Disable it if you prefer unshaded surfaces or need faster preview work."
+  },
+  {
+    "id": "background",
+    "category": "Lighting and scene effects",
+    "title": "Backgrounds and studio presets",
+    "keywords": "solid colour linear radial gradient image fit fill stretch opacity transparent",
+    "body": "Open **Background settings**. Choose Solid colour, Linear gradient, Radial gradient or Image. Set colours, gradient angle, radial centre and radius, or choose one of seven editable studio presets. Import a local image and set Fit (whole image with margins), Fill (crop), Stretch or opacity.\n\nThe image is embedded and may be downscaled for project storage. Backgrounds are decorative presentation, not HDR light or reflection environments. Transparent image exports omit the backdrop regardless of the editor setting. [Export images](help:images)"
+  },
+  {
+    "id": "view",
+    "category": "View and performance",
+    "title": "Camera, framing and mesh quality",
+    "keywords": "Preview Fast High Ultra rotation tilt turn roll pan zoom 8k anti aliasing orthographic",
+    "body": "Open **View settings** for tilt, turn and roll, zoom and horizontal/vertical offsets. Rotation retains the orthographic fit reference and scale. Fit artwork (Ctrl+0) reframes at the current angle; Reset view restores default angles and framing; Centre artwork clears pan only.\n\n**Mesh quality** controls curved geometry sampling. New projects default to Preview (Fast) for interactive work; High and Ultra provide finer detail. Saved projects retain their choice. Sample templates use High. Export image defaults to Ultra (close-up) independently of the preview setting.\n\nFor slow interaction, use Preview, simplify complicated SVG/letter geometry or temporarily disable demanding effects. For export, select Ultra and Smooth image edges as needed. The hardware and geometry budgets still apply; the app reports when requested detail cannot be generated rather than silently reducing it."
+  },
+  {
+    "id": "graphics-diagnostics",
+    "category": "View and performance",
+    "title": "Graphics diagnostics and performance",
+    "keywords": "GPU NVIDIA RTX Intel Arc OpenGL renderer driver CPU llvmpipe performance cache diagnostic report hardware software GPU PRIME graphics preference benchmark high performance power saving advanced benchmark 1080p 4K 8K VRAM recommendation compare",
+    "body": "Open **Help → Graphics diagnostics…** to see which OpenGL device is actually rendering RBSB 3D Maker. The report identifies the active vendor, renderer, driver version, texture and viewport limits, MSAA limits, display scale and editor mesh quality. It also displays session counts for mesh uploads, rendered animation frames and shadow map reuse. **Copy report** lets you share this information for troubleshooting.\n\nA renderer containing llvmpipe, softpipe, swrast or SwiftShader indicates software rendering rather than a hardware GPU. Use **View → Graphics preference…** for Automatic (Recommended), High Performance, Power Saving or System Default. Automatic and High Performance prefer a detected alternative performance adapter on hybrid systems; Power Saving prefers the detected Intel or boot adapter. Save, close and reopen the application to apply. The app probes the requested adapter in a separate process and falls back to the original launch environment if the probe fails. Explicit launch environment GPU overrides take precedence. Driver-specific selection is best effort, not a guarantee of exact PCI identity; no system or driver settings are changed. The status bar and diagnostics show the actual renderer, startup preference and outcome.\n\n**Preview (Fast)** remains the default for a responsive workspace. Image export retains its independent mesh and anti-aliasing settings, including Ultra and tiled 8K. Animation export builds the chosen mesh once per clip and reuses it across frames without changing the editing playhead. Shadow maps are reused when geometry, light direction, receiver distance and pose remain the same; changing colour, shadow softness or zoom does not regenerate the depth map. Export results use the same lighting and materials. Actual speed depends on artwork complexity, resolution, shadows, animation and hardware.\n\n**Help → Graphics benchmark…** renders eight fixed 960 × 540 offscreen frames using High mesh quality, anti-aliasing, shadows, reflection and ambient occlusion. The first frame includes mesh setup; the remaining frames reuse it. The report records elapsed times and warm-frame render rate, including readback, not interactive FPS or encoding. Cancel between frames; your editable artwork and export settings are unchanged. Copy the report and compare completed runs of the same fixture on different adapters.\n\n**Help → Advanced graphics benchmark…** is a separate v2 suite: 24 native 1920 × 1080 High frames, four native 3840 × 2160 Ultra frames and a tiled 7680 × 4320 Ultra still. Each uses the same fixed textured board artwork, bevels, three lights, cast shadows, reflection and AO. The report includes actual dimensions, quality, completed frames, first/warm times, effective AA samples, tiles, output image-buffer size and supported driver memory telemetry. Dedicated VRAM is reported only when the active driver exposes it; available memory is approximate and output-buffer size is CPU memory, not total GPU usage.\n\nChoose **Compare both supported adapters** to run the identical suite sequentially in isolated processes using the original launch environment. An externally supplied GPU override disables automatic comparison. The editor stays on its existing GPU and no project is altered. Cancel terminates the isolated worker; failed or incomplete runs cannot be recommended. A recommendation requires different confirmed renderers, matching effective AA/tiling and at least 5% lower combined render time. Individual scenarios may favour different GPUs. Click **Use recommendation in Automatic** only if desired; the measured winner is saved locally and checked against the detected adapter pair and actual renderer/driver during the next launch. If the recommendation is stale or probe fails, the usual automatic policy applies. Clear it from Graphics preference. Compare with similar power/load conditions; this is not an overall hardware ranking."
+  },
+  {
+    "id": "motion",
+    "category": "Animation",
+    "title": "Motion templates and animation settings",
+    "keywords": "motion presets templates perspective title crawl credits keyframes character word line stagger typewriter wave rotation",
+    "body": "Open **Animation → Browse animations…** in the timeline. Search or filter native templates by category and preview the current artwork in live 3D (motion diagram fallback if unavailable). Apply a template to see the real 3D artwork; materials and text are retained. Motion settings include duration, FPS, strength, easing and loop.\n\nUse **Motion settings…** to select whole artwork, characters, words or lines, set stagger, reverse or alternate groups and adjust cycles for repeating effects. For crawls, set tilt, perspective and fade; try reverse, lateral, diagonal, curved, credits and tunnel titles. Cut-out designs have no separate letters: choose whole artwork to animate them.\n\nUse **Keyframes…** to define whole-artwork X/Y position, zoom, three rotation axes and opacity at up to 64 normalized time points (0–1000). Times must increase strictly from 0 to 1000. Easing applies across the clip. For separate letter, word and line tracks, use the professional timeline.\n\nMotion settings are saved and undoable; playhead is transient. [Animation preview](help:playback).\n\nFor independent editable motion tracks, choose **Professional timeline…**. See [Professional timeline](help:professional-timeline)."
+  },
+  {
+    "id": "professional-timeline",
+    "category": "Animation",
+    "title": "Professional timeline and reusable presets",
+    "keywords": "tracks keyframes camera light lighting colour opacity word character line drag curve easing animation preset sequence timeline rbsbanim",
+    "body": "Choose **Animation → Professional timeline…** or the button in the Animation dock. The dialog previews the current artwork using the real OpenGL renderer at Preview mesh quality. Play, pause, scrub the ruler and drag diamonds. Select a diamond to edit its time and values. Add keys at the playhead, delete individual keys, mute entire tracks or remove a track. Time is normalized 0–1000 across the duration shown on the ruler. The preview may skip frames to maintain timing; export renders every frame.\n\nAdd tracks for whole artwork, lettering, board/frame, individual characters, whitespace-separated words, lines, camera, or any of the three lights. Character/word/line tracks can be combined: transforms compose from whole artwork to lettering to line to word to character. Numbers are based on rendered glyph groups, not raw UTF-16 code units; ligatures may share a character. If the wording changes or a preset is applied to different text, tracks address the same numbered groups; missing ones are ignored. Cut-out boards have no separable lettering, so animate the board or whole artwork.\n\nObject position uses normalized mesh units (100% = half the original artwork’s longest dimension), zoom is uniform, rotations are offsets in degrees, and opacity ranges from fully hidden to opaque. Camera pan, zoom, orbit and perspective are relative to the saved View. Light axes are offsets from the saved light direction; intensity 100% is one unit, and colour is interpolated between keys. A light track enables its light when intensity is above zero. Opacity uses sorted batch blending for partial fades, not physically exact transparent shadows or refraction.\n\nChoose an outgoing easing curve: linear, smooth, ease in/out, bounce, elastic or a custom cubic acceleration curve with two controls. **Insert motion…** samples compatible whole-artwork motion templates into 17 editable keys across a selected interval, replacing existing keys in that interval. Insert separate intervals or add your own keys to combine effects. This sampled conversion is not lossless for all presets; incompatible motions start a new neutral timeline and Cancel retains the original animation.\n\n**Save preset…** writes a motion-only .rbsbanim file (no artwork/assets); **Open preset…** loads it into the dialog. Native projects keep timeline tracks too. Up to 64 tracks, 64 keys per track. Apply commits one undoable document edit; Cancel does not change the project. Export as MP4, WebM, GIF or PNG sequence using the existing export dialog. Model export remains static."
+  },
+  {
+    "id": "production",
+    "category": "Animation",
+    "title": "Production Studio: scenes and layers",
+    "keywords": "multiple scenes objects layers show storyboard production transition xyz timeline rbsbshow",
+    "body": "Choose **Animation → Production Studio** to create a multi-scene production from a copy of the current designer artwork. The designer remains independent.\n\n- Add text, SVG shapes, existing .rbsb3d artwork or the current designer artwork. Select a layer to adjust position X/Y/Z, width/height/depth and rotation independently. At 0° camera rotation, positive Z brings a layer toward you. Use visibility and locking to manage layers. List order is organizational; actual 3D depth decides overlap.\n- Set scene duration, camera, shared shadows, reflection and ambient occlusion. The outgoing transition overlaps the next scene by at most half of either scene's duration. The last scene has no outgoing transition.\n- Open **Motion** for templates or **Timeline** for individual scene/layer tracks. Scene timeline supports the whole stage, camera and lights; the layer timeline supports whole artwork, lettering, support and text groups. Layer lighting is shared by the scene. Use the existing designer to create detailed materials and typography before importing.\n- Use Play, Restart, Loop, the speed control or the production scrubber to preview the sequence. Changing a property returns to the selected scene's starting frame. Fast Preview is used for browsing; export quality is chosen separately.\n- Save your production as .rbsbshow; this includes editable layer projects and assets. Save selected artwork as .rbsb3d to refine it in the designer. Production undo/redo is session-only; automatic recovery for productions is not yet provided.\n- Export MP4, WebM, GIF or PNG sequence with the existing encoder. Current limits: 8 scenes, 12 layers per scene, 60 seconds combined scene duration, 96 MiB project and six million vertices per scene. Fonts must be installed locally.\n\n\n\n[Professional timeline](help:professional-timeline)"
+  },
+  {
+    "id": "playback",
+    "category": "Animation",
+    "title": "Animation preview and timeline",
+    "keywords": "play pause stop scrub first last previous next frame fps preview speed Ctrl+Space loop",
+    "body": "Use the Animation controls to Play/Pause (Ctrl+Space), Stop, go to first or last frame, step previous/next frame, or drag the timeline to scrub. Loop repeats the preview. Preview speed changes playback only, not the export timing. Frame rate and duration determine the motion's actual timing.\n\nStop or close the timeline to return to the still composition. Preview can be slower than real time on complex artwork; export renders every frame independently, so preview speed is not the output speed. Image export uses the displayed pose; 3D model export uses the static geometry. [Animated file export](help:video)"
+  },
+  {
+    "id": "images",
+    "category": "Exporting artwork",
+    "title": "Image export and smooth 8K edges",
+    "keywords": "PNG JPEG WebP TIFF BMP 4k 8k high resolution transparent alpha antialias supersampling Ctrl+Shift+E",
+    "body": "Choose **File → Export image…** (Ctrl+Shift+E). Select PNG, JPEG, WebP, TIFF or BMP, and set output size using Full HD, 4K, 8K, square or custom dimensions (64–8192 px per side, up to 33,554,432 pixels total).\n\nFor smooth professional output select **Ultra (close-up)** mesh detail and **Smooth image edges**. The full-resolution renderer uses hardware antialiasing when available and bounded 2 × 2 spatial supersampling for larger images. Large renders are tiled; GPU/system memory and geometry complexity still matter. 7680 × 4320 is standard 8K UHD. A larger pixel count alone cannot correct coarse geometry.\n\nChoose Fit-all artwork for a centred composition or current-view framing to retain relative zoom and pan. Both retain rotation and materials. Transparent PNG/WebP/TIFF omit the backdrop; JPEG/BMP do not support transparent export here. PNG is a good lossless choice. Image exports are flat and contain no editor guides or editability. Save the native file separately."
+  },
+  {
+    "id": "video",
+    "category": "Exporting artwork",
+    "title": "Animation export (MP4, WebM, GIF, PNG)",
+    "keywords": "export animation video silent FFmpeg Ctrl+Shift+A H264 VP9 frames 4k",
+    "body": "Choose **File → Export animation…** (Ctrl+Shift+A), the Animation menu or the timeline export button.\n\n- **MP4 (H.264)**: widely supported video.\n- **WebM (VP9)**: alternative video format.\n- **GIF**: animated image, limited to 720p / 30 FPS and a quantised palette.\n- **PNG sequence**: numbered frames with optional transparency, useful for further editing/compositing.\n\nMP4, WebM and PNG sequences support up to 3840 × 2160 and 60 FPS within the supported pixel limit; video dimensions must be even. Set fit-artwork or match-view framing, mesh quality and antialiasing. Output has a fixed frame while the artwork moves. The app renders all frames and uses FFmpeg locally; exports are silent. Rendering can be much slower than preview. Cancel discards partial renders and preserves existing output. Save your editable project separately."
+  },
+  {
+    "id": "models",
+    "category": "3D models and printing",
+    "title": "Export actual 3D model geometry",
+    "keywords": "Ctrl+Shift+M mesh 3MF STL OBJ PLY BLEND millimetre dimensions orientation high ultra",
+    "body": "Choose **File → Export 3D model…** (Ctrl+Shift+M). Select the file format, High or Ultra detail, physical width in millimetres (default 100 mm), and face-up or upright orientation. The exported artwork is centred in X/Y with its lowest point at Z=0. Camera rotation, zoom and transient animation pose do not change the model.\n\nThe output contains real lettering, holes, panels, borders, SVG outlines, bevels and extrusions. It does not reproduce the real-time renderer's procedural textures, reflections, lighting, background, shadows, animation or camera. Base face colours are retained only in supporting formats. Separate artwork parts are not automatically boolean-unioned. Closed meshes can still have overlapping surfaces, self-intersections or insufficient wall thickness. The geometry limit is 1.5 million triangles; requested detail is not silently lowered.\n\n[Choose a file format](help:formats) · [Prepare for a 3D printer](help:printing) · [Open in Blender](help:blender)"
+  },
+  {
+    "id": "formats",
+    "category": "3D models and printing",
+    "title": "3MF, STL, OBJ, PLY and BLEND formats",
+    "keywords": "3MF STL OBJ MTL PLY BLEND format color units slicer Blender closed surfaces",
+    "body": "- **.3MF:** manufacturing model with explicit millimetres and face base colours. Requires closed, consistently oriented surfaces. Recommended starting point for slicers that support standard 3MF. This is a model, not a pre-sliced printer job; multicolour printing requires separate printer/slicer support.\n- **.STL:** binary triangle mesh in millimetre coordinates. No units field or colour information; check the size on import. Useful for many slicers.\n- **.OBJ:** indexed mesh with corner normals and companion .MTL for base colours. Keep OBJ and MTL together; existing MTL files are not overwritten.\n- **.PLY:** indexed binary mesh with vertex and face colours; support for colours depends on the reader.\n- **.BLEND:** Blender-native mesh objects with approximate Principled BSDF materials. Requires Blender installed locally for RBSB to create the file, but no special extension. Other formats do not require Blender.\n\nKeep your original .rbsb3d project to edit lettering and design parameters later."
+  },
+  {
+    "id": "blender",
+    "category": "3D models and printing",
+    "title": "Open model exports in Blender",
+    "keywords": "Blender File Open Import 3MF STL OBJ PLY BLEND extensions add-on online access",
+    "body": "**BLEND:** launch Blender, choose File → Open and select your .blend. For OBJ, STL and PLY use File → Import and choose the matching file type.\n\n**3MF:** Blender normally requires a compatible 3MF import/export add-on. In Blender 4.2 or newer, Edit → Preferences → Get Extensions is available. If the official repository is unavailable, allow online access in Preferences → System → Network, then refresh the remote repository. Search for 3MF and install a compatible extension. Alternatively, download the extension ZIP from the official Blender Extensions website (extensions.blender.org), and use Install from Disk; leave the ZIP intact. Install only trusted extensions matching your Blender version.\n\nOlder Blender versions (such as 4.0) do not have Get Extensions. They use the Add-ons preferences and compatible legacy add-ons instead; exporting OBJ, STL, PLY or BLEND avoids needing a 3MF extension. If you have multiple Blender versions installed, check the version in the running app.\n\nFor .blend export directly from RBSB, Blender must be installed and available locally (on Mint, the package-manager command is `sudo apt install blender`; repository versions vary). RBSB invokes Blender in background mode.\n\n[Move around in Blender](help:blender-view) · [Print preparation](help:printing)"
+  },
+  {
+    "id": "blender-view",
+    "category": "3D models and printing",
+    "title": "Move around freely in Blender",
+    "keywords": "orbit pan zoom middle mouse numpad decimal home G R S select all",
+    "body": "In Blender's 3D Viewport (default keymap):\n\n- Hold the middle mouse button and drag to orbit.\n- Hold Shift + middle mouse and drag to pan.\n- Roll the mouse wheel to zoom.\n- Select an object and press Numpad . (decimal) to frame it; Home frames all objects.\n- Numpad 5 toggles perspective/orthographic, Numpad 1/3/7 show front/side/top views.\n\nTo move the actual selected object rather than the view, use G (move), R (rotate) or S (scale), then X, Y or Z to constrain an axis. Confirm with Enter or left-click; Escape cancels. A selects all in the viewport. Check object dimensions in the sidebar before printing, especially if units differ. Navigation does not change the model; object transforms do."
+  },
+  {
+    "id": "printing",
+    "category": "3D models and printing",
+    "title": "From model to finished 3D print",
+    "keywords": "USB SD card slicer Cura PrusaSlicer OrcaSlicer G-code filament supports infill nozzle bed slice printer manifold walls",
+    "body": "**Do not assume that putting a raw STL or 3MF file on a USB drive is enough.** Most printers need sliced, printer-specific instructions.\n\n1. In RBSB choose Export 3D model, set the intended physical width in millimetres, choose face-up/upright and export 3MF or STL.\n2. Open your printer's supported slicer (examples: PrusaSlicer, OrcaSlicer or Cura). Select the exact printer, nozzle and material profile recommended by its manufacturer.\n3. Import the model, confirm its dimensions and place it on the build plate. Inspect orientation, holes, thin walls, separate lettering and overlapping parts. Repair or union parts where appropriate; a decorative cut-out may have loose islands. Test a small print first.\n4. Set suitable layer height, walls, infill and supports using the printer/material profiles. Choose supports where required; inspect adhesion and clearance.\n5. Slice and inspect the entire layer preview, including first layer, letter counters and any supports. Confirm the model fits the bed and there are no missing or floating sections.\n6. Export the printer-compatible sliced job (often G-code, sometimes a manufacturer-specific package). Transfer by USB, SD card or network as supported by that exact printer. Follow its manual; do not run a job made for a different printer or material.\n7. Monitor the first layer and operate the printer according to its safety and ventilation guidance.\n\nAn STL/3MF from RBSB is artwork geometry, not a guaranteed printable part. Slicer settings, hardware, materials and physical printability need independent verification. A model's on-screen colours or textures do not automatically become filament colours.\n\n[Model export formats](help:formats) · [Troubleshooting](help:troubleshooting)"
+  },
+  {
+    "id": "shortcuts",
+    "category": "Reference and troubleshooting",
+    "title": "Keyboard shortcuts",
+    "keywords": "Ctrl+N Ctrl+O Ctrl+S Ctrl+Shift+S Ctrl+T Ctrl+E Ctrl+0 Ctrl+Z Ctrl+Y Ctrl+Shift+Z Ctrl+Shift+T Ctrl+Shift+E Ctrl+Shift+A Ctrl+Shift+M Ctrl+Space F1 Ctrl+F",
+    "body": "| Shortcut | Action |\n| --- | --- |\n| Ctrl+N / Ctrl+O | New / open project |\n| Ctrl+S / Ctrl+Shift+S | Save / Save As |\n| Ctrl+Z | Undo |\n| Ctrl+Y or Ctrl+Shift+Z | Redo |\n| Ctrl+Shift+T | Artwork templates |\n| Ctrl+T | Edit text |\n| Ctrl+E | Toggle text cursor |\n| Ctrl+0 | Fit artwork |\n| Ctrl+Space | Play/pause animation |\n| Ctrl+Shift+E | Export image |\n| Ctrl+Shift+A | Export animation |\n| Ctrl+Shift+M | Export 3D model |\n| F1 | Open Help Centre |\n| Ctrl+F | Search (inside Help Centre) |\n| Esc | Close Help Centre |\n\nCanvas: left drag rotates, Shift gives fine rotation, Ctrl+drag or middle/right drag pans, wheel zooms. When text cursor is on, select lettering directly; drag empty canvas to orbit. Blender shortcuts are separate: [Blender navigation](help:blender-view)."
+  },
+  {
+    "id": "troubleshooting",
+    "category": "Reference and troubleshooting",
+    "title": "Troubleshooting and common questions",
+    "keywords": "slow export jagged edges rough missing fonts failed model nonmanifold 3MF ffmpeg Blender SVG",
+    "body": "**Edges look jagged at 8K:** choose Ultra (close-up) and Smooth image edges in image export, not merely a bigger output size. [Image export](help:images)\n\n**Texture or colour changed all letters:** highlight text and choose Selected text only in Apply to. Check which object and surface are active. [Colour](help:colour) · [Textures](help:textures)\n\n**Text does not fit a custom arrow:** unlock SVG proportions, choose width/height separately or Fixed artwork size, adjust position. [SVG transformations](help:svg-transform)\n\n**Preview is slow:** use Preview (Fast), simplify geometry and temporarily disable shadows, reflection or occlusion. [View settings](help:view)\n\n**Missing font:** install the intended font on the current system; native projects reference fonts by name.\n\n**Video export fails:** check free disk space, output permissions and FFmpeg installation. Reduce resolution/FPS or complexity if necessary. The DEB package depends on FFmpeg.\n\n**BLEND unavailable:** install Blender locally, check it is on the system PATH, or use OBJ/STL/3MF/PLY. [Blender setup](help:blender)\n\n**3MF or model has invalid/open edges:** reduce a complex bevel or adjust shape, check geometry in a slicer/mesh editor. Never assume passing an edge check proves printability. [3D printing](help:printing)"
+  },
+  {
+    "id": "about",
+    "category": "Reference and troubleshooting",
+    "title": "About this development version",
+    "keywords": "offline privacy version limitations support Linux Mint Ubuntu",
+    "body": "RBSB 3D Maker is an original offline 3D typography and design editor for Linux Mint. This guide covers development version 0.9.0-dev10. Artwork, thumbnails and rendering are processed locally; the Help Centre needs no connection.\n\nThe current product is a development preview. Save copies of important work. The examples in this guide describe intended workflows, but external Blender versions, printer firmware and slicers vary. Check model integrity and print suitability before sending a job to hardware. Features marked as approximations are not full physical simulations."
+  }
+]

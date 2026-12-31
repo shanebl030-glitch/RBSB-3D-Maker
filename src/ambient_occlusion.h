@@ -1,5 +1,6 @@
 #pragma once
 #include "lighting.h"
+#include "animation.h"
 #include <QOpenGLFunctions_3_3_Core>
 #include <QOpenGLShaderProgram>
 #include <QOpenGLBuffer>
@@ -15,7 +16,7 @@ public:
     bool initialize(QString &error);
     void destroy();
     bool prepare(QOpenGLBuffer &buffer,int count,QVector3D minCorner,QVector3D maxCorner,
-                 QVector3D pose,quint64 meshVersion,const AmbientOcclusionSettings &settings,int maxSide);
+                 QVector3D pose,quint64 meshVersion,const AmbientOcclusionSettings &settings,int maxSide,const QVector<MotionDraw> &draws={});
     void bind(QOpenGLShaderProgram &program,const AmbientOcclusionSettings &settings);
     void unbind();
     static const char *materialGLSL();

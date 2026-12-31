@@ -1,0 +1,50 @@
+name: Application branding candidate QA
+on:
+  push:
+    branches: [dev/animation-foundation]
+    paths:
+      - assets/icons/**
+      - src/app_icons.qrc
+      - packaging/rbsb-3d-maker.desktop
+      - tests/verify_app_*icon*.py
+      - .github/workflows/app-branding.yml
+permissions:
+  contents: read
+jobs:
+  branding:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core ffmpeg zlib1g-dev desktop-file-utils x11-utils
+      - name: Build and regression tests
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure --output-junit geometry-results.xml
+      - name: Create and install candidate
+        run: |
+          mkdir -p artifacts
+          (cd build && cpack -G DEB)
+          cp build/*.deb artifacts/
+          (cd artifacts && sha256sum *.deb > SHA256SUMS)
+          sudo apt-get install -y ./artifacts/*.deb
+          desktop-file-validate /usr/share/applications/rbsb-3d-maker.desktop
+          python3 tests/verify_app_icons.py /usr | tee artifacts/installed-icon-report.txt
+          QT_QPA_PLATFORM=offscreen rbsb-3d-maker --app-icon-test
+      - name: Verify real installed window icon and smoke render
+        run: |
+          set -o pipefail
+          xvfb-run -a -s "-screen 0 1920x1080x24" python3 tests/verify_app_window_icon.py /usr/bin/rbsb-3d-maker | tee artifacts/x11-icon-report.txt
+          export XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" rbsb-3d-maker --smoke artifacts/preview.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: branding-candidate
+          path: |
+            artifacts/
+            build/geometry-results.xml
+          if-no-files-found: error

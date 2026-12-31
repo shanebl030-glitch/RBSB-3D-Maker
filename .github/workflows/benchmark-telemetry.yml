@@ -1,0 +1,46 @@
+name: Graphics telemetry candidate QA
+on:
+  push:
+    branches: [dev/animation-foundation]
+    paths:
+      - src/graphics_benchmark*
+      - .github/workflows/benchmark-telemetry.yml
+permissions:
+  contents: read
+jobs:
+  telemetry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core ffmpeg zlib1g-dev
+      - name: Build and automated regression tests
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure --output-junit geometry-results.xml
+      - name: Verify software memory reporting and source graphics
+        run: |
+          mkdir -p artifacts/source
+          export XDG_CONFIG_HOME="$(mktemp -d)"
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --graphics-smoke artifacts/source/graphics
+          python3 -c 'import json; x=json.load(open("artifacts/source/graphics/graphics-memory.json")); assert x["textureLimit"] > 0 and "dedicatedKiB" not in x and "availableKiB" not in x'
+      - name: Package and verify installed graphics and telemetry
+        run: |
+          (cd build && cpack -G DEB)
+          cp build/*.deb artifacts/
+          (cd artifacts && sha256sum *.deb > SHA256SUMS)
+          sudo apt-get install -y ./artifacts/*.deb
+          export XDG_CONFIG_HOME="$(mktemp -d)"
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --graphics-smoke artifacts/installed/graphics
+          python3 -c 'import json; x=json.load(open("artifacts/installed/graphics/graphics-memory.json")); assert x["textureLimit"] > 0 and "dedicatedKiB" not in x and "availableKiB" not in x'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telemetry-candidate
+          path: |
+            artifacts/
+            build/geometry-results.xml
+          if-no-files-found: error

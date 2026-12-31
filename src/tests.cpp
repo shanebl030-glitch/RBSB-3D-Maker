@@ -1,7 +1,6 @@
 #include "tests.h"
 #include "mesh.h"
 #include "svg_library.h"
-#include "xara_import.h"
 #include <QBuffer>
 #include <QDebug>
 #include <algorithm>
@@ -41,7 +40,6 @@ bool filledAtOrigin(const std::vector<Vertex> &m){
         if((x>1e-7f&&y>1e-7f&&z>1e-7f)||(x<-1e-7f&&y<-1e-7f&&z<-1e-7f))return true;
     }return false;
 }
-XaraImport parse(QByteArray data){QBuffer buffer(&data);buffer.open(QIODevice::ReadOnly);return importXara3D(buffer);}
 }
 int bevelTest(){
     QFont f("DejaVu Sans",12,QFont::Bold);
@@ -94,30 +92,6 @@ int typographyTest(){
     }
     qInfo()<<"Tracking, line spacing, alignment, styled ranges and Unicode glyph tests passed";return 0;
 }
-int importTest(){
-    auto p=parse(R"(<Xara3D><Version>7.0.0.442</Version><BackgroundColour><H>0</H><S>0</S><V>100</V></BackgroundColour>
-<ObserverTheta>19</ObserverTheta><Animated>True</Animated><Text><Font>DejaVu Sans</Font><ExtrudeDepth>25</ExtrudeDepth>
-<FrontColour><H>500</H><S>700</S><V>900</V></FrontColour><Char>65</Char><Char>13</Char>
-<Font>DejaVu Serif</Font><Size>45</Size><ExtrudeDepth>12</ExtrudeDepth><Char>66</Char><Char>937</Char></Text><Thumbnail>ignored</Thumbnail></Xara3D>)");
-    if(!p.ok||p.text!=QString::fromUtf8(u8"A\nBΩ")||p.geometry.runs.size()!=2||
-       p.geometry.runs[1].family!="DejaVu Serif"||p.geometry.runs[1].sizePercent!=45||
-       std::abs(p.geometry.depth-.25f)>.001f||p.rx!=19||p.warnings.size()<3)return fail("Xara token import");
-    if(!valid(makeTextMesh(p.text,p.font,p.geometry).vertices))return fail("Imported text does not generate mesh");
-    for(auto bad:{QByteArray("<X3D/>"),QByteArray("<Xara3D><Text>"),QByteArray("<Xara3D><Text><Char>1114112</Char></Text></Xara3D>"),
-                    QByteArray("<!DOCTYPE Xara3D [<!ENTITY x '65'>]><Xara3D><Text><Char>&x;</Char></Text></Xara3D>"),
-                    QByteArray("<Xara3D><Text><Char>55296</Char></Text></Xara3D>"),
-                    QByteArray("<Xara3D><Text><Char>65</Char></Text></Xara3D><Other/>")}){
-        if(parse(bad).ok)return fail("Malformed or unsafe import accepted");
-    }
-    for(const auto &tag:{QByteArray("Button"),QByteArray("Board"),QByteArray("BoardWithHoles"),QByteArray("Border")}){
-        const auto imported=parse("<Xara3D><"+tag+">True</"+tag+"><Text><Char>65</Char></Text></Xara3D>");
-        if(!imported.ok||imported.geometry.design.mode==DesignMode::Text||!valid(makeTextMesh(imported.text,imported.font,imported.geometry).vertices))
-            return fail("approximate imported design mode");
-    }
-    if(parse(QByteArray(16*1024*1024+1,'x')).ok)return fail("Oversized import accepted");
-    qInfo()<<"Xara import: text, styles, colours, geometry, warnings, Unicode and malformed-input rejection passed";return 0;
-}
-
 int smoothTest(){
     if(!bevelFieldRegression())return fail("continuous miter normal field");
     QFont font("DejaVu Sans",12,QFont::Bold);
@@ -362,6 +336,22 @@ int svgGeometryTest(){
                !capCovers(m,m.batches[0],.9f*x,0,front))return fail("SVG filled geometry, overlap and through-hole");
         }
     }
+    // Anisotropic resize is applied to the silhouette, not the text or
+    // extrusion. The actual through-hole must follow both transformed axes.
+    for(auto q:{MeshQuality::Preview,MeshQuality::High,MeshQuality::Ultra}){
+        o.quality=q;o.design.svgSize=SvgSizeSettings{};
+        const auto normal=makeTextMesh("",f,o);const auto a=bounds(normal.vertices);
+        o.design.svgSize={160,125,false};const auto resized=makeTextMesh("",f,o);
+        if(!valid(resized.vertices)||resized.batches.size()!=1)return fail("resized SVG mesh");
+        const auto b=bounds(resized.vertices);
+        if(std::abs((b.right-b.left)/(a.right-a.left)-1.6f)>.0001f||
+           std::abs((b.top-b.bottom)/(a.top-a.bottom)-1.25f)>.0001f||
+           resized.batches[0].depth!=normal.batches[0].depth)return fail("independent SVG axis bounds/depth");
+        for(bool front:{true,false}){
+            if(!capCovers(resized,resized.batches[0],0,0,front)||
+               capCovers(resized,resized.batches[0],-.7f*b.right,0,front))return fail("resized SVG through-hole");
+        }
+    }
     for(auto mode:{DesignMode::Button,DesignMode::Board,DesignMode::Cutout,DesignMode::Border}){
         o.design.mode=mode;o.quality=MeshQuality::High;
         const auto m=makeTextMesh("I",f,o);
@@ -372,6 +362,128 @@ int svgGeometryTest(){
     o.design.mode=DesignMode::Board;o.design.bevel=12;
     auto curved=makeTextMesh("RBSB",f,o);
     if(!valid(curved.vertices)||curved.batches[0].effectiveBevel<=0)return fail("custom SVG bevel");
+    // Fixed, unrotated dimensions are world-space dimensions, independent
+    // of auto padding and text layout. Translation/rotation must carry the
+    // original SVG holes along with the plaque, but never the lettering.
+    MeshOptions fixed=o;fixed.design.bevel=0;fixed.design.mode=DesignMode::Board;
+    fixed.design.svgSize={180,70,false,true,18,-12,90};
+    auto sameVertex=[](const Vertex &a,const Vertex &b){return a.px==b.px&&a.py==b.py&&a.pz==b.pz&&
+        a.nx==b.nx&&a.ny==b.ny&&a.nz==b.nz&&a.side==b.side;};
+    const auto close=[](float a,float b){return std::abs(a-b)<.0001f;};
+    for(auto q:{MeshQuality::Preview,MeshQuality::High,MeshQuality::Ultra}){
+        fixed.quality=q;
+        const auto m=makeTextMesh("",f,fixed);const auto b=bounds(m.vertices);
+        if(!valid(m.vertices)||!close(b.right-b.left,1.4f)||!close(b.top-b.bottom,3.6f)||
+            !close((b.left+b.right)/2,.36f)||!close((b.top+b.bottom)/2,-.24f))
+            return fail("fixed SVG rotated/translated bounds");
+        for(bool front:{true,false}){
+            if(!capCovers(m,m.batches[0],.36f,-.24f,front)||
+                capCovers(m,m.batches[0],.36f,-.24f-1.26f,front))return fail("transformed SVG through-hole");
+        }
+        auto other=fixed;other.design.padding=99;
+        const auto withText=makeTextMesh("RBSB",f,other);
+        if(!valid(withText.vertices)||withText.batches.size()!=2||withText.batches[0].count!=m.vertices.size()||
+            !std::equal(m.vertices.begin(),m.vertices.end(),withText.vertices.begin(),sameVertex))
+            return fail("fixed SVG must ignore padding and text layout");
+        other.design.svgSize={180,70,false,true,0,0,0};
+        const auto untransformed=makeTextMesh("RBSB",f,other);
+        if(!valid(untransformed.vertices)||untransformed.batches.size()!=2||untransformed.batches[1].count!=withText.batches[1].count||
+           !std::equal(withText.vertices.begin()+withText.batches[1].first,withText.vertices.end(),
+                       untransformed.vertices.begin()+untransformed.batches[1].first,sameVertex))
+            return fail("SVG transforms must not alter lettering");
+        // The text remains centred during the cutout operation; the
+        // existing off-centre SVG hole moves independently.
+        other.design.svgSize={260,120,false,true,10,5,25};
+        for(auto mode:{DesignMode::Board,DesignMode::Button,DesignMode::Cutout,DesignMode::Border}){
+            other.design.mode=mode;const auto transformed=makeTextMesh("I",f,other);
+            if(!valid(transformed.vertices)||transformed.batches.size()!=(mode==DesignMode::Cutout?1:2)||
+               (mode==DesignMode::Cutout&&capCovers(transformed,transformed.batches[0],0,0,true))||
+               (mode==DesignMode::Border&&capCovers(transformed,transformed.batches[0],.20f,.10f,true)))
+                return fail("transformed SVG design mode");
+        }
+    }
+    auto badTransform=fixed;badTransform.design.svgSize.rotation=MaxSvgRotation+1;
+    if(!makeTextMesh("I",f,badTransform).vertices.empty())return fail("invalid SVG rotation");
+    badTransform=fixed;badTransform.design.svgSize.width=MaxSvgDimension+1;
+    if(!makeTextMesh("I",f,badTransform).vertices.empty())return fail("invalid fixed SVG dimension");
+    badTransform=fixed;badTransform.design.svgSize.offsetX=MaxSvgOffset+1;
+    if(!makeTextMesh("I",f,badTransform).vertices.empty())return fail("invalid SVG offset");
+    qInfo()<<"SVG transform geometry QA passed: absolute dimensions, padding and lettering independence, rotation/translation, transformed holes and four modes at every mesh quality.";
+    // Reproduce the owner's two-line design and verify the subtitle is
+    // entirely supported by the stretched arrow, not just its centre.
+    MeshOptions arrow;arrow.quality=MeshQuality::High;arrow.design.mode=DesignMode::Board;
+    arrow.design.useCustomShape=true;arrow.design.bevel=0;arrow.tracking=103;arrow.lineSpacing=84;
+    const QString text="RBSB\nRespect Between Solid Brothers";
+    arrow.runs={{0,4,f.family(),100,true,false},{5,int(text.size())-5,f.family(),19,true,false}};
+    bool found=false;for(int i=0;i<svgArtworkLibrary().size();++i)if(svgArtworkLibrary()[i].name=="Arrowhead Sign"){
+        found=loadSvgArtwork(i,arrow.design.customShape,error);break;
+    }
+    if(!found)return fail("arrow library fixture");
+    const auto before=makeTextMesh(text,f,arrow);arrow.design.svgSize={160,150,false};const auto after=makeTextMesh(text,f,arrow);
+    if(!valid(before.vertices)||!valid(after.vertices)||before.batches.size()!=2||after.batches.size()!=2||
+       before.batches[1].count!=after.batches[1].count)return fail("arrow sizing lettering batches");
+    size_t tested=0;
+    for(size_t i=0;i<after.batches[1].count;++i){
+        const auto &a=before.vertices[before.batches[1].first+i],&b=after.vertices[after.batches[1].first+i];
+        if(a.px!=b.px||a.py!=b.py||a.pz!=b.pz||a.nx!=b.nx||a.ny!=b.ny||a.nz!=b.nz)
+            return fail("SVG sizing altered lettering");
+        if(b.side==0&&b.nz>.99f){
+            ++tested;if(!capCovers(after,after.batches[0],b.px,b.py,true))return fail("fitted arrow must support every letter cap vertex");
+        }
+    }
+    if(!tested)return fail("arrow glyph cap fixture");
+    arrow.design.svgSize.width=MaxSvgScale+1;
+    if(!makeTextMesh(text,f,arrow).vertices.empty())return fail("invalid SVG width");
+    qInfo()<<"SVG sizing geometry QA passed: independent axis bounds, retained holes, unchanged text, all four modes and complete RBSB subtitle supported by fitted arrow ("<<tested<<"letter cap vertices).";
+    // Lettering transforms are independent of both custom SVG and built-in
+    // support dimensions, and operate in the same plane as the SVG.
+    MeshOptions letters;letters.design.bevel=0;letters.profile=0;letters.bevelWidth=0;
+    letters.design.customShape=arrow.design.customShape;
+    letters.design.svgSize={160,150,false,false,0,0,13};
+    const QString sample="HI";
+    auto closePoint=[](QVector3D actual,QPointF expected){
+        return std::abs(actual.x()-expected.x())<.00002&&std::abs(actual.y()-expected.y())<.00002;
+    };
+    for(auto q:{MeshQuality::Preview,MeshQuality::High,MeshQuality::Ultra}){
+        letters.quality=q;letters.design.mode=DesignMode::Text;letters.lettering={};letters.design.customShape=arrow.design.customShape;letters.design.svgSize={160,150,false,false,0,0,13};
+        const auto neutral=makeTextMesh(sample,f,letters,true,MotionScope::Character);
+        const auto nb=bounds(neutral.vertices);
+        letters.lettering={150,75,20,-10,90,false};
+        const auto turned=makeTextMesh(sample,f,letters,true,MotionScope::Character);
+        const auto tb=bounds(turned.vertices);
+        if(!valid(turned.vertices)||!close(tb.right-tb.left,.75f*(nb.top-nb.bottom))||
+           !close(tb.top-tb.bottom,1.5f*(nb.right-nb.left))||
+           !close((tb.left+tb.right)/2,.4f-.75f*(nb.top+nb.bottom)/2)||!close((tb.top+tb.bottom)/2,-.2f+1.5f*(nb.left+nb.right)/2)||
+           turned.cursorCells.size()!=neutral.cursorCells.size()||turned.batches.size()!=neutral.batches.size())
+            return fail("lettering rotation, scale, translation or cursor layout");
+        const auto matrix=letters.lettering.matrix();
+        for(size_t i=0;i<neutral.batches.size();++i){
+            const auto &a=neutral.batches[i],&b=turned.batches[i];
+            auto mapped=[&](QVector3D v){return matrix.map(QPointF(v.x(),v.y()));};
+            if(a.depth!=b.depth||a.motionGroup!=b.motionGroup||!closePoint(b.motionPivot,mapped(a.motionPivot))||
+                !closePoint(b.wordPivot,mapped(a.wordPivot))||!closePoint(b.linePivot,mapped(a.linePivot)))
+                return fail("lettering motion pivot or extrusion");
+        }
+        for(bool custom:{false,true})for(auto mode:{DesignMode::Button,DesignMode::Board,DesignMode::Border}){
+            letters.design.useCustomShape=custom;letters.design.mode=mode;
+            letters.lettering={};const auto original=makeTextMesh(sample,f,letters);
+            letters.lettering={125,80,-7,4,13,false};const auto changed=makeTextMesh(sample,f,letters);
+            if(!valid(changed.vertices)||original.batches.size()!=2||changed.batches.size()!=2||
+               original.batches[0].count!=changed.batches[0].count||changed.batches[1].depth!=original.batches[1].depth||
+               !std::equal(original.vertices.begin(),original.vertices.begin()+original.batches[0].count,changed.vertices.begin(),sameVertex))
+                return fail("lettering transform changed support geometry");
+        }
+        letters.design.mode=DesignMode::Cutout;letters.design.useCustomShape=true;
+        if(!parseSvgShape("<svg><rect width='200' height='100'/></svg>","rectangle",letters.design.customShape,error))return fail("lettering cutout fixture");
+        letters.design.svgSize={300,200,false,true,0,0,0};
+        letters.lettering={70,50,35,20,90,false};const auto cut=makeTextMesh("I",f,letters);
+        if(!valid(cut.vertices)||cut.batches.size()!=1||!cut.batches[0].support)return fail("lettering cutout mesh");
+        for(bool front:{false,true})if(capCovers(cut,cut.batches[0],.7f,.4f,front)||!capCovers(cut,cut.batches[0],0,0,front))
+            return fail("lettering cutout hole must move and rotate");
+    }
+    letters.lettering.width=MaxLetteringScale+1;
+    if(!makeTextMesh(sample,f,letters).vertices.empty())return fail("invalid lettering transform");
+    qInfo()<<"Lettering geometry QA passed: independent scale/rotation/translation, unchanged panel/frame, depth, transformed animation pivots and cut-out holes at all mesh qualities.";
     qInfo()<<"SVG geometry QA passed: all mesh qualities, aspect, overlap union, through-hole, four modes and bevel.";
     return 0;
 }

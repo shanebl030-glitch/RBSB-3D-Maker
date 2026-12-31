@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/help">
+    <file alias="topics.json">../docs/help_topics.json</file>
+  </qresource>
+</RCC>

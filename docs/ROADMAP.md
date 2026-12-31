@@ -77,3 +77,100 @@ Add bounded, offline filled SVG silhouette import, preserving source aspect, com
 ## Stage 5A follow-up — v0.8.0-dev5 (SVG artwork library)
 
 Owner requested built-in artwork so users can use the SVG design workflow without providing their own assets. Bundle 24 original vector designs, including eight previously supplied test silhouettes, with searchable visual tiles and four categories. Add a direct left-rail shortcut and Design settings button; retain external SVG import and the 32 established built-in parametric shape presets. Reuse the same bounded SVG parser, mesh and schema-12 embedded source (no new project version or catalogue-ID dependency). Verify all catalog entries across four modes, quality, open-frame cap topology, search/category/cancel/apply, portable saves, external replacement and undo/redo in source and installed packages. The catalogue is built-in/read-only; personal SVGs are imported per project. Next: animation foundation.
+
+## Stage 6A — v0.9.0-dev1 (animation foundation)
+
+Owner approved moving to the first animation milestone after testing the SVG library. Add a collapsible animation timeline with play/pause/stop, frame steps and scrub; whole-artwork Y/X rotation and smooth horizontal/vertical swing, independent relative angle offsets, duration, frame rate, loop, and preview playback rate. Deterministic frame evaluation uses a monotonic elapsed clock; playback skips frames if the GPU cannot keep up, and stop restores the unanimated camera. Preview does not alter project state or history. The renderer uses the same mesh, material, texture, light, shadow, AO, reflection, backgrounds, and camera fit reference; still-image export can render the paused frame. Schema 13 stores non-default animation settings alongside portable assets; projects without animation changes retain their earlier schemas. Test frame endpoints, reverse/swing motion, real rendered frames, playback controls, undo/redo, save/reopen and installed package. No animation-file export yet, no scene/letter keyframes, and no production publication without owner approval.
+
+## Owner feedback — v0.9.0-dev1.1 (independent SVG size)
+
+After the SVG artwork library, the owner reported that the two-line RBSB slogan did not fit Arrowhead Sign or some other original artworks. Add independent width (length) and height controls (25–400%) in Design settings for both library and imported SVGs, plus an optional lock of original aspect ratio (enabling it matches height to the current width), and Reset size. Transforms operate on the original filled contour before boolean cuts, bevels and frame offsets so lettering and panel depth are untouched. Keep the size settings when switching temporarily to a parametric shape and reset on replacement/removal. Persist only non-default SVG sizing in schema 14, including animation settings and inactive portable assets; ordinary projects remain in their prior schema. Test exact owner subtitle coverage, unchanged glyph geometry, resized holes, all modes, independent/locked edits, reset, save/reopen, external import, undo/redo and installed render. Continue the animation roadmap after owner acceptance; no release or merge.
+
+
+## Stage 8 follow-up — v0.9.0-dev5 (project protection)
+
+Owner approved local autosave, crash recovery and rolling project backups.
+Create atomic separate recovery copies every 30 seconds for unsaved artwork,
+with manual checkpoint, status feedback and startup recovery offer.
+Keep three previous saved native versions per project, block overwrites
+if backup creation fails, restore as an unsaved editable copy and leave
+the native format unchanged. Validate integrity, active-session locking,
+actual killed-process recovery, timer and clean lifecycle, failed saves,
+regression tests and installed Debian candidate. Update categorized offline
+Help. External backups and session-history persistence remain separate;
+no automatic cloud sync, merge or production publication.
+
+
+## Release-readiness pass — v0.9.0-dev6 (render efficiency and diagnostics)
+
+Owner approved moving towards 1.0.0 after the tested project-protection build.
+Reuse one frozen animation export mesh per clip, leaving preview remaining
+static and releasing the transient buffer on completion or cancellation.
+Reuse directional shadow depth maps only when mesh, pose, light direction,
+receiver distance and map resolution match. Preserve preview defaults, native
+project schema, exact rendering and export quality. Add active OpenGL GPU/driver
+diagnostics with a copyable report and updated offline Help. Guard preview
+mesh allocation failures with useful error feedback. Validate actual
+fresh-versus-cached pixels and mesh upload counts, invalidation, encoder
+formats and cancellation, installed package, project recovery and full Linux
+regressions. Physical hybrid-GPU acceptance and additional 1.0 release
+readiness review remain pending; no merge or production release.
+
+## Release-readiness follow-up — v0.9.0-dev7 (hybrid graphics and benchmark)
+
+Owner supplied Intel Arc/Mesa OpenGL 4.6 diagnostics from the RTX 4060 hybrid
+laptop and approved adding GPU preference and a measured graphics benchmark.
+Add local restart-required Automatic, High Performance, Power Saving and System
+Default preferences, best-effort NVIDIA PRIME / Mesa PCI selection with a
+bounded preflight in a separate Qt GL process, environment override precedence
+and unchanged original environment on failed or wrong-vendor probe. Show
+actual renderer and startup outcome. Benchmark a fixed real eight-frame High
+quality offscreen scene; record setup and warm render times, copy report,
+cancel between frames and preserve editable artwork. No driver/system changes,
+no forced hardware claims, no schema changes. Validate policy, actual probe,
+persistence, artwork preservation, cancellation and installed candidate. Owner
+physical Intel/NVIDIA validation and 1.0 release approval remain required.
+
+## Release-readiness follow-up — v0.9.0-dev8 (advanced benchmark)
+
+Owner supplied dev7 reports confirming actual RTX 4060 and Intel Arc
+rendering on Linux Mint; the owner later noted the Power Saving preference
+may not have been saved, so these reports establish the renderer, not the
+precise saved mode. Same 960 × 540 v1 test: NVIDIA 375 ms / 25.09 warm FPS,
+Intel 266 ms / 38.67 warm FPS; Intel 29.1% lower elapsed time for that fixture.
+All five dev7 CI workflows passed. This does not establish a general winner.
+
+Owner approved an advanced benchmark with full native 1080p High, 4K Ultra
+and tiled 8K Ultra workloads, complex textures/lighting and 24-frame
+animation; memory/AA/tiling and measured first/warm time reports. Compare
+supported hybrid adapters in isolated cancellable processes using original
+launch environment. Validate actual distinct renderer, equal workload,
+AA/tiling, completion and 5% time margin before recommendation. Optional
+explicit save to Automatic, scoped to detected pair and matching driver
+probe; no unapproved system changes. Preserve quick benchmark and artwork.
+Validate source and installed native-resolution runs, policy (winner/tie/
+failure/quality mismatch), cancellation, project preservation and prior
+regressions; owner physical comparison and 1.0 approval remain pending.
+
+## Owner-requested branding refinement — v0.9.0-dev8.1
+
+Replace the generic graphics launcher icon with an original, beveled cyan
+3D R monogram on a charcoal plate. Install native 16, 22, 24, 32, 48, 64,
+128, 256 and 512 px icons alongside their scalable master; embed the PNGs
+for Qt window/taskbar icons with matching desktop identity. Validate
+installed launcher lookup, native image sizes, alpha, window inheritance,
+and regressions. This is a branding-only update, not a new keep-running
+system tray service or approval of the broader dev9 stability scope.
+
+### 0.9.0-dev9 — Advanced Animation Studio
+Native template expansion, grouped motion and whole-artwork keyframes; retire the experimental legacy project import. Verify gallery, actual scoped render/export, native project compatibility and installed candidate before further release work.
+
+### 0.9.0-dev10 — Professional Animation Timeline
+Independent hierarchical lettering and panel tracks, camera and three lights, keyframe dragging, easing controls, sampled motion sequencing, real artwork preview, and portable motion-only presets. Verify deterministic rendering, export, undo/redo, and native schema 18 compatibility before owner GPU acceptance.
+
+## Approved 0.9.0-dev11 multi-scene and object-layer foundation
+Add a separate Production Studio with editable nested artwork layers, XYZ transforms, shared 3D depth and lighting, per-scene and per-layer motion/timeline, overlapping scene transitions, bounded portable documents and full production video/sequence export. Preserve dev10 designer and existing native project format. The cancelled animation browser expansion is not included. Candidate QA: headless persistence and timing, real GL shared-depth and SVG/text regression, widget editing, export, installed package; previous regressions and physical Intel/RTX verification are still required before release. Initial limits and remaining production-specific recovery/full designer integration are documented in Help.
+
+## Approved 0.9.0-dev12 independent lettering transformations
+
+The owner reported that rotating a custom SVG arrow did not rotate the raised lettering. Add a dedicated main designer panel for independent lettering width/height, X/Y position, in-plane rotation, original proportions lock, one-click copying the SVG angle, and reset. Keep support sizing stable; remap text cursor, cut-out contours and animation-group pivots. Test old and new project schemas, undo/redo, image/model/animation exports, and installed candidate. Physical GPU validation remains a separate step.
