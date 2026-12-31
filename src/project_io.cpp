@@ -708,7 +708,7 @@ int nativeProjectTest(){
     studioBytes=encodeNativeProject(studio);
     if(!decodeNativeProject(studioBytes,restored,error)||!(restored.animation==studio.animation))return fail("schema seventeen keyframes");
     auto timeline=studio;timeline.animation=timelineFromAnimation(studio.animation);
-    TimelineTrack camera;camera.target=TrackTarget::Camera;TimelineKey k;k.pose.time=1000;k.pose.zoom=150;camera.keys={TimelineKey{},k};timeline.animation.tracks.append(camera);
+    TimelineTrack timelineCamera;timelineCamera.target=TrackTarget::Camera;TimelineKey k;k.pose.time=1000;k.pose.zoom=150;timelineCamera.keys={TimelineKey{},k};timeline.animation.tracks.append(timelineCamera);
     const auto timelineBytes=encodeNativeProject(timeline);
     if(QJsonDocument::fromJson(timelineBytes).object().value("version").toInt()!=18||!decodeNativeProject(timelineBytes,restored,error)||
        !(restored.animation==timeline.animation)||encodeNativeProject(restored)!=timelineBytes||nativeProjectState(restored)!=nativeProjectState(timeline))return fail("schema eighteen timeline round trip: "+error);
