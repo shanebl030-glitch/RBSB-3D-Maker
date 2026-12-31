@@ -4414,7 +4414,15 @@ public:
         ProductionLayer title;title.name="Text";title.art=source;title.transform={0,10,100,75,75,100,0,0,0};a.layers.append(title);a.touch();
         a.environment.angles=a.environment.fitAngles={8,-12,0};a.environment.lighting.shadows.enabled=true;a.environment.lighting.occlusion.enabled=true;
         auto composite=render();if(composite.isNull()||!composite.save(QDir(folder).filePath("layered-scene.png")))return fail(error);
-        auto next=newProductionScene(source,"Scene 2");next.durationMs=1000;title.art.look.front=Qt::yellow;title.transform.x=50;next.layers.append(title);
+        // Animate the selected layer without changing other objects, then the shared camera.
+        auto animated=a;animated.layers.last().art.animation.mode=MotionMode::RotateY;
+        animated.layers.last().art.animation.durationMs=1000;animated.layers.last().art.animation.fps=8;
+        const auto rotating=renderer(animated,250,o,error);
+        if(rotating.isNull()||rotating==composite)return fail("layer motion: "+error);
+        animated.environment.animation.mode=MotionMode::SwingY;animated.environment.animation.startAngle=-35;animated.environment.animation.endAngle=35;
+        const auto cameraMotion=renderer(animated,250,o,error);
+        if(cameraMotion.isNull()||cameraMotion==rotating)return fail("scene camera motion: "+error);
+        auto next=newProductionScene(source,"Scene 2");next.durationMs=1000;title.art.look.front=Qt::yellow;title.transform.x=50;title.art.animation.mode=MotionMode::SwingY;title.art.animation.durationMs=1000;next.layers.append(title);
         a.transition=SceneTransition::Crossfade;a.transitionMs=500;p.scenes.append(next);
         const auto filename=QDir(folder).filePath("sample.rbsbshow");Production restored;
         if(!saveProduction(filename,p,error)||!loadProduction(filename,restored,error)||encodeProduction(restored)!=encodeProduction(p))return fail("save/reopen: "+error);
@@ -4422,6 +4430,8 @@ public:
         AnimationExportOptions opt;opt.format=AnimationFormat::PNGSequence;opt.raster=o;opt.raster.size={320,180};
         const auto settings=productionExportSettings(restored);
         if(!writeAnimation(QDir(folder).filePath("frames"),settings,opt,[&](int frame,QString &e){return renderProductionFrame(restored,frame,opt.raster,renderer,e);},{},error))return fail("export: "+error);
+        opt.format=AnimationFormat::MP4;
+        if(!writeAnimation(QDir(folder).filePath("production.mp4"),settings,opt,[&](int frame,QString &e){return renderProductionFrame(restored,frame,opt.raster,renderer,e);},{},error))return fail("MP4 export: "+error);
         if(productionEditorTest(this,source,renderer,folder))return fail("widget controls");
         view->releaseProduction();
         if(nativeProjectState(captureProject())!=original)return fail("designer state changed");
