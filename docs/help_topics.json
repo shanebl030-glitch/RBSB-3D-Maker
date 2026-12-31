@@ -17,8 +17,8 @@
     "id": "projects",
     "category": "Projects and templates",
     "title": "New, open, save and import",
-    "keywords": "rbsb3d native file x3d Xara project save as fonts",
-    "body": "Use **File → New project**, **Open project**, **Save project** or **Save project as**. Native `.rbsb3d` files preserve editable text, fonts, geometry, design, lighting, embedded textures, SVGs, backgrounds, camera and motion settings. Keep this file even after exporting. Fonts are referenced by name, not embedded; another computer may need the same font installed.\n\nUnsaved changes prompt you before replacing or closing the project. Save As makes a separate editable copy. Session undo history is not stored in the file. Automatic recovery and previous saved versions are available in [Recovery and backups](help:recovery).\n\n**Import Xara project…** accepts supported Xara 3D Maker XML `.x3d` files experimentally. It approximates supported text, fonts, size, colour, geometry and view settings; unsupported settings are reported. This is not a general X3D scene importer. Save the result as a new native project; the original is not overwritten. Older RBSB builds may reject newer project features; keep a backup before upgrading."
+    "keywords": "rbsb3d native file project save as fonts",
+    "body": "Use **File → New project**, **Open project**, **Save project** or **Save project as**. Native `.rbsb3d` files preserve editable text, fonts, geometry, design, lighting, embedded textures, SVGs, backgrounds, camera and motion settings. Keep this file even after exporting. Fonts are referenced by name, not embedded; another computer may need the same font installed.\n\nUnsaved changes prompt you before replacing or closing the project. Save As makes a separate editable copy. Session undo history is not stored in the file. Automatic recovery and previous saved versions are available in [Recovery and backups](help:recovery).\n\nOlder RBSB builds may reject newer project features; keep a backup before upgrading."
   },
   {
     "id": "recovery",
@@ -171,8 +171,8 @@
     "id": "motion",
     "category": "Animation",
     "title": "Motion templates and animation settings",
-    "keywords": "25 motion templates perspective title crawl space intro rotate swing tumble bounce slide zoom orbit spiral fly-through",
-    "body": "Open **Animation** from its toolbar/menu. Choose one of 25 original motion templates: rotation, tumble, swing, rock, slide, zoom, pulse, bounce, orbit, spiral, fly-through or perspective title crawl. The template changes motion only.\n\nTry a perspective title crawl for an original cinematic title sequence. Enter your own wording, set the composition and choose the crawl template. Adjust duration, FPS, strength, easing, loop and direction where applicable. Start/end offsets are relative to the still View settings. This is a typographic motion preset, not a reproduction of a film's artwork or soundtrack.\n\nTry the result in [Animation preview](help:playback). Motion settings are saved in the native project. The current playhead is transient. Changes to motion settings can be undone."
+    "keywords": "motion presets templates perspective title crawl credits keyframes character word line stagger typewriter wave rotation",
+    "body": "Open **Animation → Browse animations…** in the timeline. Search or filter native templates by category and preview the motion diagram. Apply a template to see the real 3D artwork; materials and text are retained. Motion settings include duration, FPS, strength, easing and loop.\n\nUse **Motion settings…** to select whole artwork, characters, words or lines, set stagger, reverse or alternate groups and adjust cycles for repeating effects. For crawls, set tilt, perspective and fade; try reverse, lateral, diagonal, curved, credits and tunnel titles. Cut-out designs have no separate letters: choose whole artwork to animate them.\n\nUse **Keyframes…** to define whole-artwork X/Y position, zoom, three rotation axes and opacity at up to 64 normalized time points (0–1000). Times must increase strictly from 0 to 1000. Easing applies across the clip. This first keyframe editor does not provide separate tracks for each letter.\n\nMotion settings are saved and undoable; playhead is transient. [Animation preview](help:playback)."
   },
   {
     "id": "playback",

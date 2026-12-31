@@ -1,0 +1,47 @@
+name: Animation studio candidate QA
+on:
+  push:
+    branches: [dev/animation-foundation]
+    paths:
+      - src/**
+      - CMakeLists.txt
+      - docs/**
+      - .github/workflows/animation-studio.yml
+permissions:
+  contents: read
+jobs:
+  studio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core ffmpeg zlib1g-dev
+      - name: Build and regression tests
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure --output-junit geometry-results.xml
+      - name: Verify new studio and existing export
+        run: |
+          mkdir -p artifacts
+          export LIBGL_ALWAYS_SOFTWARE=1 XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
+          xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --animation-studio-smoke artifacts/studio
+          xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --animation-export-smoke artifacts/export
+      - name: Package and install candidate
+        run: |
+          (cd build && cpack -G DEB)
+          cp build/*.deb artifacts/
+          (cd artifacts && sha256sum *.deb > SHA256SUMS)
+          sudo apt-get install -y ./artifacts/*.deb
+          export LIBGL_ALWAYS_SOFTWARE=1 XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
+          xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --animation-studio-smoke artifacts/installed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: animation-studio-candidate
+          path: |
+            artifacts/
+            build/geometry-results.xml
+          if-no-files-found: error

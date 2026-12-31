@@ -1,7 +1,6 @@
 #include "tests.h"
 #include "mesh.h"
 #include "svg_library.h"
-#include "xara_import.h"
 #include <QBuffer>
 #include <QDebug>
 #include <algorithm>
@@ -41,7 +40,6 @@ bool filledAtOrigin(const std::vector<Vertex> &m){
         if((x>1e-7f&&y>1e-7f&&z>1e-7f)||(x<-1e-7f&&y<-1e-7f&&z<-1e-7f))return true;
     }return false;
 }
-XaraImport parse(QByteArray data){QBuffer buffer(&data);buffer.open(QIODevice::ReadOnly);return importXara3D(buffer);}
 }
 int bevelTest(){
     QFont f("DejaVu Sans",12,QFont::Bold);
@@ -94,30 +92,6 @@ int typographyTest(){
     }
     qInfo()<<"Tracking, line spacing, alignment, styled ranges and Unicode glyph tests passed";return 0;
 }
-int importTest(){
-    auto p=parse(R"(<Xara3D><Version>7.0.0.442</Version><BackgroundColour><H>0</H><S>0</S><V>100</V></BackgroundColour>
-<ObserverTheta>19</ObserverTheta><Animated>True</Animated><Text><Font>DejaVu Sans</Font><ExtrudeDepth>25</ExtrudeDepth>
-<FrontColour><H>500</H><S>700</S><V>900</V></FrontColour><Char>65</Char><Char>13</Char>
-<Font>DejaVu Serif</Font><Size>45</Size><ExtrudeDepth>12</ExtrudeDepth><Char>66</Char><Char>937</Char></Text><Thumbnail>ignored</Thumbnail></Xara3D>)");
-    if(!p.ok||p.text!=QString::fromUtf8(u8"A\nBΩ")||p.geometry.runs.size()!=2||
-       p.geometry.runs[1].family!="DejaVu Serif"||p.geometry.runs[1].sizePercent!=45||
-       std::abs(p.geometry.depth-.25f)>.001f||p.rx!=19||p.warnings.size()<3)return fail("Xara token import");
-    if(!valid(makeTextMesh(p.text,p.font,p.geometry).vertices))return fail("Imported text does not generate mesh");
-    for(auto bad:{QByteArray("<X3D/>"),QByteArray("<Xara3D><Text>"),QByteArray("<Xara3D><Text><Char>1114112</Char></Text></Xara3D>"),
-                    QByteArray("<!DOCTYPE Xara3D [<!ENTITY x '65'>]><Xara3D><Text><Char>&x;</Char></Text></Xara3D>"),
-                    QByteArray("<Xara3D><Text><Char>55296</Char></Text></Xara3D>"),
-                    QByteArray("<Xara3D><Text><Char>65</Char></Text></Xara3D><Other/>")}){
-        if(parse(bad).ok)return fail("Malformed or unsafe import accepted");
-    }
-    for(const auto &tag:{QByteArray("Button"),QByteArray("Board"),QByteArray("BoardWithHoles"),QByteArray("Border")}){
-        const auto imported=parse("<Xara3D><"+tag+">True</"+tag+"><Text><Char>65</Char></Text></Xara3D>");
-        if(!imported.ok||imported.geometry.design.mode==DesignMode::Text||!valid(makeTextMesh(imported.text,imported.font,imported.geometry).vertices))
-            return fail("approximate imported design mode");
-    }
-    if(parse(QByteArray(16*1024*1024+1,'x')).ok)return fail("Oversized import accepted");
-    qInfo()<<"Xara import: text, styles, colours, geometry, warnings, Unicode and malformed-input rejection passed";return 0;
-}
-
 int smoothTest(){
     if(!bevelFieldRegression())return fail("continuous miter normal field");
     QFont font("DejaVu Sans",12,QFont::Bold);

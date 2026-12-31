@@ -168,7 +168,7 @@ bool AmbientOcclusionRenderer::allocate(QSize size){
     mapSize=size;return true;
 }
 bool AmbientOcclusionRenderer::prepare(QOpenGLBuffer &buffer,int count,QVector3D lo,QVector3D hi,
-    QVector3D pose,quint64 meshVersion,const AmbientOcclusionSettings &settings,int maxSide){
+    QVector3D pose,quint64 meshVersion,const AmbientOcclusionSettings &settings,int maxSide,const QVector<MotionDraw> &draws){
     if(!settings.enabled||settings.strength==0||count==0){ready=false;return true;}
     if(!available)return false;
     if(ready&&cachedMesh==meshVersion&&cachedPose==pose&&cachedRadius==settings.radius&&cachedSide==maxSide)return true;
@@ -208,7 +208,13 @@ bool AmbientOcclusionRenderer::prepare(QOpenGLBuffer &buffer,int count,QVector3D
     geometryProgram.setUniformValue("mvp",clipMatrix);geometryProgram.setUniformValue("normalMatrix",frame.model.normalMatrix());
     geometryProgram.enableAttributeArray(0);geometryProgram.setAttributeBuffer(0,GL_FLOAT,offsetof(Vertex,px),3,sizeof(Vertex));
     geometryProgram.enableAttributeArray(1);geometryProgram.setAttributeBuffer(1,GL_FLOAT,offsetof(Vertex,nx),3,sizeof(Vertex));
-    glDrawArrays(GL_TRIANGLES,0,count);geometryProgram.disableAttributeArray(0);geometryProgram.disableAttributeArray(1);
+    if(draws.isEmpty())glDrawArrays(GL_TRIANGLES,0,count);
+    else for(const auto &d:draws)if(d.visible){
+        geometryProgram.setUniformValue("mvp",clipMatrix*d.transform);
+        geometryProgram.setUniformValue("normalMatrix",(frame.model*d.transform).normalMatrix());
+        glDrawArrays(GL_TRIANGLES,d.first,d.count);
+    }
+    geometryProgram.disableAttributeArray(0);geometryProgram.disableAttributeArray(1);
     geometryProgram.release();buffer.release();
     glDisable(GL_DEPTH_TEST);
     glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_2D,textures[0]);

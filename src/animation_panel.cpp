@@ -1,5 +1,15 @@
 #include "animation_panel.h"
 #include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPainter>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QMessageBox>
+#include <QSet>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
@@ -12,6 +22,124 @@
 #include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
+
+
+namespace {
+bool wholeOnly(MotionMode m){
+    return animationIsCrawl(m)||m==MotionMode::CustomKeys||m==MotionMode::Shimmer||m==MotionMode::ColourCycle||m==MotionMode::Spotlight||m==MotionMode::None;
+}
+QString scopeLabel(MotionScope s){return QStringList{"Whole artwork","Characters","Words","Lines"}.value(int(s));}
+class TemplatePreview final:public QWidget{
+    AnimationSettings motion;QElapsedTimer clock;QTimer timer;
+public:
+    explicit TemplatePreview(QWidget *p=nullptr):QWidget(p){
+        setMinimumSize(320,210);clock.start();timer.setInterval(33);
+        connect(&timer,&QTimer::timeout,this,[this]{update();});timer.start();
+    }
+    void setMotion(const AnimationSettings &s){motion=s;clock.restart();update();}
+protected:
+    void paintEvent(QPaintEvent *)override{
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setRenderHint(QPainter::TextAntialiasing);
+        p.fillRect(rect(),QColor("#0a121c"));p.setPen(QColor("#243b4b"));
+        for(int x=0;x<width();x+=24)p.drawLine(x,0,x,height());
+        for(int y=0;y<height();y+=24)p.drawLine(0,y,width(),y);
+        const int n=animationIntervals(motion);
+        const int frame=int((clock.elapsed()%(motion.durationMs+600))*n/std::max(1,motion.durationMs));
+        const auto whole=animationSample(motion,frame);
+        const auto scope=animationScope(motion);
+        const QStringList lines={"RBSB 3D","MOTION STUDIO"};
+        struct Token{QString text;QPointF pos;int group;};QVector<Token> tokens;
+        const qreal unit=std::min(width()/13.,height()/8.);
+        QFont f=font();f.setBold(true);f.setPixelSize(int(unit*.83));p.setFont(f);QFontMetricsF fm(f);
+        int groups=0;
+        for(int line=0;line<lines.size();++line){
+            const auto str=lines[line];qreal x=-fm.horizontalAdvance(str)/2;
+            if(scope==MotionScope::Line||scope==MotionScope::Artwork){
+                tokens.push_back({str,{0,(line-.5)*1.55*unit},scope==MotionScope::Line?groups++:-1});continue;
+            }
+            const auto words=scope==MotionScope::Word?str.split(' '):QStringList{};
+            if(scope==MotionScope::Word){for(const auto &w:words){qreal wdx=fm.horizontalAdvance(w);tokens.push_back({w,{x+wdx/2,(line-.5)*1.55*unit},groups++});x+=wdx+fm.horizontalAdvance(" ");}}
+            else for(const QChar c:str){QString w(c);qreal wdx=fm.horizontalAdvance(w);if(!c.isSpace())tokens.push_back({w,{x+wdx/2,(line-.5)*1.55*unit},groups++});x+=wdx;}
+        }
+        p.translate(width()/2.,height()/2.);
+        auto pose=[&](const AnimationSample &a,qreal travel){
+            p.translate(a.x*travel,-a.y*travel);p.rotate(-a.angles.z());
+            p.scale(a.scale*std::cos(a.angles.y()*3.14159265/180),a.scale*std::cos(a.angles.x()*3.14159265/180));
+        };
+        if(!whole.grouped){pose(whole,unit*4);p.setOpacity(whole.opacity);}
+        for(const auto &t:tokens){
+            p.save();p.translate(t.pos);
+            const auto local=groupAnimationSample(whole,t.group,groups);
+            if(whole.grouped){pose(local,unit*1.6);p.setOpacity(local.opacity);}
+            const QRectF r(-fm.horizontalAdvance(t.text)/2,-fm.height()/2,fm.horizontalAdvance(t.text),fm.height());
+            QColor colour("#52d2eb");if(motion.mode==MotionMode::ColourCycle)colour=QColor::fromHsvF(std::fmod(whole.hue+1.f,1.f),.65,.93);
+            p.setPen(QColor("#153747"));p.drawText(r.translated(2,3),Qt::AlignCenter,t.text);
+            p.setPen(colour.lighter(int(100+whole.lightSweep*35)));p.drawText(r,Qt::AlignCenter,t.text);p.restore();
+        }
+    }
+};
+int chooseTemplate(QWidget *parent,int current){
+    QDialog dlg(parent);dlg.setObjectName("animationLibraryDialog");dlg.setWindowTitle("Animation library");dlg.resize(850,530);
+    auto *layout=new QVBoxLayout(&dlg);auto *filters=new QHBoxLayout;layout->addLayout(filters);
+    auto *search=new QLineEdit;search->setPlaceholderText("Search motions…");search->setObjectName("animationLibrarySearch");filters->addWidget(search,1);
+    auto *cat=new QComboBox;cat->addItem("All categories");QSet<QString> seen;
+    for(const auto &item:animationPresets())if(!seen.contains(item.category)){seen.insert(item.category);cat->addItem(item.category);}filters->addWidget(cat);
+    auto *body=new QHBoxLayout;layout->addLayout(body,1);auto *list=new QListWidget;list->setObjectName("animationLibraryList");body->addWidget(list,1);
+    auto *right=new QVBoxLayout;body->addLayout(right,1);auto *preview=new TemplatePreview;right->addWidget(preview,1);
+    auto *caption=new QLabel("Live motion diagram · apply to preview your actual 3D artwork");caption->setWordWrap(true);right->addWidget(caption);
+    auto *details=new QLabel;details->setWordWrap(true);right->addWidget(details);
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);buttons->button(QDialogButtonBox::Ok)->setText("Apply template");layout->addWidget(buttons);
+    auto refresh=[&]{
+        list->clear();const auto query=search->text().trimmed();
+        for(int i=0;i<animationPresets().size();++i){
+            const auto &v=animationPresets()[i];
+            if(cat->currentIndex()!=0&&v.category!=cat->currentText())continue;
+            if(!query.isEmpty()&&!(v.name+" "+v.description+" "+v.category).contains(query,Qt::CaseInsensitive))continue;
+            auto *item=new QListWidgetItem(v.name,list);item->setData(Qt::UserRole,i);if(i==current)list->setCurrentItem(item);
+        }
+        if(!list->currentItem()&&list->count())list->setCurrentRow(0);
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(list->currentItem()!=nullptr);
+        if(!list->currentItem())details->setText("No matching templates.");
+    };
+    QObject::connect(list,&QListWidget::currentItemChanged,&dlg,[&](QListWidgetItem *item){if(!item)return;const auto &v=animationPresets()[item->data(Qt::UserRole).toInt()];preview->setMotion(v.settings);details->setText(v.description+"\n"+scopeLabel(animationScope(v.settings))+" · "+QString::number(v.settings.durationMs/1000.)+" s");});
+    QObject::connect(search,&QLineEdit::textChanged,&dlg,[&]{refresh();});QObject::connect(cat,&QComboBox::currentIndexChanged,&dlg,[&]{refresh();});
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);QObject::connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+    QObject::connect(list,&QListWidget::itemDoubleClicked,&dlg,[&]{dlg.accept();});
+    refresh();search->setFocus();return dlg.exec()==QDialog::Accepted&&list->currentItem()?list->currentItem()->data(Qt::UserRole).toInt():-1;
+}
+bool editMotionSettings(QWidget *parent,AnimationSettings &a){
+    QDialog d(parent);d.setWindowTitle("Advanced motion settings");auto *form=new QFormLayout(&d);
+    auto *scope=new QComboBox;scope->addItems({"Whole artwork","Characters","Words","Lines"});scope->setCurrentIndex(int(animationScope(a)));scope->setEnabled(!wholeOnly(a.mode));form->addRow("Animate",scope);
+    auto spin=[&](QString label,int min,int max,int value,QString suffix=QString()){auto *w=new QSpinBox;w->setRange(min,max);w->setValue(value);w->setSuffix(suffix);form->addRow(label,w);return w;};
+    auto *stagger=spin("Stagger",0,90,a.stagger,"%");auto *cycles=spin("Cycles",1,8,a.cycles);
+    auto *reverse=new QCheckBox("Reverse motion / group order");reverse->setChecked(a.reverse);form->addRow(reverse);
+    auto *alternate=new QCheckBox("Alternate adjacent groups");alternate->setChecked(a.alternate);form->addRow(alternate);
+    auto *tilt=spin("Crawl tilt",0,75,a.crawlTilt,"°");auto *perspective=spin("Crawl perspective",0,45,a.crawlPerspective,"%");
+    auto *fade=new QCheckBox("Fade receding titles");fade->setChecked(a.crawlFade);form->addRow(fade);
+    auto *note=new QLabel("Stagger and alternation affect grouped motion. Cycles affect repeating effects; crawl controls affect perspective titles. Cut-out lettering moves as a single board.");note->setWordWrap(true);form->addRow(note);
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);form->addRow(buttons);
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&d,&QDialog::accept);QObject::connect(buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
+    if(d.exec()!=QDialog::Accepted)return false;
+    a.scope=wholeOnly(a.mode)?MotionScope::Artwork:MotionScope(scope->currentIndex());a.stagger=stagger->value();a.cycles=cycles->value();a.reverse=reverse->isChecked();a.alternate=alternate->isChecked();a.crawlTilt=tilt->value();a.crawlPerspective=perspective->value();a.crawlFade=fade->isChecked();return validAnimation(a);
+}
+QVector<MotionKey> defaultKeys(){return {{0,0,0,100,0,0,0,100},{1000,0,0,100,0,360,0,100}};}
+bool editKeys(QWidget *parent,AnimationSettings &a){
+    QDialog d(parent);d.resize(880,420);d.setWindowTitle("Whole-artwork keyframes");auto *layout=new QVBoxLayout(&d);
+    auto *note=new QLabel("Time is 0–1000 (0–100% of clip). X/Y and zoom are percentages; rotations are degrees. Use strictly increasing times, starting at 0 and ending at 1000.");note->setWordWrap(true);layout->addWidget(note);
+    auto *table=new QTableWidget(0,8);table->setHorizontalHeaderLabels({"Time","X %","Y %","Zoom %","Rotate X","Rotate Y","Rotate Z","Opacity %"});table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);layout->addWidget(table,1);
+    auto add=[&](MotionKey k,int row){table->insertRow(row);int vs[]={k.time,k.x,k.y,k.zoom,k.rx,k.ry,k.rz,k.opacity};int lo[]={0,-250,-250,5,-720,-720,-720,0};int hi[]={1000,250,250,300,720,720,720,100};for(int c=0;c<8;c++){auto *w=new QSpinBox;w->setRange(lo[c],hi[c]);w->setValue(vs[c]);table->setCellWidget(row,c,w);}};
+    auto val=[&](int r,int c){return static_cast<QSpinBox*>(table->cellWidget(r,c))->value();};
+    for(const auto &k:a.keys.isEmpty()?defaultKeys():a.keys)add(k,table->rowCount());
+    auto *bar=new QHBoxLayout;layout->addLayout(bar);auto *insert=new QPushButton("Insert key");auto *remove=new QPushButton("Remove key");bar->addWidget(insert);bar->addWidget(remove);bar->addStretch();
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);bar->addWidget(buttons);
+    QObject::connect(insert,&QPushButton::clicked,&d,[&]{if(table->rowCount()>=64)return;int r=std::clamp(table->currentRow(),0,table->rowCount()-2);if(val(r+1,0)-val(r,0)>1){add({(val(r,0)+val(r+1,0))/2},r+1);table->selectRow(r+1);}});
+    QObject::connect(remove,&QPushButton::clicked,&d,[&]{int r=table->currentRow();if(r>0&&r<table->rowCount()-1)table->removeRow(r);});
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&d,[&]{auto next=a;next.mode=MotionMode::CustomKeys;next.scope=MotionScope::Artwork;next.keys.clear();for(int r=0;r<table->rowCount();++r)next.keys.push_back({val(r,0),val(r,1),val(r,2),val(r,3),val(r,4),val(r,5),val(r,6),val(r,7)});
+        if(!validAnimation(next)){QMessageBox::warning(&d,"Invalid keyframes","Keyframe times must be strictly increasing from 0 to 1000.");return;}a=next;d.accept();});
+    return d.exec()==QDialog::Accepted;
+}
+}
 
 AnimationPanel::AnimationPanel(QWidget *parent):QWidget(parent){
     setObjectName("animationPanel");
@@ -46,6 +174,15 @@ AnimationPanel::AnimationPanel(QWidget *parent):QWidget(parent){
     easing=new QComboBox;easing->setObjectName("animationEasing");easing->addItems({"Linear","Smooth in/out","Ease in","Ease out"});
     field("Easing",easing,2,4);
     controls->setColumnStretch(1,2);controls->setColumnStretch(3,1);controls->setColumnStretch(5,1);
+    auto *studio=new QHBoxLayout;layout->addLayout(studio);
+    auto *library=new QPushButton("Browse animations…");library->setObjectName("animationLibrary");studio->addWidget(library);
+    auto *advanced=new QPushButton("Motion settings…");advanced->setObjectName("animationAdvanced");studio->addWidget(advanced);
+    auto *keys=new QPushButton("Keyframes…");keys->setObjectName("animationKeyframes");studio->addWidget(keys);
+    auto *count=new QLabel(QString("%1 native templates").arg(animationPresets().size()));studio->addWidget(count);studio->addStretch();
+    connect(library,&QPushButton::clicked,this,[this]{pause();const int i=chooseTemplate(this,presets->currentIndex()-1);if(i>=0)applyPreset(i);});
+    auto commitStudio=[this](const AnimationSettings &next){const auto old=settings_;stop();settings_=next;syncControls();if(!(old==settings_)&&settingsChanged)settingsChanged();};
+    connect(advanced,&QPushButton::clicked,this,[this,commitStudio]{pause();auto next=settings_;if(editMotionSettings(this,next))commitStudio(next);});
+    connect(keys,&QPushButton::clicked,this,[this,commitStudio]{pause();auto next=settings_;if(editKeys(this,next))commitStudio(next);});
     auto *transport=new QHBoxLayout;transport->setSpacing(6);layout->addLayout(transport);
     auto button=[&](const QString &label,const char *name,QStyle::StandardPixmap icon){
         auto *b=new QPushButton(style()->standardIcon(icon),label);b->setObjectName(name);transport->addWidget(b);return b;
@@ -112,8 +249,11 @@ void AnimationPanel::readSettings(){
     if(syncing)return;
     const auto old=settings_;const bool hadPreview=preview_;const int oldFrame=frame_;
     pause();
-    settings_={MotionMode(mode->currentIndex()),qRound(duration->value()*1000),fps->value(),
-               start->value(),end->value(),loop->isChecked(),speed->value(),strength->value(),MotionEasing(easing->currentIndex())};
+    settings_.mode=MotionMode(mode->currentIndex());settings_.durationMs=qRound(duration->value()*1000);settings_.fps=fps->value();
+    settings_.startAngle=start->value();settings_.endAngle=end->value();settings_.loop=loop->isChecked();settings_.previewSpeed=speed->value();settings_.strength=strength->value();settings_.easing=MotionEasing(easing->currentIndex());
+    if(wholeOnly(settings_.mode))settings_.scope=MotionScope::Artwork;
+    if(settings_.mode==MotionMode::CustomKeys&&settings_.keys.isEmpty())settings_.keys=defaultKeys();
+    if(old.mode==MotionMode::CustomKeys&&settings_.mode!=old.mode)settings_.keys.clear();
     const bool swing=settings_.mode==MotionMode::SwingX||settings_.mode==MotionMode::SwingY||settings_.mode==MotionMode::SwingZ;
     const bool wasSwing=old.mode==MotionMode::SwingX||old.mode==MotionMode::SwingY||old.mode==MotionMode::SwingZ;
     // Switching the default turn into a swing gets sensible travel. Explicitly

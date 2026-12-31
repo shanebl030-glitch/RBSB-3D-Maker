@@ -4,6 +4,7 @@
 #include <QPolygonF>
 #include <QTextLayout>
 #include <QGlyphRun>
+#include <QMap>
 #include <QRawFont>
 #include <QTextOption>
 #include <QTextCharFormat>
@@ -696,8 +697,8 @@ Paths flattenPath(const QPainterPath &path,const QRectF &bounds,MeshQuality qual
 size_t outlineCount(const Paths &paths){
     size_t n=0;for(const auto &p:paths)n+=p.size();return n;
 }
-struct ShapedPart {PartStyle style;QPainterPath path;};
-std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOptions &options,std::vector<TextCursorCell> *cells){
+struct ShapedPart {PartStyle style;QPainterPath path;int motionGroup=-1;};
+std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOptions &options,std::vector<TextCursorCell> *cells,MotionScope scope){
     font.setPixelSize(180);
     font.setLetterSpacing(QFont::PercentageSpacing,options.tracking);
     QFontMetricsF fm(font);
@@ -705,9 +706,9 @@ std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOpti
     std::vector<PartStyle> styles(size_t(text.size()));
     for(const auto &r:options.runs)for(int k=std::max(0,r.start);k<std::min(int(text.size()),r.start+r.length);++k)styles[size_t(k)]=r.part;
     const bool mixed=std::any_of(styles.begin(),styles.end(),[](const auto &p){return p.overridden();});
-    auto group=[&](const PartStyle &style)->QPainterPath&{
-        for(auto &p:parts)if(p.style==style)return p.path;
-        parts.push_back({style,{}});parts.back().path.setFillRule(Qt::WindingFill);return parts.back().path;
+    auto group=[&](const PartStyle &style,int motionGroup)->QPainterPath&{
+        for(auto &p:parts)if(p.style==style&&p.motionGroup==motionGroup)return p.path;
+        parts.push_back({style,{},motionGroup});parts.back().path.setFillRule(Qt::WindingFill);return parts.back().path;
     };
     auto cursorDepth=[&](int pos){
         float depth=options.depth;
@@ -719,7 +720,7 @@ std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOpti
         default:return QPair<float,float>{depth*.5f,-depth*.5f};
         }
     };
-    qreal y=0;int lineStart=0;
+    qreal y=0;int lineStart=0,nextGroup=0;
     for(const auto &lineText:text.split('\n')){
         if(!lineText.isEmpty()){
             QTextLayout layout(lineText,font);
@@ -770,27 +771,47 @@ std::vector<ShapedPart> shapedText(const QString &text,QFont font,const MeshOpti
                 // Shared ligature glyphs belong to the first logical range.
                 struct Seen { QRawFont font; quint32 glyph; QPointF pos; int segment; };
                 std::vector<Seen> seen;
-                auto append=[&](const QList<QGlyphRun> &glyphRuns,const PartStyle &style,int segment){
-                    auto &path=group(style);
+                auto append=[&](const QList<QGlyphRun> &glyphRuns,const PartStyle &style,int segment,int motionGroup){
+                    auto &path=group(style,motionGroup);
                     for(const auto &run:glyphRuns){
                         const auto glyphs=run.glyphIndexes();const auto positions=run.positions();
                         const auto raw=run.rawFont();
                         for(qsizetype i=0;i<std::min(glyphs.size(),positions.size());++i){
-                            if(mixed&&std::any_of(seen.begin(),seen.end(),[&](const Seen &g){
+                            if((mixed||scope!=MotionScope::Artwork)&&std::any_of(seen.begin(),seen.end(),[&](const Seen &g){
                                 return g.segment!=segment&&g.glyph==glyphs[i]&&g.pos==positions[i]&&g.font==raw;
                             }))continue;
-                            if(mixed)seen.push_back({raw,glyphs[i],positions[i],segment});
+                            if(mixed||scope!=MotionScope::Artwork)seen.push_back({raw,glyphs[i],positions[i],segment});
                             auto p=raw.pathForGlyph(glyphs[i]);
                             QTransform tr;tr.translate(positions[i].x()+anchor,positions[i].y()+y);
                             path.addPath(tr.map(p));
                         }
                     }
                 };
-                if(!mixed)append(layout.glyphRuns(),{},0);
-                else for(int begin=0;begin<int(lineText.size());){
-                    const auto &style=styles[size_t(lineStart+begin)];int end=begin+1;
-                    while(end<int(lineText.size())&&styles[size_t(lineStart+end)]==style)++end;
-                    append(layout.glyphRuns(begin,end-begin),style,begin);begin=end;
+                if(scope==MotionScope::Artwork){
+                    if(!mixed)append(layout.glyphRuns(),{},0,-1);
+                    else for(int begin=0;begin<int(lineText.size());){
+                        const auto &style=styles[size_t(lineStart+begin)];int end=begin+1;
+                        while(end<int(lineText.size())&&styles[size_t(lineStart+end)]==style)++end;
+                        append(layout.glyphRuns(begin,end-begin),style,begin,-1);begin=end;
+                    }
+                }else{
+                    // Shape complete lines once (including ligatures and bidi).
+                    // Extract grapheme/word/line ranges from the same layout;
+                    // style boundaries may split a group but never its pivot.
+                    for(int begin=0;begin<int(lineText.size());){
+                        if(lineText.at(begin).isSpace()){++begin;continue;}
+                        int finish=begin+1;
+                        if(scope==MotionScope::Line)finish=int(lineText.size());
+                        else if(scope==MotionScope::Character)finish=std::clamp(layout.nextCursorPosition(begin),begin+1,int(lineText.size()));
+                        else while(finish<int(lineText.size())&&!lineText.at(finish).isSpace())++finish;
+                        const int id=nextGroup++;
+                        for(int start=begin;start<finish;){
+                            const auto &style=styles[size_t(lineStart+start)];int end=start+1;
+                            while(end<finish&&styles[size_t(lineStart+end)]==style)++end;
+                            append(layout.glyphRuns(start,end-start),style,start,id);start=end;
+                        }
+                        begin=finish;
+                    }
                 }
             }
         }else if(cells){
@@ -1022,7 +1043,7 @@ bool usableSvgShape(const SvgShape &asset){
         if(customShapePaths(asset,quality,1.,1.).empty())return false;
     return true;
 }
-MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions &o,bool includeCursor){
+MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions &o,bool includeCursor,MotionScope scope){
     MeshResult result;
     const auto &d=o.design;
     const bool panel=d.mode!=DesignMode::Text;
@@ -1032,7 +1053,7 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
        int(d.mode)<0||int(d.mode)>4||int(d.shape)<0||int(d.shape)>=int(DesignShape::Count)||d.padding<5||d.padding>100||
        d.thickness<2||d.thickness>100||d.borderWidth<2||d.borderWidth>40||d.bevel<0||d.bevel>36||d.profile<0||d.profile>=bevelProfiles().size()||
        !d.colour.isValid()||d.finish<0||d.finish>11||(d.useCustomShape&&!d.customShape.valid())||!d.svgSize.valid())return result;
-    const auto parts=shapedText(text,font,o,includeCursor?&result.cursorCells:nullptr);
+    const auto parts=shapedText(text,font,o,includeCursor?&result.cursorCells:nullptr,d.mode==DesignMode::Cutout?MotionScope::Artwork:scope);
     QRectF bounds;bool anyBevel=panel&&d.bevel>0&&d.profile>0;
     for(const auto &p:parts){
         if(p.path.isEmpty())continue;
@@ -1069,6 +1090,14 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         quality=MeshQuality(int(quality)-1);
     }
     result.effectiveQuality=quality;bool first=true;
+    // Compact group IDs of actual ink (space-only/empty outlines do not
+    // steal a timing slot). A mixed-style word shares one group pivot.
+    QMap<int,QRectF> rawGroups;
+    for(const auto &p:parts)if(p.motionGroup>=0&&!p.path.isEmpty())
+        rawGroups[p.motionGroup]=rawGroups.value(p.motionGroup).united(p.path.boundingRect());
+    QMap<int,int> groupIds;
+    for(auto it=rawGroups.cbegin();it!=rawGroups.cend();++it)groupIds[it.key()]=result.motionGroups++;
+
     auto append=[&](MeshResult mesh,const MeshOptions &options,const PartStyle &style,float z,bool support){
         if(mesh.vertices.empty()||result.vertices.size()+mesh.vertices.size()>8000000)return false;
         for(auto &v:mesh.vertices)v.pz+=z;
@@ -1194,6 +1223,12 @@ MeshResult makeTextMesh(const QString &text,const QFont &font,const MeshOptions 
         if(d.mode==DesignMode::Button){part.depth=.004f;part.profile=0;part.bevelWidth=0;}
         const float z=(d.mode==DesignMode::Button||d.mode==DesignMode::Board)?part.depth*.5f-.001f:0.f;
         if(!append(buildPart(inputs[i],part,quality),part,style,z,false))return {};
+        const int group=parts[i].motionGroup;
+        if(group>=0&&groupIds.contains(group)){
+            auto &batch=result.batches.back();batch.motionGroup=groupIds[group];
+            const auto c=rawGroups[group].center();
+            batch.motionPivot=QVector3D(float((c.x()-bounds.center().x())*cursorScale),float((bounds.center().y()-c.y())*cursorScale),0);
+        }
     }
     return result;
 }

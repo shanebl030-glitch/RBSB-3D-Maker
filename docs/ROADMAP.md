@@ -161,3 +161,6 @@ for Qt window/taskbar icons with matching desktop identity. Validate
 installed launcher lookup, native image sizes, alpha, window inheritance,
 and regressions. This is a branding-only update, not a new keep-running
 system tray service or approval of the broader dev9 stability scope.
+
+### 0.9.0-dev9 — Advanced Animation Studio
+Native template expansion, grouped motion and whole-artwork keyframes; retire the experimental legacy project import. Verify gallery, actual scoped render/export, native project compatibility and installed candidate before further release work.

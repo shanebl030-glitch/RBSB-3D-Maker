@@ -2,6 +2,7 @@
 #include <QFont>
 #include <QPolygonF>
 #include "textures.h"
+#include "animation.h"
 #include "svg_shape.h"
 #include <QColor>
 #include <array>
@@ -127,6 +128,8 @@ struct MeshBatch {
     PartStyle style;
     float centreZ=0;
     bool support=false;
+    int motionGroup=-1;
+    QVector3D motionPivot;
 };
 // Logical UTF-16 grapheme cells from the same shaped layout as the mesh.
 // XY uses normalized mesh coordinates, Y up. These are editor metadata,
@@ -143,10 +146,11 @@ struct MeshResult {
     MeshQuality effectiveQuality = MeshQuality::High;
     size_t outlineVertices = 0;
     size_t bevelBands = 0, pairedBevelBands = 0;
+    int motionGroups=0;
 };
 QStringList bevelProfiles();
 bool bevelFieldRegression();
-MeshResult makeTextMesh(const QString &text, const QFont &font, const MeshOptions &options,bool includeCursor=false);
+MeshResult makeTextMesh(const QString &text, const QFont &font, const MeshOptions &options,bool includeCursor=false,MotionScope scope=MotionScope::Artwork);
 inline std::vector<Vertex> textMesh(const QString &text,const QFont &font,float depth) {
     MeshOptions options; options.depth=depth;
     return makeTextMesh(text,font,options).vertices;
