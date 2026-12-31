@@ -3020,19 +3020,30 @@ public:
         connect(animatePlay,&QAction::triggered,this,[this]{animationDock->show();animationPanel->play();});
         connect(animatePause,&QAction::triggered,this,[this]{animationPanel->pause();});
         connect(animateStop,&QAction::triggered,this,[this]{animationPanel->stop();});
-        commands->addAction(exportMotion);
-        // The first row is full at 1280 pixels, so the studios share the second.
-        // Icons of 16 pixels keep that row, and the canvas below, at the same height.
-        auto *studios=new QToolBar("Studios");studios->setObjectName("studioToolbar");studios->setMovable(false);
-        studios->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);studios->setIconSize(QSize(16,16));addToolBar(Qt::TopToolBarArea,studios);
         auto *productionAction=animationMenu->addAction("Production Studio…");
         productionAction->setObjectName("productionStudioAction");
         connect(productionAction,&QAction::triggered,this,[this]{openProduction();});
         productionAction->setIcon(toolIcon(14));productionAction->setToolTip("Combine artwork, text and SVG layers in timed scenes");
-        // Toolbars show the icon text, so the menu entries keep their names.
         animationAction->setIcon(toolIcon(15));
-        animationAction->setIconText("Animation Studio");productionAction->setIconText("Production Studio");
-        studios->addAction(animationAction);studios->addAction(productionAction);
+        // One dropdown on the toolbar. The menu bar keeps its own names, so the
+        // timeline entry here is a second action that follows the first.
+        exportMotion->setIcon(toolIcon(16));
+        exportMotion->setToolTip("Export the current artwork's animation as video, GIF or PNG frames");
+        auto *animationDrop=new QMenu("Animation",this);animationDrop->setToolTipsVisible(true);
+        auto *studioEntry=animationDrop->addAction(toolIcon(15),"Animation Studio");studioEntry->setCheckable(true);
+        studioEntry->setToolTip(animationAction->toolTip());
+        auto follow=[studioEntry,animationAction]{studioEntry->setChecked(animationAction->isChecked());studioEntry->setEnabled(animationAction->isEnabled());};
+        connect(animationAction,&QAction::changed,studioEntry,follow);follow();
+        connect(studioEntry,&QAction::triggered,animationAction,[animationAction]{animationAction->trigger();});
+        animationDrop->addAction(productionAction);animationDrop->addSeparator();animationDrop->addAction(exportMotion);
+        auto *dropAction=animationDrop->menuAction();dropAction->setObjectName("animationToolbarMenu");
+        dropAction->setIconText("Animation ▾");dropAction->setIcon(toolIcon(15));dropAction->setToolTip("Animation Studio, Production Studio and animation export");
+        commands->addAction(dropAction);
+        if(auto *button=qobject_cast<QToolButton*>(commands->widgetForAction(dropAction))){
+            button->setPopupMode(QToolButton::InstantPopup);button->setAccessibleName("Animation menu");
+            // The arrow is in the text; the style's own is tiny and in a corner.
+            button->setStyleSheet("QToolButton::menu-indicator { image: none; }");
+        }
         animationMenu->addSeparator();animationMenu->addAction(exportMotion);
         auto *togglePreview=animationMenu->addAction("Play / pause preview");togglePreview->setShortcut(QKeySequence("Ctrl+Space"));
         connect(togglePreview,&QAction::triggered,this,[this]{animationDock->show();if(animationPanel->playing())animationPanel->pause();else animationPanel->play();});
@@ -4724,6 +4735,85 @@ public:
         qInfo()<<"Animation export workspace QA passed: native templates, real receding title crawl, first/last, undo/redo, portable projects, MP4/WebM/GIF frame counts, transparent PNG sequence, cancellation and preview preservation.";
         return true;
     }
+    // One toolbar dropdown holds the animation actions. It is opened and used
+    // with mouse events, and every choice must do what the menu bar entry does.
+    bool checkAnimationMenu(const QString &folder,QString &why){
+        auto fail=[&](const QString &text){why="Animation dropdown: "+text;return false;};
+        auto settle=[]{for(int i=0;i<4;++i){QApplication::sendPostedEvents();QApplication::processEvents();}};
+        auto *timeline=animationDock->toggleViewAction();
+        auto *production=findChild<QAction*>("productionStudioAction"),*exportMotion=findChild<QAction*>("exportAnimationAction");
+        auto *entry=findChild<QAction*>("animationToolbarMenu");
+        auto *button=entry?qobject_cast<QToolButton*>(commands->widgetForAction(entry)):nullptr;
+        if(!button||!entry->menu()||!production||!exportMotion)return fail("missing");
+        if(button->text()!="Animation ▾"||button->accessibleName()!="Animation menu"||button->popupMode()!=QToolButton::InstantPopup||button->icon().isNull()||button->toolTip().isEmpty()||!button->isVisible()||
+            !rect().contains(QRect(button->mapTo(this,QPoint()),button->size()))||button->width()<button->sizeHint().width())return fail("button incomplete or clipped");
+        for(auto *bar:findChildren<QToolBar*>())for(auto *action:bar->actions())
+            if(action==timeline||action==production||action==exportMotion)return fail("separate button left: "+action->text());
+        // A present icon is not enough: it must stand out from the menu.
+        auto clear=[&](const QIcon &icon){
+            const auto image=icon.pixmap(QSize(16,16),devicePixelRatioF()).toImage().convertToFormat(QImage::Format_ARGB32);
+            const int ground=qGray(palette().color(QPalette::Base).rgb());int visible=0;
+            for(int y=0;y<image.height();++y)for(int x=0;x<image.width();++x)if(const QRgb p=image.pixel(x,y);qAlpha(p)>128&&std::abs(qGray(p)-ground)>60)++visible;
+            return visible*20>image.width()*image.height();
+        };
+        auto *menu=entry->menu();QStringList names;
+        for(auto *action:menu->actions()){
+            names<<(action->isSeparator()?QString("-"):action->text());
+            if(!action->isSeparator()&&(!clear(action->icon())||action->toolTip().isEmpty()||action->toolTip()==action->text()))return fail("icon or tooltip of "+action->text());
+        }
+        if(names!=QStringList{"Animation Studio","Production Studio…","-","Export animation…"}||!menu->toolTipsVisible())return fail("entries: "+names.join(", "));
+        QStringList bar,file;
+        for(auto *top:menuBar()->actions())if(top->menu())for(auto *action:top->menu()->actions()){if(top->text()=="&Animation")bar<<action->text();if(top->text()=="&File")file<<action->text();}
+        for(const char *name:{"Animation","Play preview","Pause preview","Stop preview","Production Studio…","Export animation…","Play / pause preview","Professional timeline…"})
+            if(!bar.contains(name))return fail(QString("menu bar entry ")+name);
+        if(!file.contains("Export animation…")||exportMotion->shortcut()!=QKeySequence("Ctrl+Shift+A"))return fail("export entry or shortcut");
+        // Open the dropdown, then click one entry, or press Escape for -1.
+        auto choose=[&](int index){
+            bool opened=false,moved=false;const bool before=animationDock->isVisible();
+            QTimer::singleShot(200,this,[&]{
+                opened=QApplication::activePopupWidget()==menu;moved=animationDock->isVisible()!=before;
+                if(!opened)return;
+                if(index<0){
+                    QPixmap shot=grab();{QPainter paint(&shot);paint.drawPixmap(mapFromGlobal(menu->pos()),menu->grab());}
+                    opened=shot.save(QDir(folder).filePath("animation-menu.png"));
+                    QKeyEvent key(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(menu,&key);return;
+                }
+                const auto at=menu->actionGeometry(menu->actions()[index]).center();const QPointF global=menu->mapToGlobal(at);
+                QMouseEvent near(QEvent::MouseMove,at-QPoint(4,0),global-QPointF(4,0),Qt::NoButton,Qt::NoButton,Qt::NoModifier),over(QEvent::MouseMove,at,global,Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+                QMouseEvent press(QEvent::MouseButtonPress,at,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),release(QEvent::MouseButtonRelease,at,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+                for(auto *event:{&near,&over,&press,&release})QApplication::sendEvent(menu,event);
+            });
+            const auto at=button->rect().center();const QPointF global=button->mapToGlobal(at);
+            QMouseEvent press(QEvent::MouseButtonPress,at,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),release(QEvent::MouseButtonRelease,at,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(button,&press);QApplication::sendEvent(button,&release);
+            QElapsedTimer wait;wait.start();while(wait.elapsed()<400)QApplication::processEvents(QEventLoop::AllEvents,10);
+            settle();if(menu->isVisible()){menu->close();return false;}
+            return opened&&!moved;
+        };
+        // Close the window an entry opens and return its title.
+        auto windowFrom=[&](int index){
+            QString title;QTimer close;int tries=0;
+            connect(&close,&QTimer::timeout,this,[&]{
+                if(auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){title=dialog->windowTitle();close.stop();QMetaObject::invokeMethod(dialog,"reject",Qt::QueuedConnection);}
+                else if(++tries>200)close.stop();
+            });
+            close.start(50);return choose(index)?title:QString("the dropdown did not open correctly");
+        };
+        animationDock->hide();settle();
+        if(!choose(-1)||animationDock->isVisible())return fail("opening it changed the timeline");
+        if(!choose(0)||!animationDock->isVisible()||!timeline->isChecked()||!menu->actions()[0]->isChecked())return fail("Animation Studio did not open");
+        if(!choose(-1)||!animationDock->isVisible())return fail("opening it closed the timeline");
+        if(!choose(0)||animationDock->isVisible()||timeline->isChecked()||menu->actions()[0]->isChecked())return fail("Animation Studio did not close");
+        timeline->trigger();settle();if(!menu->actions()[0]->isChecked())return fail("state does not follow the menu bar");
+        timeline->trigger();settle();if(menu->actions()[0]->isChecked()||animationDock->isVisible())return fail("state does not follow the menu bar");
+        timeline->setEnabled(false);const bool followed=!menu->actions()[0]->isEnabled();timeline->setEnabled(true);
+        if(!followed||!menu->actions()[0]->isEnabled())return fail("enabled state");
+        if(const auto title=windowFrom(1);!title.startsWith("Production Studio")||animationDock->isVisible())return fail("Production Studio opened: "+title);
+        if(const auto title=windowFrom(3);title!="Export animation")return fail("Export animation opened: "+title);
+        // Exporting has always shown the timeline, where the motion is chosen.
+        const bool shown=animationDock->isVisible();animationDock->hide();settle();
+        return shown||fail("export did not show the timeline");
+    }
     // Creator credit and Properties headings, checked on the real window.
     bool checkInterface(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Interface QA failed:"<<why;return false;};
@@ -4774,14 +4864,7 @@ public:
                     return fail(QString("icon of '%1' is off centre: rows %2-%3 of %4").arg(tab->text()).arg(icon.first).arg(icon.second).arg(shot.height()));
             }
         }
-        // Both studios must be visible and named on the toolbar, and unchanged in the menu.
-        auto *studios=findChild<QToolBar*>("studioToolbar");
-        for(const auto &want:{QPair<const char*,const char*>{"Animation Studio","Animation"},{"Production Studio","Production Studio…"}}){
-            QToolButton *button=nullptr;
-            if(studios)for(auto *b:studios->findChildren<QToolButton*>())if(b->text()==want.first&&b->defaultAction())button=b;
-            if(!button||!button->isVisible()||button->icon().isNull()||!rect().contains(QRect(button->mapTo(this,QPoint()),button->size()))||button->width()<button->sizeHint().width())return fail(QString("toolbar button ")+want.first);
-            if(button->defaultAction()->text()!=want.second)return fail(QString("menu name of ")+want.first);
-        }
+        if(QString why;!checkAnimationMenu(folder,why))return fail(why);
         if(!grab().save(QDir(folder).filePath("interface.png"))||!dock->grab().save(QDir(folder).filePath("properties.png")))return fail("capture");
         qInfo()<<"Interface QA passed: creator credit, version,"<<toolboxes.size()<<"complete headings and centred icons at scale"<<devicePixelRatioF();return true;
     }
@@ -7211,6 +7294,7 @@ private:
         case 1:{QPolygonF cube({QPointF(24,5),{40,14},{40,33},{24,43},{8,33},{8,14},{24,5}});p.drawPolyline(cube);p.drawLine(8,14,24,24);p.drawLine(40,14,24,24);p.drawLine(24,24,24,43);break;}
         case 2:{QPolygonF a({QPointF(5,15),{15,5},{33,5},{43,15},{43,33},{33,43},{15,43},{5,33},{5,15}});p.drawPolyline(a);p.drawRect(15,15,18,18);break;}
         case 3:{p.setBrush(QColor("#38bfd8"));p.drawEllipse(QPointF(17,18),9,9);p.setBrush(QColor("#f3b76c"));p.drawEllipse(QPointF(31,18),9,9);p.setBrush(QColor("#c9a3ed"));p.drawEllipse(QPointF(24,31),9,9);break;}
+        case 16:{p.drawPolyline(QPolygonF({QPointF(8,28),{8,40},{40,40},{40,28}}));p.drawLine(24,8,24,30);p.drawPolyline(QPolygonF({QPointF(15,21),{24,30},{33,21}}));break;}
         case 15:{p.drawEllipse(QRectF(5,5,38,38));p.setBrush(QColor("#38bfd8"));p.drawPolygon(QPolygonF({QPointF(19,16),{33,24},{19,32}}));break;}
         case 14:{p.drawRoundedRect(QRectF(5,9,38,30),3,3);p.drawLine(5,18,43,18);p.drawLine(16,9,12,18);p.drawLine(28,9,24,18);p.drawLine(40,9,36,18);p.setBrush(QColor("#38bfd8"));p.drawPolygon(QPolygonF({QPointF(20,23),{30,28.5},{20,34}}));break;}
         case 13:{p.drawRoundedRect(QRectF(6,7,36,34),4,4);p.drawEllipse(QPointF(30,17),5,5);p.drawPolyline(QPolygonF({QPointF(7,33),{18,20},{30,32},{36,25},{42,32}}));break;}

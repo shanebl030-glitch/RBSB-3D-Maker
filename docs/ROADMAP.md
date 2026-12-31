@@ -184,3 +184,5 @@ The owner approved fixes only, from the dev12 baseline review: MP4/WebM colour a
 ## Approved 0.9.0-dev14 Production Studio protection
 
 The owner accepted dev13 and approved Production Studio crash recovery, the last three saved versions, one Recovery & backups list for artwork and productions, and clearer toolbar buttons for both studios. File formats are unchanged and production copies are kept in separate folders, so dev13 remains a safe rollback. Not included: a high colour accuracy (4:4:4) video export, a wider Production Studio redesign and recovery of Undo history.
+
+After trying dev14 the owner asked for one **Animation ▾** toolbar dropdown in place of the separate animation buttons (dev14.2).

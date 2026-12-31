@@ -4,6 +4,16 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev14.2 — one Animation dropdown
+
+### Changed
+- The toolbar has one **Animation ▾** dropdown with Animation Studio, Production
+  Studio and Export animation. It replaces the three separate buttons. Menu bar
+  entries and shortcuts are unchanged.
+
+### Fixed
+- The Export animation icon was almost invisible on the dark theme.
+
 ## 0.9.0-dev14.1 — protection corrections
 
 Fixes from the independent review of dev14. No format or layout changes.

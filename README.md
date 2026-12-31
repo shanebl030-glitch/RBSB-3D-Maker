@@ -2,7 +2,7 @@
 
 **Created By Shane BlackbuRn**
 
-Current development version: 0.9.0-dev14.1. See [CHANGELOG.md](CHANGELOG.md).
+Current development version: 0.9.0-dev14.2. See [CHANGELOG.md](CHANGELOG.md).
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
@@ -154,7 +154,7 @@ Click **SVG library** on the left or **SVG artwork library…** in Design settin
 
 ### Animation foundation — Stage 6A / 0.9.0-dev1
 
-Open **Animation** from the workspace toolbar or the Animation menu. Choose horizontal/vertical rotation or swing, then set duration, FPS and the start/end offsets relative to your View settings. Play, pause, stop, step or scrub with the frame slider. Loop repeats the cycle; Preview speed changes playback only, not the intended frame timing. Stop or close the timeline to return to the original artwork view. The saved project retains animation settings (schema 13), not the transient playhead. Existing non-animated files keep their previous schema. Export image pauses playback and renders the displayed pose; animated file export is a later milestone. The same mesh and effects renderer is used for preview; real-time smoothness depends on artwork complexity and the GPU.
+Open **Animation ▾ → Animation Studio** on the toolbar, or **Animation** in the Animation menu. Choose horizontal/vertical rotation or swing, then set duration, FPS and the start/end offsets relative to your View settings. Play, pause, stop, step or scrub with the frame slider. Loop repeats the cycle; Preview speed changes playback only, not the intended frame timing. Stop or close the timeline to return to the original artwork view. The saved project retains animation settings (schema 13), not the transient playhead. Existing non-animated files keep their previous schema. Export image pauses playback and renders the displayed pose; animated file export is a later milestone. The same mesh and effects renderer is used for preview; real-time smoothness depends on artwork complexity and the GPU.
 
 ### Independent SVG sizing — 0.9.0-dev1.1
 
@@ -373,4 +373,4 @@ MP4 and WebM exports convert and label their colours (BT.709 for HD, BT.601 for 
 
 ### Production Studio protection (0.9.0-dev14 development)
 
-Production Studio makes a background recovery copy every 30 seconds while there are unsaved changes and keeps the last three saved versions of each production. **File → Recovery & backups…** and the button in Production Studio list them. Copies are stored in `production-recovery` and `production-backups` beside the artwork copies, normally in `~/.local/share/rbsb-3d-maker`. Animation Studio and Production Studio have toolbar buttons. Run `--production-recovery-test`, `--production-recovery-smoke FOLDER` and `tests/verify_production_recovery.sh BINARY FOLDER` for the related checks.
+Production Studio makes a background recovery copy every 30 seconds while there are unsaved changes and keeps the last three saved versions of each production. **File → Recovery & backups…** and the button in Production Studio list them. Copies are stored in `production-recovery` and `production-backups` beside the artwork copies, normally in `~/.local/share/rbsb-3d-maker`. The **Animation ▾** toolbar dropdown opens Animation Studio, Production Studio and animation export. Run `--production-recovery-test`, `--production-recovery-smoke FOLDER` and `tests/verify_production_recovery.sh BINARY FOLDER` for the related checks.
