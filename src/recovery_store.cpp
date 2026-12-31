@@ -114,16 +114,21 @@ bool RecoveryStore::snapshot(const NativeProject &project,const QString &source,
     return snapshotBytes(encodeNativeProject(project),source,name,error);
 }
 bool RecoveryStore::snapshotBytes(const QByteArray &data,const QString &source,const QString &name,QString &error){
+    return beginSession(error)&&writeSession(data,source,name,error);
+}
+bool RecoveryStore::beginSession(QString &error){
     error.clear();
-    if(!format.validate(data,error))return false;
+    if(sessionLock)return true;
     if(root.isEmpty()||!QDir().mkpath(QDir(root).filePath(format.recoveryFolder))){error="Cannot create the local recovery folder.";return false;}
-    if(!sessionLock){
-        const auto next=QDir(root).filePath(format.recoveryFolder+"/"+uuid()+".recovery");
-        auto guard=lock(next);
-        if(!guard){error="Cannot create the local recovery copy. The disk may be full or read-only.";return false;}
-        sessionFile=next;sessionLock=std::move(guard);
-    }
-    return writeRecord(sessionFile,data,source,name,false,error);
+    const auto next=QDir(root).filePath(format.recoveryFolder+"/"+uuid()+".recovery");
+    auto guard=lock(next);
+    if(!guard){error="Cannot create the local recovery copy. The disk may be full or read-only.";return false;}
+    sessionFile=next;sessionLock=std::move(guard);return true;
+}
+bool RecoveryStore::writeSession(const QByteArray &data,const QString &source,const QString &name,QString &error)const{
+    error.clear();
+    if(!sessionLock){error="No recovery session is open.";return false;}
+    return format.validate(data,error)&&writeRecord(sessionFile,data,source,name,false,error);
 }
 bool RecoveryStore::clear(QString &error){
     error.clear();bool ok=true;
@@ -203,16 +208,17 @@ bool RecoveryStore::saveBytesWithBackup(const QString &path,const QByteArray &cu
     error.clear();
     if(QFileInfo(path).suffix().compare(format.extension,Qt::CaseInsensitive)!=0){error="Save editable projects with the ."+format.extension+" extension.";return false;}
     if(!format.validate(current,error))return false;
-    // First saves are not blocked by a missing protection directory.
+    // Lock before looking for the file, so that two first saves to the same
+    // new name cannot both find it missing and replace each other.
+    const auto dir=QDir(root).filePath(format.backupFolder+"/"+pathKey(path));
+    const bool folder=!root.isEmpty()&&QDir().mkpath(dir);bool inUse=false;
+    const auto guard=folder?lock(QDir(dir).filePath("save"),&inUse):nullptr;
+    if(inUse){error="This project is being saved by another instance. Try again.";return false;}
+    // A new file has nothing to back up, so it does not need the folder.
     if(!QFileInfo::exists(path))return write(error);
-    const auto key=pathKey(path);
-    const auto dir=QDir(root).filePath(format.backupFolder+"/"+key);
-    if(root.isEmpty()||!QDir().mkpath(dir)){error="Cannot create a backup folder. Use Save As to save a new file.";return false;}
-    bool inUse=false;
-    const auto guard=lock(QDir(dir).filePath("save"),&inUse);
+    if(!folder){error="Cannot create a backup folder. Use Save As to save a new file.";return false;}
     if(!guard){
-        error=inUse?"This project is being saved by another instance. Try again.":
-            "The previous version cannot be backed up because the disk may be full or read-only. Your saved file has not been changed. Use Save As to save to another disk.";
+        error="The previous version cannot be backed up because the disk may be full or read-only. Your saved file has not been changed. Use Save As to save to another disk.";
         return false;
     }
     QByteArray previous;
@@ -285,6 +291,18 @@ int RecoveryStore::selfTest(){
     }
     for(const auto &name:expected.mid(0,3))if(!actual.contains(name))return fail("backup content");
     if(!other.saveWithBackup(path,p,error)||other.entries(true).size()!=3)return fail("unchanged save");
+    // A second first save to the same new name, exactly while the first is
+    // being written, must not slip in unprotected.
+    {
+        const auto fresh=temp.filePath("fresh.rbsb3d");auto one=p,two=p;text(one,"First writer");text(two,"Second writer");
+        RecoveryStore rival(root);bool rivalSaved=true;QString why;
+        const auto bytes=encodeNativeProject(one);
+        if(!other.saveBytesWithBackup(fresh,bytes,[&](QString &e){rivalSaved=rival.saveWithBackup(fresh,two,why);return writeNativeProject(fresh,one,e);},error))return fail("first writer: "+error);
+        if(rivalSaved||!why.contains("another instance"))return fail("simultaneous first save was not refused");
+        if(!rival.saveWithBackup(fresh,two,why)||!readNativeProject(fresh,got,error)||got.text!=two.text)return fail("second writer retry: "+why);
+        QStringList kept;for(const auto &entry:other.entries(true))if(entry.source==fresh&&other.read(entry,got,claim,error))kept<<got.text;
+        if(kept!=QStringList{one.text})return fail("first writer not backed up");
+    }
     const auto brokenRoot=temp.filePath("not-a-directory");QFile broken(brokenRoot);
     if(!broken.open(QIODevice::WriteOnly)||broken.write("blocked")!=7)return fail("failure fixture");
     broken.close();RecoveryStore blocked(brokenRoot);auto changed=p;text(changed,"must not overwrite");

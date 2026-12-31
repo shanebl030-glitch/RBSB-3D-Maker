@@ -7,9 +7,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <vector>
 
 ProtectionFormat productionProtection(){
     ProtectionFormat f;
@@ -24,20 +26,30 @@ bool ProductionRecovery::start(const Production &production,const QByteArray &sa
     finish();running=true;
     const auto job=generation;
     const QPointer<QObject> target(context);
-    worker=std::thread([this,job,target,production,saved,source,name,done=std::move(done)]{
+    // Results always arrive through the event loop, on the caller's thread.
+    const auto deliver=[this,job,target,done=std::move(done)](Outcome outcome,const QString &error){
+        if(!target)return;
+        QMetaObject::invokeMethod(target,[this,job,outcome,error,done]{
+            if(job!=generation)return;
+            finish();
+            // A session opened for an unchanged production holds no copy.
+            if(QString ignored;outcome==Outcome::Clean&&!QFileInfo::exists(files.snapshotPath()))files.clear(ignored);
+            done(outcome,error);
+        },Qt::QueuedConnection);
+    };
+    // Open the session here: the worker must not change what the recovery
+    // list, reading or discarding use on this thread.
+    if(QString error;!files.beginSession(error)){deliver(Outcome::Failed,error);return true;}
+    worker=std::thread([this,deliver,production,saved,source,name]{
         QString error;Outcome outcome=Outcome::Failed;
         const auto data=encodeProduction(production);
         if(cancelled)return;
         if(data.isEmpty())error="This production is too large or invalid for a recovery copy.";
         else if(data==saved)outcome=Outcome::Clean;
-        else if(files.snapshotBytes(data,source,name,error))outcome=Outcome::Written;
+        else if(files.writeSession(data,source,name,error))outcome=Outcome::Written;
         // The owner joins this thread before it is destroyed, and the check
         // of the job number drops results that clear() has made obsolete.
-        if(cancelled||!target)return;
-        QMetaObject::invokeMethod(target,[this,job,outcome,error,done]{
-            if(job!=generation)return;
-            finish();done(outcome,error);
-        },Qt::QueuedConnection);
+        if(!cancelled)deliver(outcome,error);
     });
     return true;
 }
@@ -99,6 +111,50 @@ int ProductionRecovery::selfTest(){
         QCoreApplication::processEvents();
         if(late||quick.busy()||!other.store().entries(false).isEmpty())return fail("copy survived a clean close");
     }
+    // Use the recovery list while the first automatic copy is held part-way.
+    {
+        const auto show=[&](const QString &name){ProductionRecovery gone(root);return gone.snapshot(make(name),path,name,error);};
+        if(!show("Keep")||!show("Discard"))return fail("fixture: "+error);
+        QSemaphore entered,release;auto held=productionProtection();
+        held.validate=[&,check=held.validate,ui=QThread::currentThread()](const QByteArray &data,QString &why){
+            if(QThread::currentThread()!=ui){entered.release();release.acquire();}
+            return check(data,why);
+        };
+        ProductionRecovery live(root,held);int outcome=-1;
+        if(!live.start(edited,{},path,"live",&context,[&](Outcome o,const QString &){outcome=int(o);})||!entered.tryAcquire(1,30000)){release.release();return fail("held copy did not start");}
+        // Everything the list reads must be settled before the worker runs.
+        const auto session=live.store().snapshotPath();QString problem;
+        const auto listed=live.store().entries(true);
+        if(session.isEmpty())problem="session set by the worker while the list can read it";
+        for(const auto &entry:listed){
+            if(!live.read(entry,got,claim,error)||!same(got,make(entry.name)))problem="read during a copy: "+error;
+            if(entry.name=="Discard"&&!live.remove(entry,claim,error))problem="discard during a copy: "+error;
+            claim.reset();
+        }
+        if(listed.size()!=2)problem=QString("%1 copies listed during a copy").arg(listed.size());
+        release.release();
+        QElapsedTimer limit;limit.start();while(outcome<0&&limit.elapsed()<30000)QCoreApplication::processEvents(QEventLoop::AllEvents,5);
+        if(problem.isEmpty()&&(outcome!=int(Outcome::Written)||live.store().snapshotPath()!=session||!QFileInfo::exists(session)))problem="held copy result";
+        if(!problem.isEmpty())return fail(problem);
+        if(!live.clear(error)||QFileInfo::exists(session))return fail("close after a held copy: "+error);
+        const auto left=other.store().entries(false);
+        if(left.size()!=1||left.front().name!="Keep"||!other.read(left.front(),got,claim,error)||!other.remove(left.front(),claim,error))return fail("older copy not kept");
+    }
+    // Several first saves to one new name: every version must survive.
+    for(int round=0;round<10;++round){
+        const auto shared=temp.filePath(QString("shared%1.rbsbshow").arg(round));std::vector<std::thread> savers;std::atomic<int> failures{0};
+        for(int i=0;i<3;++i)savers.emplace_back([&,i]{
+            ProductionRecovery saver(root);const auto mine=make(QString("Saver %1").arg(i));QString why;QElapsedTimer t;t.start();
+            while(!saver.save(shared,mine,why)){if(!why.contains("another instance")||t.elapsed()>20000){++failures;return;}QThread::msleep(1);}
+        });
+        for(auto &s:savers)s.join();
+        QStringList texts;if(failures||!loadProduction(shared,got,error))return fail("simultaneous first saves");
+        texts<<got.scenes[0].layers[0].art.text;
+        for(const auto &entry:other.store().entries(true))if(entry.source==shared&&other.read(entry,got,claim,error))texts<<got.scenes[0].layers[0].art.text;
+        texts.sort();if(texts!=QStringList{"Saver 0","Saver 1","Saver 2"})return fail("a simultaneous first save was lost: "+texts.join(", "));
+        QFile::remove(shared);
+    }
+    QDir(root+"/production-backups").removeRecursively();
     // The last three saved versions are kept, newest first.
     for(int i=0;i<5;++i){QThread::msleep(3);if(!other.save(path,make(QString("Version %1").arg(i)),error))return fail(error);}
     const auto backups=other.store().entries(true);

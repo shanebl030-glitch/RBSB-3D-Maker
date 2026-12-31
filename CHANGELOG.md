@@ -4,6 +4,17 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev14.1 — protection corrections
+
+Fixes from the independent review of dev14. No format or layout changes.
+
+### Fixed
+- Using Recovery & backups while the first automatic copy was being made could,
+  in rare cases, read session details as they changed.
+- Two copies of the app saving to the same new file name at the same moment can
+  no longer replace each other's work without a backup. This applies to artwork
+  and productions, while the protection folder can be written.
+
 ## 0.9.0-dev14 — Production Studio protection
 
 Project files are unchanged: dev14 opens and saves the same `.rbsb3d` and
@@ -28,7 +39,9 @@ dev13 ignores.
 - Recovery messages say when a disk may be full or read-only.
 
 ### Known limits
-- Undo history is not recovered, and up to 30 seconds of changes can be lost.
+- A copy is started every 30 seconds. That is not a guarantee: more recent work
+  can be lost if a copy fails, is delayed or is still being written.
+- Undo history is not recovered.
 - Saving a production close to the 96 MiB limit takes longer than in dev13,
   because the previous version is checked and copied first.
 

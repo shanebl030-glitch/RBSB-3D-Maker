@@ -101,7 +101,7 @@ bool checkProductionRecovery(const ProductionRecoveryHooks &hooks,const QString 
         if(!check(until([&]{return liveCopies(hooks.root)==0;})&&!d->windowTitle().endsWith("*"),"undo to the saved state keeps a copy"))return false;
         setX(d,12);if(!waitForCopy(d))return false;
         answers([&]{press(d,"productionSave");},{file(show)});
-        if(!check(savedX(show)==12&&liveCopies(hooks.root)==0&&state(d)=="Recovery: ready"&&!QDir(backups).exists(),"first save"))return false;
+        if(!check(savedX(show)==12&&liveCopies(hooks.root)==0&&state(d)=="Recovery: ready"&&!QDirIterator(backups,{"*.backup"},QDir::Files,QDirIterator::Subdirectories).hasNext(),"first save"))return false;
         for(int x=13;x<18;++x){setX(d,x);press(d,"productionSave");wait(5);}
         if(!check(savedX(show)==17,"repeated saves"))return false;
         // No room for a backup: the file stays, and Save As is offered.
@@ -211,6 +211,22 @@ bool checkLargeProductionRecovery(const ProductionRecoveryHooks &hooks,const QSt
     answers(hooks.openStudio,{[&](QDialog *d){
         copyTimer(d)->stop();
         answers([&]{press(d,"productionOpen");},{file(path)});
+        // Use the recovery list while the first automatic copy is still being
+        // made: discard one older copy, then recover another.
+        {ProductionRecovery a(hooks.root),b(hooks.root);const auto small=newProduction(art);
+            if(!a.snapshot(small,{},"older one",error)||!b.snapshot(small,{},"older two",error))return check(false,"fixture "+error);}
+        const auto begin=[&]{QObject::connect(copyTimer(d),&QTimer::timeout,d,[d]{copyTimer(d)->stop();},Qt::SingleShotConnection);copyTimer(d)->start(1);wait(20);};
+        setX(d,3);begin();
+        answers([&]{press(d,"productionRecovery");},{choose("older one","recoveryDiscard"),answer(QMessageBox::Yes),[&](QDialog *list){
+            return check(state(d)=="Recovery: ready"&&list->findChild<QListWidget*>("recoveryEntries")->count()==1,"list during the first copy")&&press(list,"recoveryLater");}});
+        if(!check(until([&]{return copied(state(d));})&&liveCopies(hooks.root)==2,"first copy after using the list"))return false;
+        answers([&]{press(d,"productionSave");},{});
+        setX(d,4);begin();
+        answers([&]{press(d,"productionRecovery");},{choose("older two","recoveryRestore"),answer(QMessageBox::Discard)});
+        wait(6000); // longer than the abandoned copy would have taken
+        if(!check(d->windowTitle()=="Production Studio — older two (recovered) *"&&d->findChild<QSpinBox*>("objectTransform0")->value()==0&&liveCopies(hooks.root)==1&&savedX(path)==3,"recover during a copy"))return false;
+        answers([&]{press(d,"productionOpen");},{answer(QMessageBox::Discard),file(path)});
+        if(!check(liveCopies(hooks.root)==0,"copies after opening"))return false;
         QElapsedTimer t;t.start();setX(d,5);const auto edit=t.elapsed();wait(1500);
         const auto idle=longestPause([]{},[&,w=QElapsedTimer()]()mutable{if(!w.isValid())w.start();return w.elapsed()<1500;});
         t.restart();

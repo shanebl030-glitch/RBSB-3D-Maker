@@ -12,7 +12,7 @@ ProtectionFormat productionProtection();
 class ProductionRecovery final {
 public:
     enum class Outcome { Clean, Written, Failed };
-    explicit ProductionRecovery(const QString &root):files(root,productionProtection()){}
+    explicit ProductionRecovery(const QString &root,const ProtectionFormat &format=productionProtection()):files(root,format){}
     ~ProductionRecovery(){finish();}
     const RecoveryStore &store()const{return files;}
     bool busy()const{return running;}

@@ -35,6 +35,12 @@ public:
     bool read(const RecoveryEntry &entry,NativeProject &project,std::unique_ptr<QLockFile> &claim,QString &error) const;
     bool remove(const RecoveryEntry &entry,std::unique_ptr<QLockFile> &claim,QString &error) const;
     bool saveWithBackup(const QString &path,const NativeProject &project,QString &error);
+    // Automatic copies may be written on a worker thread. beginSession() and
+    // clear() change the session, so the owning thread calls them while no
+    // worker runs. writeSession() changes no member: the owner may list,
+    // read and remove other records at the same time.
+    bool beginSession(QString &error);
+    bool writeSession(const QByteArray &data,const QString &source,const QString &name,QString &error) const;
     // The same operations on encoded documents, for any protected type.
     bool snapshotBytes(const QByteArray &data,const QString &source,const QString &name,QString &error);
     bool readBytes(const RecoveryEntry &entry,QByteArray &data,std::unique_ptr<QLockFile> &claim,QString &error) const;
