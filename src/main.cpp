@@ -312,12 +312,12 @@ public:
     QJsonObject graphicsMemorySnapshot(){
         QJsonObject r{{"textureLimit",int(glTextureLimit)},{"renderbufferLimit",int(glRenderbufferLimit)},
                       {"sampleLimit",int(glSampleLimit)}};
-        if(ready&&context()&&context()->isValid()&&context()->hasExtension(QByteArrayLiteral("GL_NVX_gpu_memory_info"))){
+        if(ready&&!softwareRenderer&&context()&&context()->isValid()&&context()->hasExtension(QByteArrayLiteral("GL_NVX_gpu_memory_info"))){
             makeCurrent();
             if(QOpenGLContext::currentContext()==context()){
                 GLint dedicated=0,available=-1;
                 glGetIntegerv(0x9047,&dedicated);glGetIntegerv(0x9049,&available);
-                if(dedicated>0&&available>=0){r["dedicatedKiB"]=int(dedicated);r["availableKiB"]=int(available);}
+                if(validDedicatedMemoryTelemetry(glRenderer,int(dedicated),int(available))){r["dedicatedKiB"]=int(dedicated);r["availableKiB"]=int(available);}
                 doneCurrent();
             }
         }
@@ -5346,6 +5346,12 @@ public:
     bool checkGraphicsWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Graphics preference/benchmark QA failed:"<<why;return false;};
         if(!view->ready||!QDir().mkpath(folder))return fail("graphics/evidence");
+        const auto mem=view->graphicsMemorySnapshot();
+        if(softwareGraphicsRenderer(view->graphicsIdentity().value("renderer").toString())&&mem.contains("dedicatedKiB"))
+            return fail("software renderer advertised synthetic dedicated VRAM");
+        QFile memoryEvidence(QDir(folder).filePath("graphics-memory.json"));
+        if(!memoryEvidence.open(QIODevice::WriteOnly)||memoryEvidence.write(QJsonDocument(mem).toJson())<0)return fail("memory evidence");
+        memoryEvidence.close();
         startNewProject();edit->insertPlainText("Unsaved user artwork");
         const auto before=nativeProjectState(captureProject());const auto title=windowTitle();
         auto *action=findChild<QAction*>("graphicsPreferenceAction");

@@ -100,7 +100,16 @@ BenchmarkRecommendation recommendGraphicsBenchmark(const QJsonObject &high,const
         .arg(fasterHigh?hr:lr).arg(gap,0,'f',1);
     return out;
 }
+bool validDedicatedMemoryTelemetry(const QString &renderer,int dedicatedKiB,int availableKiB){
+    // Mesa software paths can expose the NVX query while returning tiny
+    // synthetic values. Do not describe those as real dedicated VRAM.
+    return !renderer.isEmpty()&&renderer!="Unavailable"&&!softwareGraphicsRenderer(renderer)&&
+        dedicatedKiB>=32*1024&&availableKiB>=0&&availableKiB<=dedicatedKiB;
+}
 int graphicsBenchmarkTest(){
+    if(validDedicatedMemoryTelemetry("llvmpipe",92,0)||validDedicatedMemoryTelemetry("Intel Arc",92,0)||
+       validDedicatedMemoryTelemetry("NVIDIA RTX",8192*1024,9000*1024)||
+       !validDedicatedMemoryTelemetry("NVIDIA RTX",8192*1024,5200*1024))return 1;
     auto fixture=[](QString vendor,QString renderer,double ms,bool smoke=false){
         QJsonArray a;for(const auto &c:graphicsBenchmarkCases(smoke))a.append(QJsonObject{
             {"id",c.id},{"width",c.size.width()},{"height",c.size.height()},{"quality",c.quality},{"frames",c.frames},

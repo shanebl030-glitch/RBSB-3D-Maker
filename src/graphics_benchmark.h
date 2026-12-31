@@ -23,4 +23,5 @@ struct BenchmarkRecommendation {
 };
 BenchmarkRecommendation recommendGraphicsBenchmark(const QJsonObject &high,const GraphicsPlan &highPlan,
                                                    const QJsonObject &low,const GraphicsPlan &lowPlan);
+bool validDedicatedMemoryTelemetry(const QString &renderer,int dedicatedKiB,int availableKiB);
 int graphicsBenchmarkTest();
