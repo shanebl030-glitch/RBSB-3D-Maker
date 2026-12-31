@@ -3020,10 +3020,18 @@ public:
         connect(animatePlay,&QAction::triggered,this,[this]{animationDock->show();animationPanel->play();});
         connect(animatePause,&QAction::triggered,this,[this]{animationPanel->pause();});
         connect(animateStop,&QAction::triggered,this,[this]{animationPanel->stop();});
-        commands->addAction(animationAction);commands->addAction(exportMotion);
+        commands->addAction(exportMotion);
+        // The first row is full at 1280 pixels, so the studios share the second.
+        auto *studios=new QToolBar("Studios");studios->setObjectName("studioToolbar");studios->setMovable(false);
+        studios->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);studios->setIconSize(QSize(19,19));addToolBar(Qt::TopToolBarArea,studios);
         auto *productionAction=animationMenu->addAction("Production Studio…");
         productionAction->setObjectName("productionStudioAction");
         connect(productionAction,&QAction::triggered,this,[this]{openProduction();});
+        productionAction->setIcon(toolIcon(14));productionAction->setToolTip("Combine artwork, text and SVG layers in timed scenes");
+        // Toolbars show the icon text, so the menu entries keep their names.
+        animationAction->setIcon(toolIcon(15));
+        animationAction->setIconText("Animation Studio");productionAction->setIconText("Production Studio");
+        studios->addAction(animationAction);studios->addAction(productionAction);
         animationMenu->addSeparator();animationMenu->addAction(exportMotion);
         auto *togglePreview=animationMenu->addAction("Play / pause preview");togglePreview->setShortcut(QKeySequence("Ctrl+Space"));
         connect(togglePreview,&QAction::triggered,this,[this]{animationDock->show();if(animationPanel->playing())animationPanel->pause();else animationPanel->play();});
@@ -4764,6 +4772,14 @@ public:
                 if(std::abs((icon.first+icon.second)/2.-(shot.height()-1)/2.)>2*dpr)
                     return fail(QString("icon of '%1' is off centre: rows %2-%3 of %4").arg(tab->text()).arg(icon.first).arg(icon.second).arg(shot.height()));
             }
+        }
+        // Both studios must be visible and named on the toolbar, and unchanged in the menu.
+        auto *studios=findChild<QToolBar*>("studioToolbar");
+        for(const auto &want:{QPair<const char*,const char*>{"Animation Studio","Animation"},{"Production Studio","Production Studio…"}}){
+            QToolButton *button=nullptr;
+            if(studios)for(auto *b:studios->findChildren<QToolButton*>())if(b->text()==want.first&&b->defaultAction())button=b;
+            if(!button||!button->isVisible()||button->icon().isNull()||!rect().contains(QRect(button->mapTo(this,QPoint()),button->size()))||button->width()<button->sizeHint().width())return fail(QString("toolbar button ")+want.first);
+            if(button->defaultAction()->text()!=want.second)return fail(QString("menu name of ")+want.first);
         }
         if(!grab().save(QDir(folder).filePath("interface.png"))||!dock->grab().save(QDir(folder).filePath("properties.png")))return fail("capture");
         qInfo()<<"Interface QA passed: creator credit, version,"<<toolboxes.size()<<"complete headings and centred icons at scale"<<devicePixelRatioF();return true;
@@ -7194,6 +7210,8 @@ private:
         case 1:{QPolygonF cube({QPointF(24,5),{40,14},{40,33},{24,43},{8,33},{8,14},{24,5}});p.drawPolyline(cube);p.drawLine(8,14,24,24);p.drawLine(40,14,24,24);p.drawLine(24,24,24,43);break;}
         case 2:{QPolygonF a({QPointF(5,15),{15,5},{33,5},{43,15},{43,33},{33,43},{15,43},{5,33},{5,15}});p.drawPolyline(a);p.drawRect(15,15,18,18);break;}
         case 3:{p.setBrush(QColor("#38bfd8"));p.drawEllipse(QPointF(17,18),9,9);p.setBrush(QColor("#f3b76c"));p.drawEllipse(QPointF(31,18),9,9);p.setBrush(QColor("#c9a3ed"));p.drawEllipse(QPointF(24,31),9,9);break;}
+        case 15:{p.drawEllipse(QRectF(5,5,38,38));p.setBrush(QColor("#38bfd8"));p.drawPolygon(QPolygonF({QPointF(19,16),{33,24},{19,32}}));break;}
+        case 14:{p.drawRoundedRect(QRectF(5,9,38,30),3,3);p.drawLine(5,18,43,18);p.drawLine(16,9,12,18);p.drawLine(28,9,24,18);p.drawLine(40,9,36,18);p.setBrush(QColor("#38bfd8"));p.drawPolygon(QPolygonF({QPointF(20,23),{30,28.5},{20,34}}));break;}
         case 13:{p.drawRoundedRect(QRectF(6,7,36,34),4,4);p.drawEllipse(QPointF(30,17),5,5);p.drawPolyline(QPolygonF({QPointF(7,33),{18,20},{30,32},{36,25},{42,32}}));break;}
         case 12:{p.drawRoundedRect(QRectF(6,7,36,34),4,4);
             p.setPen(QPen(QColor("#327282"),3,Qt::SolidLine,Qt::RoundCap));

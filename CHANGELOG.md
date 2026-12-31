@@ -19,6 +19,8 @@ dev13 ignores.
   Save As is offered.
 - Recovery & backups lists artwork and productions, clearly labelled, and has a
   button in Production Studio. A status message shows the latest copy.
+- Animation Studio and Production Studio buttons on the main toolbar. The menu
+  entries are unchanged.
 
 ### Changed
 - After a crash with both unsaved artwork and an unsaved production, the
