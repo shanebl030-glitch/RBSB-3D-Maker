@@ -164,3 +164,6 @@ system tray service or approval of the broader dev9 stability scope.
 
 ### 0.9.0-dev9 — Advanced Animation Studio
 Native template expansion, grouped motion and whole-artwork keyframes; retire the experimental legacy project import. Verify gallery, actual scoped render/export, native project compatibility and installed candidate before further release work.
+
+### 0.9.0-dev10 — Professional Animation Timeline
+Independent hierarchical lettering and panel tracks, camera and three lights, keyframe dragging, easing controls, sampled motion sequencing, real artwork preview, and portable motion-only presets. Verify deterministic rendering, export, undo/redo, and native schema 18 compatibility before owner GPU acceptance.

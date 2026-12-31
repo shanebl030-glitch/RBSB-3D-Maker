@@ -130,6 +130,8 @@ struct MeshBatch {
     bool support=false;
     int motionGroup=-1;
     QVector3D motionPivot;
+    int motionWord=-1,motionLine=-1;
+    QVector3D wordPivot,linePivot;
 };
 // Logical UTF-16 grapheme cells from the same shaped layout as the mesh.
 // XY uses normalized mesh coordinates, Y up. These are editor metadata,
@@ -147,6 +149,7 @@ struct MeshResult {
     size_t outlineVertices = 0;
     size_t bevelBands = 0, pairedBevelBands = 0;
     int motionGroups=0;
+    TimelineTargets timelineTargets;
 };
 QStringList bevelProfiles();
 bool bevelFieldRegression();

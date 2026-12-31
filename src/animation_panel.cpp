@@ -26,21 +26,34 @@
 
 namespace {
 bool wholeOnly(MotionMode m){
-    return animationIsCrawl(m)||m==MotionMode::CustomKeys||m==MotionMode::Shimmer||m==MotionMode::ColourCycle||m==MotionMode::Spotlight||m==MotionMode::None;
+    return animationIsCrawl(m)||m==MotionMode::CustomKeys||m==MotionMode::Timeline||m==MotionMode::Shimmer||m==MotionMode::ColourCycle||m==MotionMode::Spotlight||m==MotionMode::None;
 }
+struct PreviewSessionGuard{
+    std::function<void()> end;
+    ~PreviewSessionGuard(){if(end)end();}
+};
 QString scopeLabel(MotionScope s){return QStringList{"Whole artwork","Characters","Words","Lines"}.value(int(s));}
 class TemplatePreview final:public QWidget{
-    AnimationSettings motion;QElapsedTimer clock;QTimer timer;
+    AnimationSettings motion;QElapsedTimer clock;QTimer timer;TimelineRenderer renderer;QImage rendered;int lastFrame=-1;
 public:
-    explicit TemplatePreview(QWidget *p=nullptr):QWidget(p){
-        setMinimumSize(320,210);clock.start();timer.setInterval(33);
-        connect(&timer,&QTimer::timeout,this,[this]{update();});timer.start();
+    explicit TemplatePreview(const TimelineRenderer &r,QWidget *p=nullptr):QWidget(p),renderer(r){
+        setMinimumSize(320,210);clock.start();timer.setInterval(renderer?70:33);
+        connect(&timer,&QTimer::timeout,this,[this]{
+            if(renderer){const int n=animationIntervals(motion);const int f=std::clamp(int((clock.elapsed()%(motion.durationMs+600))*n/std::max(1,motion.durationMs)),0,n);
+                if(f!=lastFrame){rendered=renderer(motion,f);lastFrame=f;}}
+            update();
+        });timer.start();
     }
-    void setMotion(const AnimationSettings &s){motion=s;clock.restart();update();}
+    void setMotion(const AnimationSettings &s){motion=s;clock.restart();lastFrame=-1;rendered=QImage{};update();}
 protected:
     void paintEvent(QPaintEvent *)override{
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setRenderHint(QPainter::TextAntialiasing);
-        p.fillRect(rect(),QColor("#0a121c"));p.setPen(QColor("#243b4b"));
+        p.fillRect(rect(),QColor("#0a121c"));
+        if(!rendered.isNull()){
+            const QSize fitted=rendered.size().scaled(size(),Qt::KeepAspectRatio);const QRect area(QPoint((width()-fitted.width())/2,(height()-fitted.height())/2),fitted);
+            p.setRenderHint(QPainter::SmoothPixmapTransform);p.drawImage(area,rendered);return;
+        }
+        p.setPen(QColor("#243b4b"));
         for(int x=0;x<width();x+=24)p.drawLine(x,0,x,height());
         for(int y=0;y<height();y+=24)p.drawLine(0,y,width(),y);
         const int n=animationIntervals(motion);
@@ -78,15 +91,15 @@ protected:
         }
     }
 };
-int chooseTemplate(QWidget *parent,int current){
+int chooseTemplate(QWidget *parent,int current,const TimelineRenderer &renderer){
     QDialog dlg(parent);dlg.setObjectName("animationLibraryDialog");dlg.setWindowTitle("Animation library");dlg.resize(850,530);
     auto *layout=new QVBoxLayout(&dlg);auto *filters=new QHBoxLayout;layout->addLayout(filters);
     auto *search=new QLineEdit;search->setPlaceholderText("Search motions…");search->setObjectName("animationLibrarySearch");filters->addWidget(search,1);
     auto *cat=new QComboBox;cat->addItem("All categories");QSet<QString> seen;
     for(const auto &item:animationPresets())if(!seen.contains(item.category)){seen.insert(item.category);cat->addItem(item.category);}filters->addWidget(cat);
     auto *body=new QHBoxLayout;layout->addLayout(body,1);auto *list=new QListWidget;list->setObjectName("animationLibraryList");body->addWidget(list,1);
-    auto *right=new QVBoxLayout;body->addLayout(right,1);auto *preview=new TemplatePreview;right->addWidget(preview,1);
-    auto *caption=new QLabel("Live motion diagram · apply to preview your actual 3D artwork");caption->setWordWrap(true);right->addWidget(caption);
+    auto *right=new QVBoxLayout;body->addLayout(right,1);auto *preview=new TemplatePreview(renderer);preview->setObjectName("animation3DPreview");right->addWidget(preview,1);
+    auto *caption=new QLabel("Live 3D artwork preview · motion diagram fallback if graphics are unavailable");caption->setWordWrap(true);right->addWidget(caption);
     auto *details=new QLabel;details->setWordWrap(true);right->addWidget(details);
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);buttons->button(QDialogButtonBox::Ok)->setText("Apply template");layout->addWidget(buttons);
     auto refresh=[&]{
@@ -176,13 +189,19 @@ AnimationPanel::AnimationPanel(QWidget *parent):QWidget(parent){
     controls->setColumnStretch(1,2);controls->setColumnStretch(3,1);controls->setColumnStretch(5,1);
     auto *studio=new QHBoxLayout;layout->addLayout(studio);
     auto *library=new QPushButton("Browse animations…");library->setObjectName("animationLibrary");studio->addWidget(library);
-    auto *advanced=new QPushButton("Motion settings…");advanced->setObjectName("animationAdvanced");studio->addWidget(advanced);
-    auto *keys=new QPushButton("Keyframes…");keys->setObjectName("animationKeyframes");studio->addWidget(keys);
+    advancedButton=new QPushButton("Motion settings…");advancedButton->setObjectName("animationAdvanced");studio->addWidget(advancedButton);
+    keysButton=new QPushButton("Keyframes…");keysButton->setObjectName("animationKeyframes");studio->addWidget(keysButton);
+    auto *professional=new QPushButton("Professional timeline…");professional->setObjectName("animationProfessionalTimeline");studio->addWidget(professional);
     auto *count=new QLabel(QString("%1 native templates").arg(animationPresets().size()));studio->addWidget(count);studio->addStretch();
-    connect(library,&QPushButton::clicked,this,[this]{pause();const int i=chooseTemplate(this,presets->currentIndex()-1);if(i>=0)applyPreset(i);});
+    connect(library,&QPushButton::clicked,this,[this]{pause();int i=-1;{
+        const bool session=beginPreviewSession&&beginPreviewSession();
+        PreviewSessionGuard guard{session?endPreviewSession:std::function<void()>{}};
+        i=chooseTemplate(this,presets->currentIndex()-1,session?renderPreviewFrame:TimelineRenderer{});
+    }if(i>=0)applyPreset(i);});
     auto commitStudio=[this](const AnimationSettings &next){const auto old=settings_;stop();settings_=next;syncControls();if(!(old==settings_)&&settingsChanged)settingsChanged();};
-    connect(advanced,&QPushButton::clicked,this,[this,commitStudio]{pause();auto next=settings_;if(editMotionSettings(this,next))commitStudio(next);});
-    connect(keys,&QPushButton::clicked,this,[this,commitStudio]{pause();auto next=settings_;if(editKeys(this,next))commitStudio(next);});
+    connect(advancedButton,&QPushButton::clicked,this,[this,commitStudio]{pause();auto next=settings_;if(editMotionSettings(this,next))commitStudio(next);});
+    connect(keysButton,&QPushButton::clicked,this,[this,commitStudio]{pause();auto next=settings_;if(editKeys(this,next))commitStudio(next);});
+    connect(professional,&QPushButton::clicked,this,[this]{openProfessionalTimeline();});
     auto *transport=new QHBoxLayout;transport->setSpacing(6);layout->addLayout(transport);
     auto button=[&](const QString &label,const char *name,QStyle::StandardPixmap icon){
         auto *b=new QPushButton(style()->standardIcon(icon),label);b->setObjectName(name);transport->addWidget(b);return b;
@@ -245,12 +264,24 @@ void AnimationPanel::applyPreset(int index){
     settings_.previewSpeed=old.previewSpeed;syncControls();
     if(!(settings_==old)&&settingsChanged)settingsChanged();
 }
+void AnimationPanel::openProfessionalTimeline(){
+    pause();auto next=settings_;bool applied=false;
+    const auto names=timelineTargets?timelineTargets():TimelineTargets{};
+    {
+        const bool session=beginPreviewSession&&beginPreviewSession();
+        PreviewSessionGuard guard{session?endPreviewSession:std::function<void()>{}};
+        applied=editProfessionalTimeline(this,next,names,session?renderPreviewFrame:TimelineRenderer{});
+    }
+    if(applied){const auto old=settings_;stop();settings_=next;syncControls();if(!(old==settings_)&&settingsChanged)settingsChanged();}
+}
 void AnimationPanel::readSettings(){
     if(syncing)return;
     const auto old=settings_;const bool hadPreview=preview_;const int oldFrame=frame_;
     pause();
+    if(MotionMode(mode->currentIndex())==MotionMode::Timeline&&old.mode!=MotionMode::Timeline){syncControls();openProfessionalTimeline();return;}
     settings_.mode=MotionMode(mode->currentIndex());settings_.durationMs=qRound(duration->value()*1000);settings_.fps=fps->value();
     settings_.startAngle=start->value();settings_.endAngle=end->value();settings_.loop=loop->isChecked();settings_.previewSpeed=speed->value();settings_.strength=strength->value();settings_.easing=MotionEasing(easing->currentIndex());
+    if(old.mode==MotionMode::Timeline&&settings_.mode!=MotionMode::Timeline)settings_.tracks.clear();
     if(wholeOnly(settings_.mode))settings_.scope=MotionScope::Artwork;
     if(settings_.mode==MotionMode::CustomKeys&&settings_.keys.isEmpty())settings_.keys=defaultKeys();
     if(old.mode==MotionMode::CustomKeys&&settings_.mode!=old.mode)settings_.keys.clear();
@@ -272,7 +303,9 @@ void AnimationPanel::refreshTransport(){
                     static_cast<QWidget*>(end),static_cast<QWidget*>(speed),static_cast<QWidget*>(loop),static_cast<QWidget*>(timeline)})w->setEnabled(enabled);
     const bool angles=animationUsesAngles(settings_.mode);
     start->setEnabled(enabled&&angles);end->setEnabled(enabled&&angles);
-    strength->setEnabled(enabled&&!angles);easing->setEnabled(enabled);
+    const bool professional=settings_.mode==MotionMode::Timeline;
+    strength->setEnabled(enabled&&!angles&&!professional);easing->setEnabled(enabled&&!professional);
+    advancedButton->setEnabled(!professional);keysButton->setEnabled(!professional);
     firstButton->setEnabled(enabled);lastButton->setEnabled(enabled);
     exportButton->setEnabled(enabled);
     playButton->setEnabled(enabled&&!run);

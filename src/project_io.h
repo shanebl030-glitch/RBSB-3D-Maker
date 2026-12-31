@@ -5,7 +5,7 @@
 #include <QByteArray>
 #include <QPointF>
 
-// Schema 16 adds extended motion modes, effect strength and easing. Earlier schemas remain readable.
+// Schema 18 adds independent timeline tracks. Earlier native schemas remain readable.
 struct NativeProject {
     QString text;
     QFont font=QFont("DejaVu Sans",12,QFont::Bold);

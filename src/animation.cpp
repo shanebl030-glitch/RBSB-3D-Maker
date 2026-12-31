@@ -9,7 +9,7 @@ QStringList animationMotionNames(){
         "Reverse perspective crawl","Side perspective crawl","Diagonal perspective crawl","Curved perspective crawl","Rolling credits","Tunnel crawl","Horizon sweep",
         "Barrel roll","Pendulum","Corkscrew","Gyroscope","Ocean wave","Ripple","Float","Elastic stretch","Shake","Flip reveal",
         "Drop and settle","Assembly","Scatter","Radial burst","Swing entrance","Swing exit","Pop entrance","Jump","Drift","Swoop",
-        "Fade in","Fade out","Fade pulse","Typewriter","Erase","Cascading reveal","Fold","Accordion","Shine sweep","Colour cycle","Moving spotlight","Custom keyframes"};
+        "Fade in","Fade out","Fade pulse","Typewriter","Erase","Cascading reveal","Fold","Accordion","Shine sweep","Colour cycle","Moving spotlight","Custom keyframes","Professional timeline"};
 }
 bool animationUsesAngles(MotionMode mode){
     return int(mode)>=int(MotionMode::RotateY)&&int(mode)<=int(MotionMode::Tumble);
@@ -17,10 +17,16 @@ bool animationUsesAngles(MotionMode mode){
 bool animationIsCrawl(MotionMode m){return m==MotionMode::PerspectiveCrawl||(m>=MotionMode::ReverseCrawl&&m<=MotionMode::HorizonCrawl);}
 bool animationRequiresGroups(MotionMode m){return m==MotionMode::Typewriter||m==MotionMode::Erase||m==MotionMode::Cascade;}
 MotionScope animationScope(const AnimationSettings &a){
+    if(a.mode==MotionMode::Timeline){
+        for(const auto &t:a.tracks)if(t.enabled&&(t.target==TrackTarget::Character||t.target==TrackTarget::Word||t.target==TrackTarget::Line))return MotionScope::Character;
+        return MotionScope::Artwork;
+    }
     if(animationIsCrawl(a.mode)||a.mode==MotionMode::CustomKeys||a.mode==MotionMode::Shimmer||a.mode==MotionMode::ColourCycle||a.mode==MotionMode::Spotlight||a.mode==MotionMode::None)return MotionScope::Artwork;
     return a.scope==MotionScope::Artwork&&animationRequiresGroups(a.mode)?MotionScope::Character:a.scope;
 }
 bool validAnimation(const AnimationSettings &a){
+    if(a.mode==MotionMode::Timeline){if(!a.keys.isEmpty()||!validTimeline(a.tracks))return false;}
+    else if(!a.tracks.isEmpty())return false;
     if(int(a.scope)<0||int(a.scope)>3||a.stagger<0||a.stagger>90||a.cycles<1||a.cycles>8||
        a.crawlTilt<0||a.crawlTilt>75||a.crawlPerspective<0||a.crawlPerspective>45||a.keys.size()>64)return false;
     if(a.mode==MotionMode::CustomKeys&&(a.keys.size()<2||a.keys.first().time!=0||a.keys.last().time!=1000||a.scope!=MotionScope::Artwork))return false;
@@ -276,6 +282,14 @@ static AnimationSample evaluate(const AnimationSettings &a,double phase,int inde
 AnimationSample animationSample(const AnimationSettings &a,int frame){
     if(!validAnimation(a)||a.mode==MotionMode::None)return {};
     double phase=double(std::clamp(frame,0,animationIntervals(a)))/animationIntervals(a);
+    if(a.mode==MotionMode::Timeline){
+        AnimationSample s;s.active=true;s.grouped=true;s.local=a;s.frame=frame;
+        for(const auto &track:a.tracks)if(track.enabled)s.timelinePoses.append(evaluateTrack(track,phase*1000.));
+        if(const auto *camera=findTimelinePose(s,TrackTarget::Camera)){
+            s.angles=camera->angles;s.scale=camera->scale;s.x=camera->x;s.y=camera->y;s.perspective=camera->perspective;
+        }
+        return s;
+    }
     if(animationScope(a)!=MotionScope::Artwork){AnimationSample s;s.active=true;s.grouped=true;s.local=a;s.frame=frame;return s;}
     if(a.reverse)phase=1-phase;
     return evaluate(a,phase);

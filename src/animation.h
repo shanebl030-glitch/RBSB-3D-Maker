@@ -4,6 +4,8 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <QColor>
+#include <QJsonArray>
 #include <algorithm>
 #include <cmath>
 
@@ -16,7 +18,7 @@ enum class MotionMode { None=0, RotateY, RotateX, SwingY, SwingX, RotateZ, Swing
     Roll, Pendulum, Corkscrew, Gyroscope, Wave, Ripple, Float, Elastic, Shake, FlipReveal,
     Drop, Assemble, Scatter, Burst, SwingIn, SwingOut, Pop, Jump, Drift, Swoop,
     FadeIn, FadeOut, FadePulse, Typewriter, Erase, Cascade, Fold, Accordion,
-    Shimmer, ColourCycle, Spotlight, CustomKeys, Count };
+    Shimmer, ColourCycle, Spotlight, CustomKeys, Timeline, Count };
 constexpr int LegacyMotionCount=22;
 enum class MotionScope { Artwork=0, Character, Word, Line };
 struct MotionKey {
@@ -24,6 +26,33 @@ struct MotionKey {
     bool operator==(const MotionKey &o) const {return time==o.time&&x==o.x&&y==o.y&&zoom==o.zoom&&rx==o.rx&&ry==o.ry&&rz==o.rz&&opacity==o.opacity;}
 };
 enum class MotionEasing { Linear=0, Smooth, EaseIn, EaseOut };
+enum class TrackTarget { Artwork=0, Lettering, Support, Character, Word, Line, Camera, Light, Count };
+enum class TrackEase { Linear=0, Smooth, EaseIn, EaseOut, Bounce, Elastic, Custom, Count };
+struct TimelineKey {
+    MotionKey pose;
+    TrackEase easing=TrackEase::Linear;
+    int curveA=25,curveB=75, intensity=100,perspective=0;
+    QColor colour=Qt::white;
+    bool operator==(const TimelineKey &o)const{return pose==o.pose&&easing==o.easing&&curveA==o.curveA&&curveB==o.curveB&&intensity==o.intensity&&perspective==o.perspective&&colour==o.colour;}
+};
+struct TimelineTrack {
+    TrackTarget target=TrackTarget::Artwork;
+    int index=0;
+    bool enabled=true;
+    QVector<TimelineKey> keys;
+    bool operator==(const TimelineTrack &o)const{return target==o.target&&index==o.index&&enabled==o.enabled&&keys==o.keys;}
+};
+struct TimelinePose {
+    TrackTarget target=TrackTarget::Artwork;
+    int index=0;
+    QVector3D angles;
+    float x=0,y=0,scale=1,opacity=1,intensity=1,perspective=0;
+    QColor colour=Qt::white;
+};
+struct TimelineTargets {
+    QStringList characters,words,lines;
+    bool support=false;
+};
 struct AnimationSettings {
     MotionMode mode=MotionMode::None;
     int durationMs=4000;
@@ -37,12 +66,13 @@ struct AnimationSettings {
     int stagger=40,cycles=1,crawlTilt=52,crawlPerspective=32;
     bool reverse=false,alternate=false,crawlFade=true;
     QVector<MotionKey> keys;
+    QVector<TimelineTrack> tracks;
     bool studio()const{return int(mode)>=LegacyMotionCount||scope!=MotionScope::Artwork||stagger!=40||cycles!=1||crawlTilt!=52||crawlPerspective!=32||reverse||alternate||!crawlFade||!keys.isEmpty();}
     bool advanced()const{return int(mode)>4||strength!=100||easing!=MotionEasing::Linear;}
     bool operator==(const AnimationSettings &o)const{
         return mode==o.mode&&durationMs==o.durationMs&&fps==o.fps&&
             startAngle==o.startAngle&&endAngle==o.endAngle&&loop==o.loop&&previewSpeed==o.previewSpeed&&
-            strength==o.strength&&easing==o.easing&&scope==o.scope&&stagger==o.stagger&&cycles==o.cycles&&crawlTilt==o.crawlTilt&&crawlPerspective==o.crawlPerspective&&reverse==o.reverse&&alternate==o.alternate&&crawlFade==o.crawlFade&&keys==o.keys;
+            strength==o.strength&&easing==o.easing&&scope==o.scope&&stagger==o.stagger&&cycles==o.cycles&&crawlTilt==o.crawlTilt&&crawlPerspective==o.crawlPerspective&&reverse==o.reverse&&alternate==o.alternate&&crawlFade==o.crawlFade&&keys==o.keys&&tracks==o.tracks;
     }
 };
 struct AnimationSample {
@@ -53,6 +83,7 @@ struct AnimationSample {
     AnimationSettings local;
     int frame=0;
     bool grouped=false;
+    QVector<TimelinePose> timelinePoses;
 };
 struct MotionDraw {
     int first=0,count=0;
@@ -92,3 +123,18 @@ AnimationSample groupAnimationSample(const AnimationSample &sample,int group,int
 QMatrix4x4 groupAnimationTransform(const AnimationSample &sample,QVector3D pivot,float relativeSize=1);
 QMatrix4x4 animationProjection(const AnimationSample &sample);
 int animationTest();
+bool validTimeline(const QVector<TimelineTrack> &tracks);
+double trackEasing(TrackEase easing,double phase,int curveA=25,int curveB=75);
+TimelinePose evaluateTrack(const TimelineTrack &track,double time);
+TimelineKey timelineKeyAt(const TimelineTrack &track,int time);
+const TimelinePose *findTimelinePose(const AnimationSample &sample,TrackTarget target,int index=0);
+QMatrix4x4 timelineTransform(const TimelinePose &pose,QVector3D pivot={});
+QString timelineTrackName(TrackTarget target,int index=0,const TimelineTargets &names={});
+QStringList trackEasingNames();
+QJsonArray encodeTimelineTracks(const QVector<TimelineTrack> &tracks);
+bool decodeTimelineTracks(const QJsonValue &json,QVector<TimelineTrack> &tracks,QString &error);
+QByteArray encodeTimelinePreset(const AnimationSettings &a);
+bool decodeTimelinePreset(const QByteArray &bytes,AnimationSettings &a,QString &error);
+AnimationSettings timelineFromAnimation(const AnimationSettings &a);
+bool insertTimelineMotion(TimelineTrack &track,const AnimationSettings &preset,int begin,int end);
+int timelineTest();
