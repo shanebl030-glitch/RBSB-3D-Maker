@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 256 256">
+  <title>RBSB 3D Maker — sculpted R</title>
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2=".9" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#35475b"/>
+      <stop offset=".46" stop-color="#172637"/>
+      <stop offset="1" stop-color="#09121e"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#a7c1d5"/>
+      <stop offset=".35" stop-color="#48677e"/>
+      <stop offset=".7" stop-color="#152535"/>
+      <stop offset="1" stop-color="#304858"/>
+    </linearGradient>
+    <linearGradient id="front" x1=".16" y1="0" x2=".7" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#efffff"/>
+      <stop offset=".22" stop-color="#a5e8f4"/>
+      <stop offset=".48" stop-color="#75c9dc"/>
+      <stop offset=".51" stop-color="#54aec6"/>
+      <stop offset=".77" stop-color="#328da8"/>
+      <stop offset="1" stop-color="#b7eff9"/>
+    </linearGradient>
+    <linearGradient id="bevel" x1=".05" y1="0" x2=".94" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#fff"/>
+      <stop offset=".3" stop-color="#e7faff"/>
+      <stop offset=".58" stop-color="#238aa6"/>
+      <stop offset=".78" stop-color="#155368"/>
+      <stop offset="1" stop-color="#adf8ff"/>
+    </linearGradient>
+    <linearGradient id="depth" x1=".1" y1="0" x2=".85" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#a4deeb"/>
+      <stop offset=".27" stop-color="#3985a1"/>
+      <stop offset=".58" stop-color="#1b546c"/>
+      <stop offset=".85" stop-color="#0c354e"/>
+      <stop offset="1" stop-color="#418ba6"/>
+    </linearGradient>
+    <linearGradient id="curve" x1="0" y1="0" x2=".75" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#83d8ed"/>
+      <stop offset=".26" stop-color="#286a84"/>
+      <stop offset=".54" stop-color="#123e58"/>
+      <stop offset=".73" stop-color="#267a96"/>
+      <stop offset="1" stop-color="#113c50"/>
+    </linearGradient>
+    <linearGradient id="slope" x1="0" y1="0" x2=".65" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#16475e"/><stop offset=".44" stop-color="#509cb3"/><stop offset=".7" stop-color="#205c78"/><stop offset="1" stop-color="#102b40"/>
+    </linearGradient>
+    <linearGradient id="foot" x1="0" y1="0" x2=".35" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#38859d"/><stop offset="1" stop-color="#173b50"/>
+    </linearGradient>
+    <path id="mark" fill-rule="evenodd" d="M56 51H109C147 51 166 72 166 100C166 122 154 139 133 146L171 196H124L91 151H88V196H56ZM88 82V122H108C125 122 134 114 134 102C134 89 125 82 108 82Z"/>
+  </defs>
+  <rect x="7" y="10" width="242" height="242" rx="49" fill="#080f1a" opacity=".45"/>
+  <rect x="8" y="6" width="240" height="240" rx="48" fill="#0a1420" stroke="#080f18" stroke-width="3"/>
+  <rect x="10" y="8" width="236" height="233" rx="46" fill="url(#plate)" stroke="url(#rim)" stroke-width="2.7"/>
+  <path d="M27 61V54C27 30 45 21 65 21H190" fill="none" stroke="#b5d8eb" stroke-width="1.2" opacity=".33" stroke-linecap="round"/>
+  <g fill="#030b16" stroke="#030b16" stroke-width="8" opacity=".29" transform="translate(24 21)">
+    <use href="#mark" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#mark"/>
+  </g>
+  <use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#mark" fill="url(#depth)" transform="translate(24 14)"/>
+  <path d="M109 51C147 51 166 72 166 100C166 122 154 139 133 146L157 160C178 153 190 136 190 114C190 86 171 65 133 65Z" fill="url(#curve)"/>
+  <path d="M133 146L171 196L195 210L157 160Z" fill="url(#slope)"/>
+  <path d="M171 196H124L148 210H195Z M88 196H56L80 210H112Z" fill="url(#foot)"/>
+  <path d="M88 151V196L112 210V165Z" fill="url(#slope)"/>
+  <path d="M88 82V122L112 136V96Z" fill="url(#slope)"/>
+  <path d="M88 82H108C125 82 134 89 134 102L158 116C158 103 149 96 132 96H112Z" fill="url(#foot)"/>
+  <path d="M195 210H148M112 210H80M190 114C190 136 178 153 157 160" fill="none" stroke="#84cada" stroke-width=".65" opacity=".35"/>
+  <use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#mark" fill="url(#front)" stroke="url(#bevel)" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M60 55H109C135 55 151 66 158 82M60 55V191M91 85H109C123 85 131 91 131 101" fill="none" stroke="#e7fcff" stroke-width=".9" stroke-linecap="round" opacity=".76"/>
+</svg>

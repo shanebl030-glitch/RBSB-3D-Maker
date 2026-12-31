@@ -339,3 +339,13 @@ Stale recommendations fall back to ordinary Automatic; clear in Graphics
 preference. Current project, preview and export defaults remain unchanged.
 Reduced-frame QA still uses all three native resolutions and is not eligible
 for a recommendation. Physical two-adapter v2 acceptance remains required.
+
+### Application branding (0.9.0-dev8.1)
+
+An original sculpted cyan R icon now replaces the generic graphics icon in
+the Linux application menu and desktop launcher. The same multi-resolution
+icon is embedded in Qt for its windows and taskbar/panel entries (16–512 px
+native PNGs, with scalable SVG installed through the hicolor icon theme).
+No background tray service is introduced; closing the editor still follows
+its normal unsaved-project protection. Older pinned launchers may need to
+be unpinned and pinned again if the desktop shell caches their former icon.

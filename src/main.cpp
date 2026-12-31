@@ -325,7 +325,7 @@ public:
     }
     QString graphicsDiagnostics() const{
         const QString quality=QStringList{"Preview (Fast)","High","Ultra"}.value(int(geometry.quality),"Unknown");
-        return QString("RBSB 3D Maker 0.9.0-dev8\n"
+        return QString("RBSB 3D Maker 0.9.0-dev8.1\n"
                        "Graphics status: %1\nVendor: %2\nRenderer: %3\nOpenGL: %4\n"
                        "Shading language: %5\nRendering path: %6\n"
                        "Maximum texture size: %7 px\nMaximum renderbuffer size: %8 px\n"
@@ -1779,7 +1779,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     explicit Window(const QString &protectionRoot={}) : recovery(protectionRoot) {
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev8");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev8.1");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -1878,7 +1878,7 @@ public:
         auto *advancedBenchmark=help->addAction("Advanced graphics benchmark…");advancedBenchmark->setObjectName("advancedGraphicsBenchmarkAction");
         connect(advancedBenchmark,&QAction::triggered,this,[this]{showAdvancedGraphicsBenchmark();});
         help->addSeparator();auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev8 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev8.1 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -5777,7 +5777,7 @@ private:
     }
     QString benchmarkReport(const BenchmarkResult &r)const{
         const auto total=r.firstMs+r.warmMs;
-        return QString("RBSB 3D Maker 0.9.0-dev8 — Graphics benchmark v1\n"
+        return QString("RBSB 3D Maker 0.9.0-dev8.1 — Graphics benchmark v1\n"
                        "Active renderer: %1\nFixture: 960 × 540, High mesh, anti-aliasing, shadows, reflection, AO\n"
                        "Frames: %2 of 8\nFirst frame (including mesh): %3 ms\n"
                        "Warm frames: %4 ms\nTotal render time: %5 ms\n"
@@ -6009,7 +6009,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;recoveredSource=source;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+(recovered?" (recovered)":" (imported)")):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev8 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev8.1 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -6941,6 +6941,31 @@ static int geometryTest(){
     qInfo()<<"Geometry tests passed: blank, invalid depth, glyphs, depth, surfaces and hole preservation";
     return 0;
 }
+// Prefer native PNG sizes to guarantee sharp branding without relying on an
+// optional Qt SVG image plugin or the user's desktop icon theme.
+static const int appIconSizes[]={16,22,24,32,48,64,128,256,512};
+static QIcon brandedAppIcon(){
+    QIcon icon;
+    for(int size:appIconSizes)
+        icon.addFile(QString(":/app-icons/%1.png").arg(size),QSize(size,size));
+    return icon;
+}
+static int appIconTest(){
+    const auto icon=QApplication::windowIcon();
+    if(icon.isNull()||QGuiApplication::desktopFileName()!="rbsb-3d-maker")return 1;
+    QWidget sample; // Top-level windows inherit the application icon.
+    const auto windowIcon=sample.windowIcon();
+    for(int size:appIconSizes){
+        const QSize requested(size,size);
+        if(!icon.availableSizes().contains(requested))return 2;
+        const auto pix=windowIcon.pixmap(requested);
+        if(pix.isNull()||pix.size()!=requested||!pix.hasAlphaChannel())return 3;
+        const auto image=pix.toImage();
+        if(qAlpha(image.pixel(0,0))!=0||qAlpha(image.pixel(size/2,size/3))<200)return 4;
+    }
+    qInfo()<<"Branded application icon: all nine native sizes, desktop identity and window inheritance passed";
+    return 0;
+}
 int main(int argc,char **argv){
     bool probe=false,testSession=false,advancedWorker=false,advancedSmoke=false;
     for(int i=1;i<argc;++i){
@@ -6955,6 +6980,9 @@ int main(int argc,char **argv){
     QApplication app(argc,argv);
     if(probe)return graphicsProbe();
     if(advancedWorker)return runAdvancedWorker(advancedSmoke);
+    QGuiApplication::setDesktopFileName("rbsb-3d-maker");
+    QApplication::setWindowIcon(brandedAppIcon());
+    if(app.arguments().contains("--app-icon-test"))return appIconTest();
     if(app.arguments().contains("--graphics-benchmark-test"))return graphicsBenchmarkTest();
     if(app.arguments().contains("--graphics-policy-test"))return graphicsPolicyTest();
     app.setStyle(QStyleFactory::create("Fusion"));Window::applyTheme(false);

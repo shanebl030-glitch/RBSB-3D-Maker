@@ -249,6 +249,6 @@
     "category": "Reference and troubleshooting",
     "title": "About this development version",
     "keywords": "offline privacy version limitations support Linux Mint Ubuntu",
-    "body": "RBSB 3D Maker is an original offline 3D typography and design editor for Linux Mint. This guide covers development version 0.9.0-dev8. Artwork, thumbnails and rendering are processed locally; the Help Centre needs no connection.\n\nThe current product is a development preview. Save copies of important work. The examples in this guide describe intended workflows, but external Blender versions, printer firmware and slicers vary. Check model integrity and print suitability before sending a job to hardware. Features marked as approximations are not full physical simulations."
+    "body": "RBSB 3D Maker is an original offline 3D typography and design editor for Linux Mint. This guide covers development version 0.9.0-dev8.1. Artwork, thumbnails and rendering are processed locally; the Help Centre needs no connection.\n\nThe current product is a development preview. Save copies of important work. The examples in this guide describe intended workflows, but external Blender versions, printer firmware and slicers vary. Check model integrity and print suitability before sending a job to hardware. Features marked as approximations are not full physical simulations."
   }
 ]

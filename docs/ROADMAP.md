@@ -151,3 +151,13 @@ probe; no unapproved system changes. Preserve quick benchmark and artwork.
 Validate source and installed native-resolution runs, policy (winner/tie/
 failure/quality mismatch), cancellation, project preservation and prior
 regressions; owner physical comparison and 1.0 approval remain pending.
+
+## Owner-requested branding refinement — v0.9.0-dev8.1
+
+Replace the generic graphics launcher icon with an original, beveled cyan
+3D R monogram on a charcoal plate. Install native 16, 22, 24, 32, 48, 64,
+128, 256 and 512 px icons alongside their scalable master; embed the PNGs
+for Qt window/taskbar icons with matching desktop identity. Validate
+installed launcher lookup, native image sizes, alpha, window inheritance,
+and regressions. This is a branding-only update, not a new keep-running
+system tray service or approval of the broader dev9 stability scope.
