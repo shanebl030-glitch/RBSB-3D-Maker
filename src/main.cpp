@@ -3022,8 +3022,9 @@ public:
         connect(animateStop,&QAction::triggered,this,[this]{animationPanel->stop();});
         commands->addAction(exportMotion);
         // The first row is full at 1280 pixels, so the studios share the second.
+        // Icons of 16 pixels keep that row, and the canvas below, at the same height.
         auto *studios=new QToolBar("Studios");studios->setObjectName("studioToolbar");studios->setMovable(false);
-        studios->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);studios->setIconSize(QSize(19,19));addToolBar(Qt::TopToolBarArea,studios);
+        studios->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);studios->setIconSize(QSize(16,16));addToolBar(Qt::TopToolBarArea,studios);
         auto *productionAction=animationMenu->addAction("Production Studio…");
         productionAction->setObjectName("productionStudioAction");
         connect(productionAction,&QAction::triggered,this,[this]{openProduction();});
