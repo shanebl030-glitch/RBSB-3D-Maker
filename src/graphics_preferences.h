@@ -26,6 +26,11 @@ GraphicsPlan planGraphics(GraphicsPreference preference,const QList<GraphicsAdap
 bool softwareGraphicsRenderer(const QString &renderer);
 bool matchesGraphicsVendor(const QString &expected,const QString &vendor,const QString &renderer);
 const GraphicsLaunch &graphicsLaunch();
+QProcessEnvironment graphicsOriginalEnvironment();
+QString graphicsRecommendationDescription();
+bool clearGraphicsRecommendation();
+bool saveGraphicsRecommendation(GraphicsPreference preference,const GraphicsPlan &high,const GraphicsPlan &low,
+                                const QString &renderer,const QString &driver);
 void prepareGraphicsLaunch(const QString &executable,bool testSession);
 int graphicsProbe(); // QApplication already constructed; never opens an artwork.
 int graphicsPolicyTest();

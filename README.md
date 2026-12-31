@@ -312,3 +312,30 @@ encoding performance). Cancellation takes effect between frames; no changes
 to the user's artwork, playhead settings, export defaults or native schema.
 Compare completed v1 reports under similar conditions. Physical hybrid
 hardware testing remains necessary; CI uses a software OpenGL renderer.
+
+### Advanced graphics benchmarking (0.9.0-dev8)
+
+The original 960 × 540 quick benchmark v1 remains unchanged. **Help →
+Advanced graphics benchmark…** runs fixed native 1080p High (24 frames),
+4K Ultra (4 frames), 8K Ultra (one tiled still) cases in separate processes
+with textured, beveled artwork, studio background, three lights, shadows,
+reflection and AO. Actual render times include mesh setup, AA and readback,
+not encoding. Report actual dimensions/quality, frame counts, first/warm
+timings, AA samples, tiles, four-byte output image storage and driver limits.
+Dedicated/available VRAM telemetry is queried only when the active OpenGL
+driver advertises NVX_gpu_memory_info; the values are approximate, not peak
+allocations. Shared or unsupported devices report unavailable.
+
+On a supported hybrid pair, run both adapter plans sequentially with the
+original session environment, without restarting or changing the live editor.
+Explicit external overrides disable auto comparison. Each worker is isolated,
+cancellable, bounded to 12 minutes and leaves no project output. A recommendation
+requires complete full v2 runs, distinct confirmed renderers, equal effective
+AA and tiling, and at least 5% lower combined time. This is a weighted-by-workload
+suite, not a universal hardware ranking. Apply only by clicking **Use
+recommendation in Automatic**; it stores the detected pair, winner and GL
+renderer/driver, then uses them on the next launch only if the probe matches.
+Stale recommendations fall back to ordinary Automatic; clear in Graphics
+preference. Current project, preview and export defaults remain unchanged.
+Reduced-frame QA still uses all three native resolutions and is not eligible
+for a recommendation. Physical two-adapter v2 acceptance remains required.

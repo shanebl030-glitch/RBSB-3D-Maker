@@ -130,3 +130,24 @@ cancel between frames and preserve editable artwork. No driver/system changes,
 no forced hardware claims, no schema changes. Validate policy, actual probe,
 persistence, artwork preservation, cancellation and installed candidate. Owner
 physical Intel/NVIDIA validation and 1.0 release approval remain required.
+
+## Release-readiness follow-up — v0.9.0-dev8 (advanced benchmark)
+
+Owner supplied dev7 reports confirming actual RTX 4060 and Intel Arc
+rendering on Linux Mint; the owner later noted the Power Saving preference
+may not have been saved, so these reports establish the renderer, not the
+precise saved mode. Same 960 × 540 v1 test: NVIDIA 375 ms / 25.09 warm FPS,
+Intel 266 ms / 38.67 warm FPS; Intel 29.1% lower elapsed time for that fixture.
+All five dev7 CI workflows passed. This does not establish a general winner.
+
+Owner approved an advanced benchmark with full native 1080p High, 4K Ultra
+and tiled 8K Ultra workloads, complex textures/lighting and 24-frame
+animation; memory/AA/tiling and measured first/warm time reports. Compare
+supported hybrid adapters in isolated cancellable processes using original
+launch environment. Validate actual distinct renderer, equal workload,
+AA/tiling, completion and 5% time margin before recommendation. Optional
+explicit save to Automatic, scoped to detected pair and matching driver
+probe; no unapproved system changes. Preserve quick benchmark and artwork.
+Validate source and installed native-resolution runs, policy (winner/tie/
+failure/quality mismatch), cancellation, project preservation and prior
+regressions; owner physical comparison and 1.0 approval remain pending.

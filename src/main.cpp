@@ -14,6 +14,7 @@
 #include "help_center.h"
 #include "recovery_store.h"
 #include "graphics_preferences.h"
+#include "graphics_benchmark.h"
 #include <QTemporaryDir>
 #include <QTime>
 #include <QElapsedTimer>
@@ -111,6 +112,7 @@
 #include <memory>
 #include <limits>
 #include <new>
+#include <cstdio>
 
 // Both the compact picker and the visual gallery reference the same
 // append-only shape IDs and model outline generator.
@@ -306,9 +308,24 @@ public:
         if(!ready)return "Not ready";
         return softwareRenderer?"Software (CPU)":glRenderer;
     }
+    QJsonObject graphicsIdentity() const{return {{"vendor",glVendor},{"renderer",glRenderer},{"driver",glVersion}};}
+    QJsonObject graphicsMemorySnapshot(){
+        QJsonObject r{{"textureLimit",int(glTextureLimit)},{"renderbufferLimit",int(glRenderbufferLimit)},
+                      {"sampleLimit",int(glSampleLimit)}};
+        if(ready&&context()&&context()->isValid()&&context()->hasExtension(QByteArrayLiteral("GL_NVX_gpu_memory_info"))){
+            makeCurrent();
+            if(QOpenGLContext::currentContext()==context()){
+                GLint dedicated=0,available=-1;
+                glGetIntegerv(0x9047,&dedicated);glGetIntegerv(0x9049,&available);
+                if(dedicated>0&&available>=0){r["dedicatedKiB"]=int(dedicated);r["availableKiB"]=int(available);}
+                doneCurrent();
+            }
+        }
+        return r;
+    }
     QString graphicsDiagnostics() const{
         const QString quality=QStringList{"Preview (Fast)","High","Ultra"}.value(int(geometry.quality),"Unknown");
-        return QString("RBSB 3D Maker 0.9.0-dev7\n"
+        return QString("RBSB 3D Maker 0.9.0-dev8\n"
                        "Graphics status: %1\nVendor: %2\nRenderer: %3\nOpenGL: %4\n"
                        "Shading language: %5\nRendering path: %6\n"
                        "Maximum texture size: %7 px\nMaximum renderbuffer size: %8 px\n"
@@ -328,6 +345,7 @@ public:
             .arg(counters.shadowBuilds).arg(counters.shadowHits)
             +"\nStartup preference: "+graphicsPreferenceName(graphicsLaunch().preference)
             +"\nSaved preference (next launch): "+graphicsPreferenceName(savedGraphicsPreference())
+            +"\n"+graphicsRecommendationDescription()
             +"\nRequested adapter: "+graphicsLaunch().requestedDevice+"\nStartup outcome: "+graphicsLaunch().outcome
             +"\nThe active renderer above is authoritative. Adapter preference is best effort; no system settings are changed."; 
     }
@@ -1636,11 +1654,132 @@ PartStyle partFormat(const QTextCharFormat &fmt){
     return p;
 }
 }
+
+// Advanced benchmarks run in a dedicated process. They use precisely the
+// existing offscreen raster renderer, not a screen-scaled preview or encoder.
+static QJsonObject advancedWorkerReport(Viewport &view,bool smoke,const std::function<void(int,const QString&)> &progress){
+    QJsonObject result=view.graphicsIdentity();
+    result["profile"]=graphicsBenchmarkProfile(smoke);result["complete"]=false;
+    result["memory"]=view.graphicsMemorySnapshot();
+    QJsonArray rows;
+    auto fail=[&](const QString &why){result["error"]=why;result["cases"]=rows;return result;};
+    if(!view.ready)return fail("Graphics context failed: "+view.failure);
+    NativeProject fixture;fixture.text="RBSB 3D\nBENCHMARK";
+    fixture.geometry.design.mode=DesignMode::Board;fixture.geometry.design.shape=DesignShape::RoundedRectangle;
+    fixture.geometry.depth=.12f;fixture.geometry.bevelWidth=.012f;fixture.geometry.profile=2;
+    fixture.geometry.design.bevel=20;fixture.geometry.design.finish=int(SurfaceFinish::BrushedMetal);
+    fixture.geometry.design.colour=QColor("#37485d");fixture.look.finish=SurfaceFinish::PolishedSilver;
+    fixture.look.front=QColor("#d4e6fa");fixture.look.sides=QColor("#8799a8");fixture.look.bevel=QColor("#e6f4ff");
+    fixture.look.background=QColor("#090e17");fixture.backdrop.mode=BackgroundMode::Radial;
+    fixture.backdrop.secondary=QColor("#263c58");
+    fixture.lighting.shadows.enabled=true;fixture.lighting.reflection.enabled=true;fixture.lighting.occlusion.enabled=true;
+    fixture.lighting.lights[2].enabled=true;
+    QString err;SurfaceTexture metal,weave;
+    if(!makeTexturePreset(2,metal,err)||!makeTexturePreset(3,weave,err))return fail("Benchmark texture: "+err);
+    metal.enabled=true;metal.bump=25;metal.scale=80;metal.rotation=18;
+    weave.enabled=true;weave.bump=35;weave.scale=60;
+    fixture.look.textures[0]=metal;fixture.look.textures[2]=metal;
+    fixture.geometry.design.textures[0]=weave;fixture.geometry.design.textures[3]=weave;
+    AnimationSettings motion;motion.mode=MotionMode::SwingY;motion.startAngle=-32;motion.endAngle=32;motion.durationMs=1000;motion.fps=24;
+    int done=0;
+    for(const auto &c:graphicsBenchmarkCases(smoke)){
+        fixture.geometry.quality=MeshQuality(c.quality);
+        if(!view.beginAnimationRender(fixture))return fail("Could not begin benchmark render.");
+        struct Cleanup{Viewport &view;~Cleanup(){view.endAnimationRender();}} cleanup{view};
+        RasterOptions opt;opt.size=c.size;opt.antialias=true;opt.transparent=false;opt.fit=true;opt.meshQuality=c.quality;
+        double first=0,warm=0;int minSamples=std::numeric_limits<int>::max(),maxSamples=0,maxTiles=0;
+        const auto before=view.renderCounters();
+        for(int i=0;i<c.frames;++i){
+            if(progress)progress(done,c.name);
+            // Every scenario traverses the same motion, sampling fewer poses
+            // for the expensive stages. 8K is a full single still frame.
+            const int frameIndex=c.frames==1?6:i*24/c.frames;
+            const auto sample=animationSample(motion,frameIndex);
+            QElapsedTimer timer;timer.start();
+            const auto frame=view.renderExport(opt,nullptr,0,&sample);
+            const double ms=std::max(.001,timer.nsecsElapsed()/1000000.);
+            if(!frame.error.isEmpty()||frame.image.size()!=c.size||int(frame.quality)!=c.quality||frame.samples<2)
+                return fail(c.name+": "+(frame.error.isEmpty()?QString("unexpected quality, AA or image dimensions"):frame.error));
+            // A completely uniform raster is a rendering failure, not a fast result.
+            const auto base=frame.image.pixel(0,0);bool varied=false;
+            for(int y=1;y<8&&!varied;++y)for(int x=1;x<8&&!varied;++x)
+                varied=frame.image.pixel(x*c.size.width()/8,y*c.size.height()/8)!=base;
+            if(!varied)return fail(c.name+": uniform image returned.");
+            if(i==0)first=ms;else warm+=ms;
+            minSamples=std::min(minSamples,frame.samples);maxSamples=std::max(maxSamples,frame.samples);
+            maxTiles=std::max(maxTiles,frame.tiles);
+            ++done;if(progress)progress(done,c.name);
+        }
+        const auto after=view.renderCounters();
+        rows.append(QJsonObject{{"id",c.id},{"width",c.size.width()},{"height",c.size.height()},
+            {"quality",c.quality},{"frames",int(after.animationFrames-before.animationFrames)},
+            {"meshUploads",int(after.animationUploads-before.animationUploads)},{"minSamples",minSamples},
+            {"maxSamples",maxSamples},{"maxTiles",maxTiles},{"firstMs",first},{"warmMs",warm}});
+    }
+    result["cases"]=rows;result["complete"]=true;
+    QString why;if(!validateGraphicsBenchmark(result,smoke,why)){result["complete"]=false;result["error"]=why;}
+    return result;
+}
+static int runAdvancedWorker(bool smoke){
+    Viewport view;view.setAttribute(Qt::WA_DontShowOnScreen);view.resize(320,240);view.show();
+    QApplication::processEvents();view.grabFramebuffer();
+    auto emitLine=[](const QJsonObject &o){
+        const auto bytes=QJsonDocument(o).toJson(QJsonDocument::Compact)+"\n";
+        std::fwrite(bytes.constData(),1,size_t(bytes.size()),stdout);std::fflush(stdout);
+    };
+    const auto report=advancedWorkerReport(view,smoke,[&](int n,const QString &name){emitLine({{"progress",n},{"stage",name}});});
+    emitLine({{"report",report}});
+    return report.value("complete").toBool()?0:1;
+}
+struct AdvancedProcessResult{QJsonObject report;QString error;bool cancelled=false;};
+static AdvancedProcessResult runBenchmarkProcess(const QProcessEnvironment &environment,bool smoke,
+                    const std::function<bool(int,const QString&)> &progress){
+    AdvancedProcessResult result;QProcess process;process.setProcessEnvironment(environment);
+    process.setProgram(QCoreApplication::applicationFilePath());
+    process.setArguments({smoke?"--advanced-benchmark-worker-smoke":"--advanced-benchmark-worker"});
+    if(progress&&!progress(0,"Starting isolated OpenGL renderer…")){result.cancelled=true;return result;}
+    process.start();
+    if(!process.waitForStarted(2000)){result.error="Could not start the benchmark process: "+process.errorString();return result;}
+    QElapsedTimer timeout;timeout.start();QByteArray pending,stderrTail;
+    int last=0;QString stage="Starting isolated OpenGL renderer…";
+    auto consume=[&]{
+        pending+=process.readAllStandardOutput();stderrTail+=process.readAllStandardError();stderrTail=stderrTail.right(2048);
+        if(pending.size()>256*1024){result.error="Benchmark process returned oversized data.";return;}
+        qsizetype newline;
+        while((newline=pending.indexOf('\n'))>=0){
+            const auto line=pending.left(newline);pending.remove(0,newline+1);
+            const auto object=QJsonDocument::fromJson(line).object();
+            if(object.contains("report"))result.report=object.value("report").toObject();
+            else if(object.contains("progress")){
+                last=std::clamp(object.value("progress").toInt(),0,graphicsBenchmarkFrameCount(smoke));
+                stage=object.value("stage").toString();
+            }
+        }
+    };
+    while(process.state()!=QProcess::NotRunning){
+        process.waitForReadyRead(80);consume();
+        if(progress&&!progress(last,stage)){result.cancelled=true;break;}
+        if(timeout.elapsed()>12*60*1000){result.error="Benchmark timed out after 12 minutes.";break;}
+        if(!result.error.isEmpty())break;
+    }
+    if(process.state()!=QProcess::NotRunning){process.kill();process.waitForFinished(2000);}
+    consume();
+    if(result.cancelled)return result;
+    if(!result.error.isEmpty())return result;
+    QString why;
+    if(process.exitStatus()!=QProcess::NormalExit||process.exitCode()!=0||
+       !validateGraphicsBenchmark(result.report,smoke,why)){
+        result.error=result.report.value("error").toString();
+        if(result.error.isEmpty())result.error=why.isEmpty()?"Benchmark process failed or exited early. "+QString::fromLocal8Bit(stderrTail):why;
+    }
+    return result;
+}
+
 class Window final : public QMainWindow {
 public:
     Viewport *view;
     explicit Window(const QString &protectionRoot={}) : recovery(protectionRoot) {
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev7");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev8");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -1736,8 +1875,10 @@ public:
         connect(diagnostics,&QAction::triggered,this,[this]{showGraphicsDiagnostics();});
         auto *benchmark=help->addAction("Graphics benchmark…");benchmark->setObjectName("graphicsBenchmarkAction");
         connect(benchmark,&QAction::triggered,this,[this]{showGraphicsBenchmark();});
+        auto *advancedBenchmark=help->addAction("Advanced graphics benchmark…");advancedBenchmark->setObjectName("advancedGraphicsBenchmarkAction");
+        connect(advancedBenchmark,&QAction::triggered,this,[this]{showAdvancedGraphicsBenchmark();});
         help->addSeparator();auto *about=help->addAction("About RBSB 3D Maker");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev7 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"RBSB 3D Maker","RBSB 3D Maker 0.9.0-dev8 development preview\nOriginal offline 3D typography editor for Linux Mint.");});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -5178,6 +5319,30 @@ protected:
     }
 public:
     void offerRecovery(){showRecovery(true);}
+
+    bool checkAdvancedGraphicsWorkspace(const QString &folder,bool full){
+        auto fail=[](const QString &why){qCritical()<<"Advanced benchmark QA failed:"<<why;return false;};
+        if(!view->ready||!QDir().mkpath(folder)||!findChild<QAction*>("advancedGraphicsBenchmarkAction"))return fail("initial workspace");
+        startNewProject();edit->insertPlainText("Unsaved benchmark protection");
+        const auto before=nativeProjectState(captureProject());const auto title=windowTitle();
+        const auto settings=savedGraphicsPreference();const auto renderer=view->graphicsIdentity();
+        const auto env=QProcessEnvironment::systemEnvironment();
+        const auto r=runBenchmarkProcess(env,!full,[](int,const QString &){return true;});
+        QString why;
+        if(r.cancelled||!r.error.isEmpty()||!validateGraphicsBenchmark(r.report,!full,why)||
+           r.report.value("renderer")!=renderer.value("renderer"))return fail(r.error+" "+why);
+        const auto cancelled=runBenchmarkProcess(env,true,[](int n,const QString &){return n<1;});
+        if(!cancelled.cancelled)return fail("isolated worker did not cancel");
+        if(before!=nativeProjectState(captureProject())||title!=windowTitle()||settings!=savedGraphicsPreference()||
+           renderer!=view->graphicsIdentity())return fail("editor artwork, preference or active GPU changed");
+        QFile f(QDir(folder).filePath("advanced-benchmark.json"));
+        if(!f.open(QIODevice::WriteOnly)||f.write(QJsonDocument(r.report).toJson())<0)return fail("JSON evidence");
+        QFile report(QDir(folder).filePath("advanced-benchmark.txt"));
+        if(!report.open(QIODevice::WriteOnly)||report.write(formatGraphicsBenchmark(r.report).toUtf8())<0)return fail("text evidence");
+        qInfo().noquote()<<formatGraphicsBenchmark(r.report);
+        qInfo()<<"Advanced benchmark QA passed: real native resolutions, exact quality/AA, isolation, child cancellation, unchanged editor and graphics preference.";
+        return true;
+    }
     bool checkGraphicsWorkspace(const QString &folder){
         auto fail=[](const QString &why){qCritical()<<"Graphics preference/benchmark QA failed:"<<why;return false;};
         if(!view->ready||!QDir().mkpath(folder))return fail("graphics/evidence");
@@ -5533,7 +5698,7 @@ private:
     }
     void showGraphicsPreference(){
         QDialog dialog(this);dialog.setObjectName("graphicsPreferenceDialog");
-        dialog.setWindowTitle("Graphics preference");dialog.resize(530,280);
+        dialog.setWindowTitle("Graphics preference");dialog.resize(590,340);
         auto *layout=new QVBoxLayout(&dialog);
         auto *form=new QFormLayout;
         auto *choice=new QComboBox;choice->setObjectName("graphicsPreferenceChoice");
@@ -5546,11 +5711,16 @@ private:
                 "Prefer the detected integrated or boot adapter on hybrid systems.",
                 "Use the Linux session and driver defaults without an app override."};
             explain->setText(descriptions.value(choice->currentIndex())+
-                "\n\nActive now: "+view->activeGraphicsName()+
+                "\n\nActive now: "+view->activeGraphicsName()+"\n"+graphicsRecommendationDescription()+
                 "\n\nSave, close and reopen the app to apply. Driver support is required. Explicit launch environment overrides are respected; failed adapter probes fall back to the system environment.");
         };
         connect(choice,&QComboBox::currentIndexChanged,&dialog,[&]{update();});update();
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+        auto *clear=buttons->addButton("Clear measured recommendation",QDialogButtonBox::ActionRole);
+        connect(clear,&QPushButton::clicked,&dialog,[&]{
+            if(!clearGraphicsRecommendation())QMessageBox::warning(&dialog,"Graphics preference","Could not clear saved recommendation.");
+            update();
+        });
         layout->addWidget(buttons);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
         connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{
             if(!saveGraphicsPreference(GraphicsPreference(choice->currentIndex()))){
@@ -5601,7 +5771,7 @@ private:
     }
     QString benchmarkReport(const BenchmarkResult &r)const{
         const auto total=r.firstMs+r.warmMs;
-        return QString("RBSB 3D Maker 0.9.0-dev7 — Graphics benchmark v1\n"
+        return QString("RBSB 3D Maker 0.9.0-dev8 — Graphics benchmark v1\n"
                        "Active renderer: %1\nFixture: 960 × 540, High mesh, anti-aliasing, shadows, reflection, AO\n"
                        "Frames: %2 of 8\nFirst frame (including mesh): %3 ms\n"
                        "Warm frames: %4 ms\nTotal render time: %5 ms\n"
@@ -5626,6 +5796,80 @@ private:
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close);auto *copy=buttons->addButton("Copy report",QDialogButtonBox::ActionRole);
         connect(copy,&QPushButton::clicked,&dialog,[&]{QApplication::clipboard()->setText(report->toPlainText());copy->setText("Copied");});
         connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);layout->addWidget(buttons);dialog.exec();
+    }
+
+    void showAdvancedGraphicsBenchmark(){
+        if(animationPanel&&animationPanel->playing()){
+            QMessageBox::information(this,"Advanced graphics benchmark","Pause animation playback before benchmarking for a comparable result.");return;
+        }
+        const auto original=graphicsOriginalEnvironment();
+        const auto adapters=detectedGraphicsAdapters();
+        const auto high=planGraphics(GraphicsPreference::HighPerformance,adapters,original);
+        const auto low=planGraphics(GraphicsPreference::PowerSaving,adapters,original);
+        const bool comparisonAvailable=high.requested&&low.requested&&high.target!=low.target;
+        QDialog choose(this);choose.setObjectName("advancedBenchmarkOptions");choose.setWindowTitle("Advanced graphics benchmark");choose.resize(530,300);
+        auto *layout=new QVBoxLayout(&choose);
+        auto *details=new QLabel("Render the fixed textured, lit, beveled artwork with shadows, reflection and ambient occlusion.\n\n"
+            "1080p High — 24 animation frames\n4K Ultra — 4 animation frames\n8K Ultra — 1 still frame (tiled)\n\n"
+            "This can take several minutes on slower hardware. Results measure rendering and readback, not UI FPS or video encoding.");
+        details->setWordWrap(true);layout->addWidget(details);
+        auto *mode=new QComboBox;mode->setObjectName("advancedBenchmarkMode");
+        mode->addItem("Current graphics adapter");if(comparisonAvailable)mode->addItem("Compare both supported adapters");
+        mode->setCurrentIndex(comparisonAvailable?1:0);layout->addWidget(mode);
+        auto *hint=new QLabel(comparisonAvailable?high.target+" vs "+low.target:
+            "Automatic two-adapter comparison is unavailable: "+high.explanation);
+        hint->setWordWrap(true);layout->addWidget(hint);
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        buttons->button(QDialogButtonBox::Ok)->setText("Run benchmark");layout->addWidget(buttons);
+        connect(buttons,&QDialogButtonBox::accepted,&choose,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&choose,&QDialog::reject);
+        if(choose.exec()!=QDialog::Accepted)return;
+        const bool compare=mode->currentIndex()==1&&comparisonAvailable;
+        const int frames=graphicsBenchmarkFrameCount();
+        QProgressDialog progress("Starting graphics benchmark…","Cancel",0,frames*(compare?2:1),this);
+        progress.setWindowTitle("Advanced graphics benchmark");progress.setWindowModality(Qt::WindowModal);
+        progress.setMinimumDuration(0);progress.setAutoClose(false);progress.setAutoReset(false);progress.show();
+        auto run=[&](const QProcessEnvironment &env,int offset,const QString &name){
+            return runBenchmarkProcess(env,false,[&](int n,const QString &stage){
+                progress.setLabelText(name+" — "+stage);
+                progress.setValue(offset+n);QApplication::processEvents();return !progress.wasCanceled();
+            });
+        };
+        const auto a=run(compare?high.environment:QProcessEnvironment::systemEnvironment(),0,compare?high.target:view->activeGraphicsName());
+        AdvancedProcessResult b;if(compare&&!a.cancelled)b=run(low.environment,frames,low.target);
+        progress.close();
+        if(a.cancelled||b.cancelled){statusBar()->showMessage("Advanced benchmark cancelled. Artwork unchanged.",5000);return;}
+        QString report=formatGraphicsBenchmark(a.report);
+        if(!a.error.isEmpty())report+="\nRun error: "+a.error;
+        BenchmarkRecommendation rec;
+        if(compare){
+            report+="\n\n--------------------------------\n"+formatGraphicsBenchmark(b.report);
+            if(!b.error.isEmpty())report+="\nRun error: "+b.error;
+            if(a.error.isEmpty()&&b.error.isEmpty())rec=recommendGraphicsBenchmark(a.report,high,b.report,low);
+            else rec.message="No recommendation: at least one adapter failed to complete the suite.";
+            report+="\n\nCOMPARISON\n"+rec.message;
+            if(rec.valid)report+="\nUse the recommendation to make Automatic prefer the measured winner on next launch.";
+        }else{
+            if(a.report.value("renderer").toString()!=view->graphicsIdentity().value("renderer").toString())
+                report+="\nNote: the isolated worker reported a different renderer from the editor.";
+        }
+        QDialog resultDialog(this);resultDialog.setObjectName("advancedBenchmarkReportDialog");
+        resultDialog.setWindowTitle("Advanced benchmark results");resultDialog.resize(730,650);
+        auto *resultLayout=new QVBoxLayout(&resultDialog);auto *text=new QTextEdit; text->setObjectName("advancedBenchmarkReport");
+        text->setReadOnly(true);text->setPlainText(report);resultLayout->addWidget(text,1);
+        auto *actions=new QDialogButtonBox(QDialogButtonBox::Close);
+        auto *copy=actions->addButton("Copy report",QDialogButtonBox::ActionRole);
+        connect(copy,&QPushButton::clicked,&resultDialog,[&]{QApplication::clipboard()->setText(text->toPlainText());copy->setText("Copied");});
+        if(rec.valid){
+            auto *apply=actions->addButton("Use recommendation in Automatic",QDialogButtonBox::ActionRole);
+            connect(apply,&QPushButton::clicked,&resultDialog,[&]{
+                const auto winner=rec.preference==GraphicsPreference::HighPerformance?a.report:b.report;
+                if(!saveGraphicsRecommendation(rec.preference,high,low,winner.value("renderer").toString(),winner.value("driver").toString())){
+                    QMessageBox::warning(&resultDialog,"Graphics preference","Could not save benchmark recommendation.");return;
+                }
+                apply->setEnabled(false);text->append("\nRecommendation saved. Close and reopen RBSB 3D Maker to apply Automatic selection.");
+            });
+        }
+        connect(actions,&QDialogButtonBox::rejected,&resultDialog,&QDialog::reject);resultLayout->addWidget(actions);resultDialog.exec();
     }
     void showGraphicsDiagnostics(){
         QDialog dialog(this);dialog.setObjectName("graphicsDiagnosticsDialog");
@@ -5759,7 +6003,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;recoveredSource=source;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+(recovered?" (recovered)":" (imported)")):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev7 — "+display+"[*]");
+        setWindowTitle("RBSB 3D Maker • Development 0.9.0-dev8 — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -6692,17 +6936,20 @@ static int geometryTest(){
     return 0;
 }
 int main(int argc,char **argv){
-    bool probe=false,testSession=false;
+    bool probe=false,testSession=false,advancedWorker=false,advancedSmoke=false;
     for(int i=1;i<argc;++i){
         const QString a=QString::fromLocal8Bit(argv[i]);
         if(a=="--graphics-probe")probe=true;
+        if(a=="--advanced-benchmark-worker"||a=="--advanced-benchmark-worker-smoke"){advancedWorker=true;advancedSmoke=a.endsWith("-smoke");}
         if(a.endsWith("-test")||a=="--smoke"||a.endsWith("-smoke")||a.startsWith("--recovery-"))testSession=true;
     }
-    if(!probe)prepareGraphicsLaunch(QString::fromLocal8Bit(argv[0]),testSession);
+    if(!probe&&!advancedWorker)prepareGraphicsLaunch(QString::fromLocal8Bit(argv[0]),testSession);
     QSurfaceFormat format;format.setVersion(3,3);format.setProfile(QSurfaceFormat::CoreProfile);
     format.setDepthBufferSize(24);format.setStencilBufferSize(8);format.setSamples(4);QSurfaceFormat::setDefaultFormat(format);
     QApplication app(argc,argv);
     if(probe)return graphicsProbe();
+    if(advancedWorker)return runAdvancedWorker(advancedSmoke);
+    if(app.arguments().contains("--graphics-benchmark-test"))return graphicsBenchmarkTest();
     if(app.arguments().contains("--graphics-policy-test"))return graphicsPolicyTest();
     app.setStyle(QStyleFactory::create("Fusion"));Window::applyTheme(false);
     if(app.arguments().contains("--model-export-test")){
@@ -6738,6 +6985,10 @@ int main(int argc,char **argv){
     if(args.size()==2&&args.at(1).endsWith(".rbsb3d",Qt::CaseInsensitive)&&!w.openNative(args.at(1),true))return 4;
     w.show();
     if(args.size()==1)QTimer::singleShot(650,&w,[&]{w.offerRecovery();});
+    if(args.contains("--advanced-benchmark-smoke")){
+        const int i=args.indexOf("--advanced-benchmark-smoke");
+        QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAdvancedGraphicsWorkspace(args.value(i+1),args.contains("--full"))?0:38);});
+    }
     if(args.contains("--graphics-smoke")){
         const int i=args.indexOf("--graphics-smoke");QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkGraphicsWorkspace(args.value(i+1))?0:37);});
     }

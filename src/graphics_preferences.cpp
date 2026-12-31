@@ -14,11 +14,13 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QDebug>
+#include <QVariantMap>
 #include <cstdio>
 #include <algorithm>
 
 namespace {
 GraphicsLaunch launch;
+QProcessEnvironment originalEnvironment;
 QString readValue(const QString &p){
     QFile file(p);if(!file.open(QIODevice::ReadOnly))return {};
     return QString::fromLatin1(file.read(128)).trimmed().toLower();
@@ -128,40 +130,90 @@ bool matchesGraphicsVendor(const QString &expected,const QString &vendor,const Q
     return false;
 }
 const GraphicsLaunch &graphicsLaunch(){return launch;}
-void prepareGraphicsLaunch(const QString &executable,bool testSession){
-    launch.preference=testSession?GraphicsPreference::SystemDefault:savedGraphicsPreference();
-    const auto original=QProcessEnvironment::systemEnvironment();
-    const auto plan=planGraphics(launch.preference,detectedGraphicsAdapters(),original);
-    launch.requestedDevice=plan.target.isEmpty()?"System/launch environment":plan.target;
-    launch.outcome=plan.explanation;
-    if(!plan.requested)return;
-    // Probe in a separate process, before loading Qt's platform/OpenGL
-    // backend in this process. A bad driver, timeout or wrong vendor cannot
-    // trap the editor at startup. Never edit the user's global environment.
-    auto exe=QFileInfo(executable).isAbsolute()||executable.contains('/')?
-        QFileInfo(executable).absoluteFilePath():QStandardPaths::findExecutable(executable);
-    QProcess probe;probe.setProcessEnvironment(plan.environment);
-    probe.setProgram(exe);probe.setArguments({"--graphics-probe"});probe.start();
+QProcessEnvironment graphicsOriginalEnvironment(){return originalEnvironment;}
+namespace {
+QVariantMap measuredRecommendation(){return settings().value("graphics/measuredV2").toMap();}
+bool sameHardware(const QVariantMap &r,const GraphicsPlan &high,const GraphicsPlan &low){
+    return high.requested&&low.requested&&high.target!=low.target&&r.value("high").toString()==high.target&&
+        r.value("low").toString()==low.target&&!r.value("renderer").toString().isEmpty()&&!r.value("driver").toString().isEmpty();
+}
+QJsonObject runAdapterProbe(const QString &exe,const GraphicsPlan &plan,QString &error){
+    QProcess probe;probe.setProcessEnvironment(plan.environment);probe.setProgram(exe);probe.setArguments({"--graphics-probe"});probe.start();
     if(!probe.waitForStarted(1500)||!probe.waitForFinished(7000)){
         if(probe.state()!=QProcess::NotRunning){probe.kill();probe.waitForFinished(1000);}
-        launch.outcome="Preferred adapter probe could not start or timed out; using original system environment.";return;
+        error="Preferred adapter probe could not start or timed out";return {};
     }
     const auto json=QJsonDocument::fromJson(probe.readAllStandardOutput()).object();
-    if(probe.exitStatus()!=QProcess::NormalExit||probe.exitCode()!=0||
-       !json.value("ready").toBool()||
+    if(probe.exitStatus()!=QProcess::NormalExit||probe.exitCode()!=0||!json.value("ready").toBool()||
        !matchesGraphicsVendor(plan.targetVendor,json.value("vendor").toString(),json.value("renderer").toString())){
-        launch.outcome="Preferred adapter probe failed or returned a different vendor; using original system environment.";return;
+        error="Preferred adapter probe failed or returned a different vendor";return {};
     }
-    for(const auto &key:plan.environment.keys())if(!original.contains(key)||original.value(key)!=plan.environment.value(key))
+    error.clear();return json;
+}
+}
+QString graphicsRecommendationDescription(){
+    const auto r=measuredRecommendation();
+    return r.isEmpty()?"No saved benchmark recommendation.":"Saved v2 recommendation: "+r.value("renderer").toString()+
+        " (Automatic verifies adapter and driver on launch).";
+}
+bool clearGraphicsRecommendation(){
+    auto s=settings();s.remove("graphics/measuredV2");s.sync();return s.status()==QSettings::NoError;
+}
+bool saveGraphicsRecommendation(GraphicsPreference p,const GraphicsPlan &high,const GraphicsPlan &low,
+                                const QString &renderer,const QString &driver){
+    if((p!=GraphicsPreference::HighPerformance&&p!=GraphicsPreference::PowerSaving)||!high.requested||!low.requested||
+       high.target==low.target||renderer.isEmpty()||driver.isEmpty()||softwareGraphicsRenderer(renderer))return false;
+    auto s=settings();
+    s.setValue("graphics/measuredV2",QVariantMap{{"high",high.target},{"low",low.target},{"mode",preferenceKey(p)},
+        {"renderer",renderer},{"driver",driver}});
+    s.setValue("graphics/preference","automatic");s.sync();return s.status()==QSettings::NoError;
+}
+void prepareGraphicsLaunch(const QString &executable,bool testSession){
+    launch.preference=testSession?GraphicsPreference::SystemDefault:savedGraphicsPreference();
+    originalEnvironment=QProcessEnvironment::systemEnvironment();
+    const auto adapters=detectedGraphicsAdapters();
+    const auto originalPlan=planGraphics(launch.preference,adapters,originalEnvironment);
+    auto plan=originalPlan;
+    launch.requestedDevice=plan.target.isEmpty()?"System/launch environment":plan.target;
+    launch.outcome=plan.explanation;
+    if(!plan.requested)return; // preserves explicit overrides and single/unsupported adapters.
+    const auto recommended=measuredRecommendation();
+    bool useMeasured=false;
+    if(launch.preference==GraphicsPreference::Automatic&&!recommended.isEmpty()){
+        const auto high=planGraphics(GraphicsPreference::HighPerformance,adapters,originalEnvironment);
+        const auto low=planGraphics(GraphicsPreference::PowerSaving,adapters,originalEnvironment);
+        if(sameHardware(recommended,high,low)){
+            const auto mode=recommended.value("mode").toString();
+            if(mode=="power-saving"||mode=="high-performance"){plan=mode=="power-saving"?low:high;useMeasured=true;}
+        }
+    }
+    const auto exe=QFileInfo(executable).isAbsolute()||executable.contains('/')?
+        QFileInfo(executable).absoluteFilePath():QStandardPaths::findExecutable(executable);
+    QString error;
+    auto json=runAdapterProbe(exe,plan,error);
+    QString measuredNote;
+    if(useMeasured&&(json.isEmpty()||json.value("renderer").toString()!=recommended.value("renderer").toString()||
+       json.value("driver").toString()!=recommended.value("driver").toString())){
+        // A stale recommendation never changes the ordinary Automatic policy.
+        measuredNote="Saved recommendation no longer matches the render device/driver; ";
+        if(plan.target!=originalPlan.target||json.isEmpty())json=runAdapterProbe(exe,originalPlan,error);
+        plan=originalPlan;useMeasured=false;
+    }
+    launch.requestedDevice=plan.target;
+    if(json.isEmpty()){
+        launch.outcome=measuredNote+error+"; using original system environment.";return;
+    }
+    for(const auto &key:plan.environment.keys())if(!originalEnvironment.contains(key)||originalEnvironment.value(key)!=plan.environment.value(key))
         qputenv(key.toUtf8().constData(),plan.environment.value(key).toUtf8());
-    launch.outcome=plan.explanation+" Probe succeeded: "+json.value("renderer").toString()+
+    launch.outcome=measuredNote+(useMeasured?QString("Using measured v2 benchmark recommendation. "):QString())+
+        plan.explanation+" Probe succeeded: "+json.value("renderer").toString()+
         ". Active adapter is confirmed below; exact PCI selection depends on the driver.";
 }
 namespace {
 class ProbeWidget final:public QOpenGLWidget {
 public:
     using QOpenGLWidget::QOpenGLWidget;
-    bool ready=false;QString vendor,renderer;
+    bool ready=false;QString vendor,renderer,driver;
 protected:
     void initializeGL() override{
         if(!context()||!context()->isValid()||context()->isOpenGLES())return;
@@ -169,7 +221,7 @@ protected:
         if(fmt.majorVersion()<3||(fmt.majorVersion()==3&&fmt.minorVersion()<3))return;
         auto *gl=context()->functions();if(!gl)return;
         auto get=[&](GLenum n){auto v=gl->glGetString(n);return v?QString::fromLatin1(reinterpret_cast<const char*>(v)):QString();};
-        vendor=get(GL_VENDOR);renderer=get(GL_RENDERER);ready=!renderer.isEmpty()&&!vendor.isEmpty();
+        vendor=get(GL_VENDOR);renderer=get(GL_RENDERER);driver=get(GL_VERSION);ready=!renderer.isEmpty()&&!vendor.isEmpty();
     }
 };
 }
@@ -177,7 +229,7 @@ int graphicsProbe(){
     ProbeWidget widget;widget.resize(64,64);widget.setAttribute(Qt::WA_DontShowOnScreen);widget.show();
     // Some window systems defer initialization until a paint; force it.
     QCoreApplication::processEvents();widget.grabFramebuffer();
-    const QJsonObject json{{"ready",widget.ready},{"vendor",widget.vendor},{"renderer",widget.renderer}};
+    const QJsonObject json{{"ready",widget.ready},{"vendor",widget.vendor},{"renderer",widget.renderer},{"driver",widget.driver}};
     const auto data=QJsonDocument(json).toJson(QJsonDocument::Compact);
     std::fwrite(data.constData(),1,size_t(data.size()),stdout);std::fflush(stdout);
     return widget.ready?0:1;
@@ -205,6 +257,8 @@ int graphicsPolicyTest(){
        !check(matchesGraphicsVendor("NVIDIA","NVIDIA Corporation","NVIDIA GeForce RTX 4060")&&
               matchesGraphicsVendor("Intel","Intel","Mesa Intel Arc")&&matchesGraphicsVendor("AMD","AMD","Radeon")&&
               !matchesGraphicsVendor("NVIDIA","Intel","Mesa Intel Arc")&&!matchesGraphicsVendor("Intel","Intel","llvmpipe"),"probe matching"))return 1;
+    const QVariantMap measured{{"high",high.target},{"low",low.target},{"renderer","Intel Arc"},{"driver","4.6"}};
+    if(!check(sameHardware(measured,high,low)&&!sameHardware(measured,amd,low),"measured hardware fingerprint"))return 1;
     qInfo()<<"Graphics policy tests passed: hybrid NVIDIA/AMD, integrated, system default, explicit overrides and probe vendor validation.";
     return 0;
 }
