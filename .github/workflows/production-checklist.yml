@@ -1,0 +1,51 @@
+name: Dev11 Production Studio extended checklist
+on:
+  push:
+    branches: [qa/dev11-production-checklist]
+permissions:
+  contents: read
+jobs:
+  checklist:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and graphics dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core ffmpeg zlib1g-dev
+      - name: Build and unit regression
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure --output-junit geometry-results.xml
+      - name: Real UI and OpenGL checklist
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/source
+          export LIBGL_ALWAYS_SOFTWARE=1 XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
+          xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --graphics-probe > artifacts/source/graphics-probe.json
+          xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --production-smoke artifacts/source 2>&1 | tee artifacts/source/checklist.log
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,avg_frame_rate,nb_frames,duration -of json artifacts/source/checklist-ui.mp4 > artifacts/source/video.json
+          python3 -c 'import json; v=json.load(open("artifacts/source/video.json"))["streams"][0]; assert (v["codec_name"],v["width"],v["height"],v["avg_frame_rate"],int(v["nb_frames"]))==("h264",320,180,"8/1",12) and abs(float(v["duration"])-1.5)<0.001, v'
+          ffmpeg -v error -i artifacts/source/checklist-ui.mp4 -f null -
+      - name: Install package and repeat checklist
+        run: |
+          set -o pipefail
+          (cd build && cpack -G DEB)
+          sudo apt-get install -y ./build/*.deb
+          mkdir -p artifacts/installed
+          export LIBGL_ALWAYS_SOFTWARE=1 XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
+          xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --production-smoke artifacts/installed 2>&1 | tee artifacts/installed/checklist.log
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,avg_frame_rate,nb_frames,duration -of json artifacts/installed/checklist-ui.mp4 > artifacts/installed/video.json
+          python3 -c 'import json; v=json.load(open("artifacts/installed/video.json"))["streams"][0]; assert (v["codec_name"],v["width"],v["height"],v["avg_frame_rate"],int(v["nb_frames"]))==("h264",320,180,"8/1",12) and abs(float(v["duration"])-1.5)<0.001, v'
+          ffmpeg -v error -i artifacts/installed/checklist-ui.mp4 -f null -
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dev11-production-checklist-evidence
+          path: |
+            artifacts/
+            build/geometry-results.xml
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
