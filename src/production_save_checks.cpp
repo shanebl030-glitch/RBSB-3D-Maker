@@ -171,7 +171,7 @@ bool checkProductionSaving(const ProductionRecoveryHooks &hooks,const QString &f
         if(!answers([&]{press(d,"productionPlaybackReport");wait(10500);},{[&](QDialog *r){
             const auto text=r->findChild<QPlainTextEdit*>("playbackReportText")->toPlainText();
             r->grab().save(at("playback-report.png"));press(r,"playbackReportCopy");
-            const bool ok=check(text.contains("Measured: 1")&&text.contains("Graphics: ")&&!text.contains("not reported")&&text.contains("Created By Shane BlackbuRn")&&
+            const bool ok=check(QRegularExpression("Measured: ([6-9]|1\\d)\\.\\d seconds").match(text).hasMatch()&&text.contains("Graphics: ")&&!text.contains("not reported")&&text.contains("Created By Shane BlackbuRn")&&
                 text.contains("Different frames shown: ")&&QGuiApplication::clipboard()->text()==text,"playback report: "+text);r->reject();return ok;
         }}))return false;
         if(!check(!starred(d)||x(d)==329,"the report changed the production")||!done("playback report"))return false;

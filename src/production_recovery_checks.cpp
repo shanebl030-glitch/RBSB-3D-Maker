@@ -158,7 +158,7 @@ bool checkLargeProductionRecovery(const ProductionRecoveryHooks &hooks,const QSt
         QObject::connect(copyTimer(d),&QTimer::timeout,d,[d]{copyTimer(d)->setInterval(30000);},Qt::SingleShotConnection);
         const auto during=longestPause([&]{copyTimer(d)->start(50);},[&]{return !copied(state(d))&&state(d)!="Recovery: failed";});const auto copy=t.elapsed();
         if(!check(copied(state(d)),"large copy: "+state(d)))return false;
-        t.restart();press(d,"productionSave");const auto save=t.elapsed();
+        t.restart();press(d,"productionSave");if(!settled(d))return false;const auto save=t.elapsed();
         qInfo().noquote()<<QString("Large production %1 MiB: edit %2 ms; background copy %3 ms, longest interface pause %4 ms (idle %5 ms); save with backup %6 ms")
             .arg(mib,0,'f',1).arg(edit).arg(copy).arg(during).arg(idle).arg(save);
         if(!check(savedX(path)==5&&d->windowTitle()=="Production Studio — large.rbsbshow","large save"))return false;

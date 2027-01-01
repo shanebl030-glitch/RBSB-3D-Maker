@@ -608,7 +608,7 @@ public:
         // Save and reopen using the actual file dialogs; ensure imported SVG remains
         // embedded after deleting its external source.
         const auto savedBytes=encodeProduction(model);const auto project=at("checklist.rbsbshow");
-        if(!modal([&]{click("productionSave");},{fileDialog(project)})||dirty()||!QFileInfo(project).isFile())return fail("save dialog");
+        if(!modal([&]{click("productionSave");},{fileDialog(project)})||!finishSaving()||dirty()||!QFileInfo(project).isFile())return fail("save dialog");
         if(!QFile::remove(svgPath))return fail("remove source fixture");
         transform[0]->setValue(12);
         if(!modal([&]{click("productionOpen");},{[](QDialog *d){auto *m=qobject_cast<QMessageBox*>(d);if(!m||!m->button(QMessageBox::Discard))return false;m->button(QMessageBox::Discard)->click();return true;},fileDialog(project)})||
