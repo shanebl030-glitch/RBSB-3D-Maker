@@ -21,6 +21,9 @@ bool checkProductionHistory(const ProductionRecoveryHooks &hooks,const QString &
 // The Production Studio window: every function by mouse and keyboard, the
 // position while editing, scene pictures and the layout.
 bool checkStudioWorkspace(const ProductionRecoveryHooks &hooks,const QString &folder);
+// Commands started while a production plays: each must concern the layer or
+// scene it was started for, however the playback goes on.
+bool checkStudioPlaybackCommands(const ProductionRecoveryHooks &hooks,const QString &folder);
 bool runInterruptedSave(const ProductionRecoveryHooks &hooks,const QString &folder);
 bool checkAfterInterruptedSave(const ProductionRecoveryHooks &hooks,const QString &folder);
 // The fixture edits, waits for an automatic copy, writes `ready` and then

@@ -4,6 +4,25 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev17.1 — layer commands during playback
+
+Use this instead of dev17.
+
+### Fixed
+- Text, Font, Colour, adding an SVG or artwork, and Save artwork left playback
+  running behind their window. When it ended, the last scene was selected, so
+  the command could change or save another layer, or close the application if
+  that scene was empty. Playback now pauses at the selected layer first.
+- If the production changes while such a window is open, nothing is changed and
+  a message says so.
+- Opening a layer menu or using a property field pauses playback, so a name or
+  number being typed is not lost or given to another layer.
+- Alt+left and Alt+right always move the highlighted scene during playback.
+
+### Known limits
+- A scene with the longest possible transition on both sides may have no moment
+  of its own. Selecting it shows its last moment before the next transition.
+
 ## 0.9.0-dev17 — new Production Studio workspace
 
 Project files, rendering and exports are unchanged.

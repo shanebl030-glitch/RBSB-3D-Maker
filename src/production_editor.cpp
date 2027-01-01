@@ -121,15 +121,59 @@ class Studio final:public QDialog {
     void showSelected(){
         pause();if(productionSceneAt(model,frame)!=selectedScene){frame=productionSceneFrame(model,selectedScene);sync();}
     }
+    // What a window was opened for. Playback is paused first, so the selection
+    // cannot move on behind the window. Use the result only if it still holds.
+    struct Target { quint64 edits;QUuid scene;int layer; };
+    Target target(){showSelected();return {edits,scene().id,selectedLayer};}
+    bool holds(const Target &t){
+        if(t.edits==edits&&t.scene==scene().id&&t.layer==selectedLayer)return true;
+        warn("The production changed while this window was open. Nothing was changed; please try again.");return false;
+    }
+    void editText(){
+        const auto at=target();if(!layer()||layer()->locked)return;
+        bool ok=false;const auto t=QInputDialog::getMultiLineText(this,"Edit layer lettering","Text",layer()->art.text,&ok);
+        if(!ok||!holds(at)||t==layer()->art.text)return;
+        if(t.size()>2000){warn("Text is limited to 2000 characters.");return;}
+        if(layer()->art.geometry.runs.size()>1&&(QMessageBox::question(this,"Replace lettering","Changing text here resets rich text formatting. Continue?")!=QMessageBox::Yes||!holds(at)))return;
+        layerChange([&](auto &l){setProductionText(l.art,t);},true);
+    }
+    void editFont(){
+        const auto at=target();if(!layer()||layer()->locked)return;
+        bool ok=false;const auto f=QFontDialog::getFont(&ok,layer()->art.font,this);if(!ok||!holds(at)||f==layer()->art.font)return;
+        layerChange([&](auto &l){l.art.font=f;for(auto &r:l.art.geometry.runs){r.family=f.family();r.bold=f.bold();r.italic=f.italic();}},true);
+    }
+    void editColour(){
+        const auto at=target();if(!layer()||layer()->locked)return;
+        const auto &a=layer()->art;const auto c=QColorDialog::getColor(a.geometry.design.mode==DesignMode::Text?a.look.front:a.geometry.design.colour,this);if(!c.isValid()||!holds(at))return;
+        layerChange([&](auto &l){if(l.art.geometry.design.mode==DesignMode::Text){l.art.look.front=c;for(auto &r:l.art.geometry.runs)r.part.colours[0]=QColor{};}else l.art.geometry.design.colour=c;},true);
+    }
+    void importSvg(){
+        const auto at=target();const auto file=QFileDialog::getOpenFileName(this,"Import SVG layer",QDir::homePath(),"SVG artwork (*.svg)");if(file.isEmpty())return;
+        SvgShape asset;QString error;if(!importSvgShape(file,asset,error)||!usableSvgShape(asset)){warn(error.isEmpty()?"The SVG cannot form a solid shape.":error);return;}
+        if(!holds(at))return;
+        NativeProject a=initial;setProductionText(a,{});a.geometry.design=DesignSettings{};a.geometry.design.mode=DesignMode::Board;a.geometry.design.customShape=asset;a.geometry.design.useCustomShape=true;a.animation=AnimationSettings{};
+        appendLayer(a,QFileInfo(file).baseName());
+    }
+    void importArtwork(){
+        const auto at=target();const auto file=QFileDialog::getOpenFileName(this,"Import artwork layer",QDir::homePath(),"RBSB artwork (*.rbsb3d)");if(file.isEmpty())return;
+        NativeProject art;QString error;if(!readNativeProject(file,art,error)){warn(error);return;}
+        if(holds(at))appendLayer(art,QFileInfo(file).baseName());
+    }
     void selectScene(int i){endGesture();pause();selectedScene=i;selectedLayer=0;frame=productionSceneFrame(model,i);sync();}
     static QString number(qsizetype n,const char *what){return QString("%1 %2%3").arg(n).arg(what,n==1?"":"s");}
+    bool editing(QWidget *w)const{return w&&properties->isAncestorOf(w)&&(qobject_cast<QLineEdit*>(w)||qobject_cast<QAbstractSpinBox*>(w)||qobject_cast<QComboBox*>(w));}
     void showPosition(){
+        // The scene that the strip highlights, which its commands act on.
+        const int marked=playing?productionSceneAt(model,frame):selectedScene;
+        sceneLeft->setEnabled(marked>0);sceneRight->setEnabled(marked+1<model.scenes.size());
         const int at=productionSceneAt(model,frame);const double length=model.scenes[at].durationMs;
         scenes->setPosition(at,qBound(0.,productionSceneTime(model,frame)/length,1.),playing);
         timeLabel->setText(QString("%1 / %2 s").arg(double(frame)/model.fps,0,'f',2).arg(double(productionFrameCount(model))/model.fps,0,'f',2));
         status->setText(QString("%1 · %2 in scene · frame %3 of %4").arg(number(model.scenes.size(),"scene"),number(scene().layers.size(),"layer")).arg(frame+1).arg(productionFrameCount(model)));
     }
     void startPlaying(){
+        // Finishes what is being typed: playback can end in another scene.
+        if(editing(focusWidget()))play->setFocus(Qt::OtherFocusReason);
         if(frame>=scrub->maximum())frame=0;
         playing=true;play->setText("Pause");playback={};origin=frame;elapsed.restart();timer.start(33);queuePreview();
     }
@@ -190,7 +234,7 @@ class Studio final:public QDialog {
         visible->setEnabled(l);locked->setEnabled(l);visible->setChecked(l&&l->visible);locked->setChecked(l&&l->locked);
         layerRename->setEnabled(free);layerDelete->setEnabled(free);layerSave->setEnabled(l);layerCopy->setEnabled(l&&s.layers.size()<ProductionMaxLayers);
         layerUp->setEnabled(free&&selectedLayer>0);layerDown->setEnabled(free&&selectedLayer+1<s.layers.size());
-        sceneDelete->setEnabled(model.scenes.size()>1);sceneLeft->setEnabled(selectedScene>0);sceneRight->setEnabled(selectedScene+1<model.scenes.size());
+        sceneDelete->setEnabled(model.scenes.size()>1);
         layerName->setText(l?l->name:QString());const auto t=l?l->transform:ObjectTransform{};
         const int values[]={t.x,t.y,t.z,t.width,t.height,t.depth,t.rx,t.ry,t.rz};for(int i=0;i<9;++i)transform[size_t(i)]->setValue(values[i]);
         undo->setEnabled(!undoStack.isEmpty());redo->setEnabled(!redoStack.isEmpty());
@@ -308,8 +352,10 @@ class Studio final:public QDialog {
         });
     }
     void saveLayer(){
-        if(!layer())return;auto target=QFileDialog::getSaveFileName(this,"Save editable artwork",QDir::home().filePath("Layer.rbsb3d"),"RBSB artwork (*.rbsb3d)");if(target.isEmpty())return;
-        if(!target.endsWith(".rbsb3d",Qt::CaseInsensitive))target+=".rbsb3d";QString error;if(!writeNativeProject(target,layer()->art,error))warn(error);
+        showSelected();if(!layer())return;
+        const auto art=layer()->art; // what was chosen, whatever happens meanwhile
+        auto target=QFileDialog::getSaveFileName(this,"Save editable artwork",QDir::home().filePath("Layer.rbsb3d"),"RBSB artwork (*.rbsb3d)");if(target.isEmpty())return;
+        if(!target.endsWith(".rbsb3d",Qt::CaseInsensitive))target+=".rbsb3d";QString error;if(!writeNativeProject(target,art,error))warn(error);
     }
     QString suggestedFile()const{
         if(!path.isEmpty())return path;
@@ -418,7 +464,7 @@ class Studio final:public QDialog {
         replaceModel(std::move(p),name);
     }
     void motion(bool sceneMotion,bool timeline){
-        showSelected();if(!sceneMotion&&(!layer()||layer()->locked))return;
+        const auto at=target();if(!sceneMotion&&(!layer()||layer()->locked))return;
         auto a=sceneMotion?scene().environment.animation:layer()->art.animation;
         if(timeline){
             TimelineTargets targets;
@@ -441,6 +487,7 @@ class Studio final:public QDialog {
             }
             bool ok=false;const auto name=QInputDialog::getItem(this,"Motion template","Choose a motion",names,0,false,&ok);if(!ok)return;a=options[names.indexOf(name)];
         }
+        if(!holds(at))return;
         change([&]{if(sceneMotion)scene().environment.animation=a;else layer()->art.animation=a;},false);
     }
     bool exportTo(const QString &target,const AnimationExportOptions &options,QString &error,const AnimationExportProgress &progress={}){
@@ -485,11 +532,11 @@ public:
         layers=new LayerList;layers->setObjectName("productionLayers");layers->setAccessibleName("Layers in the selected scene");leftLayout->addWidget(layers,1);
         auto *addMenu=menu("+ Add",layerBar,"productionAddMenu","Add a layer");
         command(addMenu,"Text","addText",[&]{NativeProject a=initial;a.geometry.design=DesignSettings{};a.animation=AnimationSettings{};setProductionText(a,"New text");appendLayer(a,"Text",true);});
-        command(addMenu,"SVG…","addSvg",[&]{auto file=QFileDialog::getOpenFileName(this,"Import SVG layer",QDir::homePath(),"SVG artwork (*.svg)");if(file.isEmpty())return;SvgShape asset;QString error;if(!importSvgShape(file,asset,error)||!usableSvgShape(asset)){warn(error.isEmpty()?"The SVG cannot form a solid shape.":error);return;}NativeProject a=initial;setProductionText(a,{});a.geometry.design=DesignSettings{};a.geometry.design.mode=DesignMode::Board;a.geometry.design.customShape=asset;a.geometry.design.useCustomShape=true;a.animation=AnimationSettings{};appendLayer(a,QFileInfo(file).baseName());});
-        command(addMenu,"Artwork…","addArtwork",[&]{auto file=QFileDialog::getOpenFileName(this,"Import artwork layer",QDir::homePath(),"RBSB artwork (*.rbsb3d)");if(file.isEmpty())return;NativeProject art;QString error;if(!readNativeProject(file,art,error)){warn(error);return;}appendLayer(art,QFileInfo(file).baseName());});
+        command(addMenu,"SVG…","addSvg",[&]{importSvg();});
+        command(addMenu,"Artwork…","addArtwork",[&]{importArtwork();});
         command(addMenu,"Current designer artwork","addDesignerArtwork",[&]{appendLayer(initial,"Designer artwork");});
         auto *layerMenu=menu("⋯",layerBar,"productionLayerMenu","Selected layer");
-        layerRename=command(layerMenu,layers,"Rename","renameLayer",Qt::Key_F2,[&]{rename(layerSection,layerName);});
+        layerRename=command(layerMenu,layers,"Rename","renameLayer",Qt::Key_F2,[&]{showSelected();rename(layerSection,layerName);});
         layerCopy=command(layerMenu,layers,"Copy","copyLayer",Qt::CTRL|Qt::Key_D,[&]{if(layer()&&scene().layers.size()<ProductionMaxLayers)change([&]{auto l=*layer();l.name=(l.name+" copy").left(128);l.locked=false;scene().layers.insert(selectedLayer+1,l);++selectedLayer;},true);});
         layerDelete=command(layerMenu,layers,"Delete","deleteLayer",QKeySequence::Delete,[&]{if(layer()&&!layer()->locked)change([&]{scene().layers.removeAt(selectedLayer);selectedLayer=std::min(selectedLayer,int(scene().layers.size())-1);},true);});layerMenu->addSeparator();
         layerUp=command(layerMenu,layers,"Move up","layerUp",Qt::ALT|Qt::Key_Up,[&]{moveLayer(selectedLayer,selectedLayer-1);});
@@ -521,9 +568,9 @@ public:
             grid->addWidget(b,row+1,column);grid->setColumnStretch(column,1);
         }
         auto *textRow=new QHBoxLayout;of->addRow(textRow);
-        button("Text…",textRow,[&]{if(!layer()||layer()->locked)return;bool ok=false;auto t=QInputDialog::getMultiLineText(this,"Edit layer lettering","Text",layer()->art.text,&ok);if(ok&&t!=layer()->art.text){if(t.size()>2000){warn("Text is limited to 2000 characters.");return;}if(layer()->art.geometry.runs.size()>1&&QMessageBox::question(this,"Replace lettering","Changing text here resets rich text formatting. Continue?")!=QMessageBox::Yes)return;layerChange([&](auto &l){setProductionText(l.art,t);},true);}},"layerText");
-        button("Font…",textRow,[&]{if(!layer()||layer()->locked)return;bool ok=false;auto f=QFontDialog::getFont(&ok,layer()->art.font,this);if(ok&&f!=layer()->art.font)layerChange([&](auto &l){l.art.font=f;for(auto &r:l.art.geometry.runs){r.family=f.family();r.bold=f.bold();r.italic=f.italic();}},true);},"layerFont");
-        button("Colour…",textRow,[&]{if(!layer()||layer()->locked)return;auto &a=layer()->art;auto c=QColorDialog::getColor(a.geometry.design.mode==DesignMode::Text?a.look.front:a.geometry.design.colour,this);if(c.isValid())layerChange([&](auto &l){if(l.art.geometry.design.mode==DesignMode::Text){l.art.look.front=c;for(auto &r:l.art.geometry.runs)r.part.colours[0]=QColor{};}else l.art.geometry.design.colour=c;},true);},"layerColour");
+        button("Text…",textRow,[&]{editText();},"layerText");
+        button("Font…",textRow,[&]{editFont();},"layerFont");
+        button("Colour…",textRow,[&]{editColour();},"layerColour");
         auto *layerMotion=new QHBoxLayout;of->addRow(layerMotion);button("Motion…",layerMotion,[&]{motion(false,false);},"layerMotion");button("Timeline…",layerMotion,[&]{motion(false,true);},"layerTimeline");
 
         sceneSection=section("Scene","Scene",true);auto *sf=form(sceneSection->contents());
@@ -563,6 +610,10 @@ public:
         // While playing, the strip highlights the scene shown, which need not be
         // the selected one. Its commands and a click act on what is highlighted.
         connect(sceneMenu,&QMenu::aboutToShow,this,[&]{stop();});
+        // Layer commands and properties act on the selected scene, so they show
+        // it: playback must not end, and select another, while they are in use.
+        for(auto *m:{addMenu,layerMenu})connect(m,&QMenu::aboutToShow,this,[&]{showSelected();});
+        connect(qApp,&QApplication::focusChanged,this,[&](QWidget *,QWidget *now){if(playing&&editing(now))showSelected();});
         connect(scenes,&QListWidget::itemPressed,this,[&](QListWidgetItem *i){if(playing)selectScene(scenes->row(i));});
         scenes->setContextMenuPolicy(Qt::CustomContextMenu);connect(scenes,&QWidget::customContextMenuRequested,this,[this,sceneMenu](const QPoint &at){if(scenes->itemAt(at))sceneMenu->popup(scenes->viewport()->mapToGlobal(at));});
         scenes->moved=[&](int from,int to){moveScene(from,to);};

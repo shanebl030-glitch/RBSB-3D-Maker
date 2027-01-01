@@ -247,3 +247,113 @@ bool checkStudioWorkspace(const ProductionRecoveryHooks &hooks,const QString &fo
     if(!report("Studio workspace"))return false;
     qInfo()<<"Studio workspace passed: remembered sections.";return true;
 }
+
+bool checkStudioPlaybackCommands(const ProductionRecoveryHooks &hooks,const QString &folder){
+    problem.clear();if(!QDir().mkpath(folder))return false;
+    qApp->setAttribute(Qt::AA_DontUseNativeDialogs,true);
+    const auto at=[&](const QString &n){return QDir(folder).absoluteFilePath(n);};
+    // At 10 frames per second One, Two and Three start at frames 0, 5 and 15
+    // of 20, so at double speed the end is less than a second away.
+    const auto full=at("commands.rbsbshow"),empty=at("commands-empty.rbsbshow"),svg=at("shape.svg"),artwork=at("added.rbsb3d"),saved=at("saved.rbsb3d");QString error;
+    NativeProject art;setProductionText(art,"RBSB");auto p=newProduction(art);p.fps=10;const auto layer=p.scenes[0].layers[0];p.scenes.clear();
+    for(const auto &[name,ms]:{QPair<QString,int>("One",1000),{"Two",1000},{"Three",500}}){
+        auto s=newProductionScene(art,name);s.durationMs=ms;
+        for(int i=1;i<=2;++i){auto l=layer;l.name=QString("%1 layer %2").arg(name).arg(i);setProductionText(l.art,l.name);s.layers.append(l);}
+        p.scenes.append(s);
+    }
+    p.scenes[0].transition=SceneTransition::Crossfade;p.scenes[0].transitionMs=500;
+    auto hollow=p;hollow.scenes[2].layers.clear();auto added=art;setProductionText(added,"Added");
+    {QFile f(svg);if(!f.open(QIODevice::WriteOnly)||f.write("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><path d='M0 0L9 0L9 9Z'/></svg>")<0)return false;}
+    if(!writeNativeProject(artwork,added,error)){qCritical()<<error;return false;}
+    answers(hooks.openStudio,{[&](QDialog *d){
+        copyTimer(d)->stop();
+        auto *scenes=d->findChild<QListWidget*>("productionScenes"),*layers=d->findChild<QListWidget*>("productionLayers");auto *scrub=d->findChild<QSlider*>("productionScrub");
+        auto *undo=d->findChild<QPushButton*>("productionUndo"),*play=d->findChild<QPushButton*>("productionPlay");auto *name=d->findChild<QLineEdit*>("layerName");
+        QCheckBox *loop=nullptr;for(auto *b:d->findChildren<QCheckBox*>())if(b->text()=="Loop")loop=b;
+        for(auto *b:d->findChildren<QSpinBox*>())if(b->accessibleName()=="Playback speed")b->setValue(200);
+        const auto open=[&](const QString &f,const Production &content){
+            if(!saveProduction(f,content,error))return check(false,error);
+            QVector<Step> s;if(d->windowTitle().endsWith("*"))s+=answer(QMessageBox::Discard);s+=file(f);return answers([&]{press(d,"productionOpen");},s);
+        };
+        // Plays into the second scene while the second layer of the first is selected.
+        const auto begin=[&]{
+            if(play->text()=="Pause")play->click();
+            loop->setChecked(false);scenes->setCurrentRow(0);layers->setCurrentRow(1);scrub->setValue(4);play->click();
+            return check(until([&]{return scrub->value()>=5;},5000)&&play->text()=="Pause"&&scenes->currentRow()==0,"play into the second scene");
+        };
+        const auto paused=[&](const QString &what){return check(play->text()=="Play"&&scenes->currentRow()==0&&layers->currentRow()==1&&scrub->value()<5,what+": not paused at the layer it is for");};
+        const auto content=[&](const QString &f){Production q;if(!press(d,"productionSave")||!settled(d)||!loadProduction(f,q,error))check(false,"save "+error);return q;};
+        struct Command { const char *name;Step accept;std::function<void(Production &,const Production &)> expect; };
+        const auto one=[](Production &q)->NativeProject &{return q.scenes[0].layers[1].art;};
+        const QVector<Command> commands{
+            {"layerText",[](QDialog *q){auto *in=qobject_cast<QInputDialog*>(q);if(!in||in->textValue()!="One layer 2")return false;in->setTextValue("CHANGED");in->accept();return true;},
+                [&](Production &q,const Production &){check(one(q).text=="CHANGED","the text of the layer was not changed");}},
+            {"layerFont",[](QDialog *q){auto *in=qobject_cast<QFontDialog*>(q);if(!in)return false;auto f=in->currentFont();f.setStyleName({});f.setBold(!in->currentFont().bold());in->setCurrentFont(f);in->accept();return true;},
+                [&](Production &q,const Production &before){check(one(q).font.bold()!=before.scenes[0].layers[1].art.font.bold(),"the font of the layer was not changed");}},
+            {"layerColour",[](QDialog *q){auto *in=qobject_cast<QColorDialog*>(q);if(!in)return false;in->setCurrentColor(QColor("#c81e46"));in->accept();return true;},
+                [&](Production &q,const Production &){check(one(q).look.front==QColor("#c81e46"),"the colour of the layer was not changed");}},
+            {"layerMotion",[](QDialog *q){auto *in=qobject_cast<QInputDialog*>(q);if(!in)return false;in->setTextValue("Classic turntable");in->accept();return true;},
+                [&](Production &q,const Production &){check(one(q).animation.mode==MotionMode::RotateY,"the motion of the layer was not changed");}},
+            {"addSvg",file(svg),[&](Production &q,const Production &before){check(q.scenes[0].layers.size()==3&&q.scenes[0].layers[2].art.geometry.design.customShape.valid(),"the SVG is not in the scene it was added to");q.scenes[0].layers.resize(before.scenes[0].layers.size());}},
+            {"addArtwork",file(artwork),[&](Production &q,const Production &before){check(q.scenes[0].layers.size()==3&&q.scenes[0].layers[2].art.text=="Added","the artwork is not in the scene it was added to");q.scenes[0].layers.resize(before.scenes[0].layers.size());}},
+            {"saveLayerArtwork",file(saved),nullptr}};
+        for(const bool last:{true,false}){
+            const auto &f=last?full:empty;const auto kind=QString(last?"":" (empty last scene)");
+            for(const auto &c:commands)for(const bool accept:{true,false}){
+                const auto what=c.name+QString(accept?" accepted":" cancelled")+kind;
+                if(!open(f,last?p:hollow)||!begin())return false;
+                QFile::remove(saved);const auto before=content(f);if(!begin())return false; // saving pauses
+                // The window stays open until well after the playback would have ended.
+                if(!answers([&]{press(d,c.name);},{[&](QDialog *q){paused(what);wait(1100);if(accept)return c.accept(q);q->reject();return true;}})||!check(play->text()=="Play"&&scenes->currentRow()==0&&scrub->value()<5,what+": another scene afterwards"))return false;
+                if(!accept||!c.expect){
+                    if(!check(!d->windowTitle().endsWith("*")&&!undo->isEnabled(),what+": changed the production")||!check(QFile::exists(saved)==(accept&&!c.expect),what+": file"))return false;
+                    NativeProject out;if(accept&&!check(readNativeProject(saved,out,error)&&out.text=="One layer 2",what+": saved \""+out.text+"\""))return false;
+                    continue;
+                }
+                auto after=content(f);c.expect(after,before);
+                // Apart from that layer everything is as before, and one Undo restores it.
+                one(after)=before.scenes[0].layers[1].art;if(!check(productionState(after)==productionState(before),what+": something else changed"))return false;
+                undo->click();if(!check(productionState(content(f))==productionState(before)&&!undo->isEnabled(),what+": Undo"))return false;
+            }
+            qInfo()<<"Studio commands passed: every window during playback"<<kind;
+        }
+        // If the production does change behind a window, nothing is guessed.
+        for(const auto &c:commands)if(c.expect){
+            if(!open(full,p))return false;
+            layers->setCurrentRow(1);setX(d,30);const auto title=QString(c.name);
+            if(!answers([&]{press(d,c.name);},{[&](QDialog *q){undo->click();return c.accept(q);},answer(QMessageBox::Ok)}))return false;
+            if(!check(productionState(content(full))==productionState(p),title+" used a changed production"))return false;
+        }
+        qInfo()<<"Studio commands passed: a production changed behind a window";
+
+        // Typing in a field, and menus, while playing.
+        if(!open(full,p)||!begin())return false;
+        key(layers,Qt::Key_F2);if(!paused("F2")||!check(d->focusWidget()==name&&name->text()=="One layer 2","F2 during playback"))return false;
+        name->setText("Renamed");wait(1100);if(!check(name->text()=="Renamed","the name was replaced while typing"))return false;
+        key(name,Qt::Key_Return);if(!check(names(layers)==QStringList({"One layer 1","Renamed"}),"rename during playback"))return false;
+        for(const char *field:{"layerName","sceneName","objectTransform0","sceneTransition"}){
+            if(!begin())return false;
+            auto *w=d->findChild<QWidget*>(field);if(!w->isActiveWindow())QApplication::setActiveWindow(d);
+            check(until([&]{w->setFocus(Qt::MouseFocusReason);QApplication::processEvents();return QApplication::focusWidget()==w;},5000),QString("no focus for ")+field);
+            if(!paused(field))return false;
+        }
+        name->setFocus();name->setText("Typed");if(!begin()||!check(d->focusWidget()==play&&names(layers).value(1)=="Typed","Play did not finish the name being typed"))return false;
+        for(const char *button:{"productionLayerMenu","productionAddMenu"}){
+            if(!begin())return false;
+            auto *m=d->findChild<QPushButton*>(button)->menu();m->popup(d->mapToGlobal(QPoint(60,60)));const bool ok=paused(button);m->close();if(!ok)return false;
+        }
+        qInfo()<<"Studio commands passed: fields and menus";
+
+        // Keys that move a scene act on the highlighted one, wherever the
+        // selected one is.
+        if(!open(full,p)||!begin())return false;
+        key(scenes,Qt::Key_Left,Qt::AltModifier);if(!check(names(scenes)==QStringList({"Two","One","Three"})&&scenes->currentRow()==0,"Alt+Left during playback: "+names(scenes).join(", ")))return false;
+        if(!open(full,p))return false;
+        loop->setChecked(true);scenes->setCurrentRow(2);play->click();if(!check(until([&]{return scrub->value()<5;},5000)&&scenes->currentRow()==2,"playback did not return to the first scene"))return false;
+        key(scenes,Qt::Key_Right,Qt::AltModifier);if(!check(names(scenes)==QStringList({"Two","One","Three"})&&scenes->currentRow()==1,"Alt+Right during playback: "+names(scenes).join(", ")))return false;
+        if(!open(full,p))return false;
+        qInfo()<<"Studio commands passed: moving the highlighted scene";close(d);return problem.isEmpty();
+    }});
+    for(const auto &f:{full,empty,svg,artwork,saved})QFile::remove(f);
+    return report("Studio commands");
+}

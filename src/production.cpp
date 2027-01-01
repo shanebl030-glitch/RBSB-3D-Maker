@@ -243,6 +243,14 @@ int productionTest(){
         }
         for(int i=0;i<4;++i){const int k=productionSceneFrame(q,i);const auto at=productionPosition(q,k);if(productionSceneAt(q,k)!=i||(i==0&&k!=0)||(fps>=10&&i==3&&at.second>=0))return fail("first frame of a scene");}
     }
+    {
+        // Between two longest overlaps no frame shows only the middle scene. The
+        // nearest is its last frame before the next transition begins.
+        Production q;q.fps=10;
+        for(int i=0;i<3;++i){auto s=newProductionScene(n,"Scene");s.durationMs=1000;s.transition=SceneTransition::Crossfade;s.transitionMs=30000;q.scenes.append(s);}
+        const int k=productionSceneFrame(q,1);const auto at=productionPosition(q,k),next=productionPosition(q,k+1);
+        if(k!=9||at.first!=0||at.second!=1||at.blend<.8||next.first!=1||next.second!=2)return fail("nearest frame of a scene without its own");
+    }
     const auto m=l.transform.matrix();const auto origin=m.map(QVector3D{});if((origin-QVector3D(.3f,-.5f,.8f)).length()>1e-5f)return fail("XYZ transform");
     QImage x(16,16,QImage::Format_ARGB32_Premultiplied),y=x;x.fill(Qt::red);y.fill(Qt::blue);
     auto half=transitionImage(x,y,.5,SceneTransition::Crossfade);
