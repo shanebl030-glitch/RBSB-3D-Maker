@@ -13,6 +13,12 @@
 #include <QThread>
 #include <QUuid>
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 constexpr qint64 MaxHeader=64ll*1024;
@@ -201,6 +207,41 @@ bool RecoveryStore::remove(const RecoveryEntry &entry,std::unique_ptr<QLockFile>
     if(!QFile::remove(entry.file)){error="Could not remove the recovery copy.";return false;}
     claim.reset();return true;
 }
+// Save under a new name without ever replacing a file that appears there
+// meanwhile. This holds without our lock, so it also covers a backup folder
+// that cannot be used, and two users, who have separate ones.
+bool RecoveryStore::createFile(const QString &path,const QByteArray &data,QString &error)const{
+    // Write through a link whose target does not exist yet, as QSaveFile does.
+    const QFileInfo info(path);const QString target=info.isSymLink()?info.symLinkTarget():path;
+    const auto to=QFile::encodeName(target);
+    const auto taken=[&]{error="Another program or copy of the app has just created a file with this name. That file has not been changed. Save under a different name.";return false;};
+    QFile file;
+    do file.setFileName(target+"."+uuid().left(8));while(QFileInfo::exists(file.fileName()));
+    if(!file.open(QIODevice::WriteOnly|QIODevice::NewOnly)){error=file.errorString();return false;}
+    const auto from=QFile::encodeName(file.fileName());
+    // Not QFile::remove(), which does nothing after a write error.
+    const auto discard=[&]{::unlink(from.constData());return false;};
+    const auto systemError=[&]{error=QString::fromLocal8Bit(std::strerror(errno));return discard();};
+    if(file.write(data)!=data.size()||!file.flush()){error=file.errorString();return discard();}
+    if(::fsync(file.handle())!=0)return systemError();
+    file.close();
+    if(!reserveNames){
+        if(beforeCreate)beforeCreate();
+        if(::renameat2(AT_FDCWD,from.constData(),AT_FDCWD,to.constData(),RENAME_NOREPLACE)==0)return true;
+        if(errno==EEXIST){discard();return taken();}
+        if(errno!=EINVAL&&errno!=ENOSYS&&errno!=EOPNOTSUPP)return systemError();
+    }
+    // Some disks cannot do that in one step. Claim the name with an empty file,
+    // which only one writer can create, then replace that empty file.
+    const int claim=::open(to.constData(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0666);
+    if(claim<0){if(errno!=EEXIST)return systemError();discard();return taken();}
+    struct stat mine{},now{};const bool known=::fstat(claim,&mine)==0;::close(claim);
+    if(reserveNames&&beforeCreate)beforeCreate();
+    const bool ours=known&&::lstat(to.constData(),&now)==0&&now.st_dev==mine.st_dev&&now.st_ino==mine.st_ino&&now.st_size==0;
+    if(!ours){discard();return taken();}
+    if(::rename(from.constData(),to.constData())==0)return true;
+    systemError();::unlink(to.constData());return false;
+}
 bool RecoveryStore::saveWithBackup(const QString &path,const NativeProject &project,QString &error){
     return saveBytesWithBackup(path,encodeNativeProject(project),[&](QString &why){return writeNativeProject(path,project,why);},error);
 }
@@ -215,7 +256,7 @@ bool RecoveryStore::saveBytesWithBackup(const QString &path,const QByteArray &cu
     const auto guard=folder?lock(QDir(dir).filePath("save"),&inUse):nullptr;
     if(inUse){error="This project is being saved by another instance. Try again.";return false;}
     // A new file has nothing to back up, so it does not need the folder.
-    if(!QFileInfo::exists(path))return write(error);
+    if(!QFileInfo::exists(path))return createFile(path,current,error);
     if(!folder){error="Cannot create a backup folder. Use Save As to save a new file.";return false;}
     if(!guard){
         error="The previous version cannot be backed up because the disk may be full or read-only. Your saved file has not been changed. Use Save As to save to another disk.";
@@ -296,8 +337,9 @@ int RecoveryStore::selfTest(){
     {
         const auto fresh=temp.filePath("fresh.rbsb3d");auto one=p,two=p;text(one,"First writer");text(two,"Second writer");
         RecoveryStore rival(root);bool rivalSaved=true;QString why;
-        const auto bytes=encodeNativeProject(one);
-        if(!other.saveBytesWithBackup(fresh,bytes,[&](QString &e){rivalSaved=rival.saveWithBackup(fresh,two,why);return writeNativeProject(fresh,one,e);},error))return fail("first writer: "+error);
+        other.beforeCreate=[&]{rivalSaved=rival.saveWithBackup(fresh,two,why);};
+        if(!other.saveWithBackup(fresh,one,error))return fail("first writer: "+error);
+        other.beforeCreate=nullptr;
         if(rivalSaved||!why.contains("another instance"))return fail("simultaneous first save was not refused");
         if(!rival.saveWithBackup(fresh,two,why)||!readNativeProject(fresh,got,error)||got.text!=two.text)return fail("second writer retry: "+why);
         QStringList kept;for(const auto &entry:other.entries(true))if(entry.source==fresh&&other.read(entry,got,claim,error))kept<<got.text;
@@ -306,6 +348,31 @@ int RecoveryStore::selfTest(){
     const auto brokenRoot=temp.filePath("not-a-directory");QFile broken(brokenRoot);
     if(!broken.open(QIODevice::WriteOnly)||broken.write("blocked")!=7)return fail("failure fixture");
     broken.close();RecoveryStore blocked(brokenRoot);auto changed=p;text(changed,"must not overwrite");
+    // Without the backup folder there is no lock, and two users have separate
+    // ones. A first save must still never replace a file that just appeared.
+    for(const bool reserve:{false,true})for(const bool locked:{false,true}){
+        const QString how=QString(reserve?"reserved name":"rename")+(locked?", first writer locked":", no lock");
+        const QDir folder(temp.filePath(QString("new-%1-%2").arg(reserve).arg(locked)));if(!QDir().mkpath(folder.path()))return fail("fixture");
+        const auto file=folder.filePath("new.rbsb3d");auto one=p,two=p;text(one,"First writer");text(two,"Second writer");
+        RecoveryStore first(locked?root:brokenRoot),second(brokenRoot);first.reserveNames=second.reserveNames=reserve;
+        bool secondSaved=false;QString why;first.beforeCreate=[&]{secondSaved=second.saveWithBackup(file,two,why);};
+        const bool firstSaved=first.saveWithBackup(file,one,error);first.beforeCreate=nullptr;
+        if(firstSaved==secondSaved)return fail("one new file, two writers, "+how+(firstSaved?": both reported success":": neither saved"));
+        if((firstSaved?why:error).isEmpty()||!readNativeProject(file,got,error)||got.text!=(firstSaved?one:two).text)return fail("new file replaced, "+how);
+        if(!first.saveWithBackup(folder.filePath("other.rbsb3d"),one,error))return fail("genuinely new file, "+how+": "+error);
+        if(folder.entryList(QDir::Files|QDir::Hidden)!=QStringList{"new.rbsb3d","other.rbsb3d"})return fail("files left behind, "+how+": "+folder.entryList(QDir::Files|QDir::Hidden).join(", "));
+        // Access rights and links behave as they did with QSaveFile.
+        const auto plain=folder.filePath("plain");{QSaveFile s(plain);if(!s.open(QIODevice::WriteOnly)||!s.commit())return fail("fixture");}
+        if(QFileInfo(plain).permissions()!=QFileInfo(file).permissions())return fail("permissions of a new file, "+how);
+        const auto link=folder.filePath("link.rbsb3d"),target=folder.filePath("target.rbsb3d");
+        if(!QFile::link(target,link)||!first.saveWithBackup(link,one,error)||!QFileInfo(link).isSymLink()||!readNativeProject(target,got,error))return fail("save through a link, "+how+": "+error);
+        // Something else replaces a reserved name, or the folder disappears.
+        const auto taken=folder.filePath("taken.rbsb3d");
+        first.beforeCreate=[&]{QFile f(taken);if(f.open(QIODevice::WriteOnly))f.write("someone else's file");};
+        const bool replaced=first.saveWithBackup(taken,one,error);first.beforeCreate=nullptr;
+        {QFile f(taken);if(replaced||!f.open(QIODevice::ReadOnly)||f.readAll()!="someone else's file")return fail("another program's file replaced, "+how);}
+        if(first.saveWithBackup(folder.filePath("missing/new.rbsb3d"),one,error)||error.isEmpty())return fail("missing folder, "+how);
+    }
     if(blocked.saveWithBackup(path,changed,error)||!readNativeProject(path,got,error)||got.text!=p.text)return fail("backup failure protection");
     // Check corruption cannot replace the active project.
     QFile damaged(backups.front().file);

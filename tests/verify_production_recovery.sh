@@ -50,3 +50,37 @@ test "$(df --output=avail "$disk" | tail -1 | tr -d ' ')" = 0
 "$binary" --recovery-production-full "$disk/protection" "$project"
 test "$(sha256sum "$project")" = "$before"
 echo "Production full disk check passed."
+
+# With that disk still full there is no backup folder and no lock. Separate
+# applications now save to one new name on another disk: one must win and the
+# others must be refused, never report a save that was replaced.
+other="${OTHER_DISK:-$root/other}"; mkdir -p "$other"
+for round in 1 2 3 4 5 6 7 8; do
+    # Odd rounds: full disk. Even rounds: a file where the folder should be.
+    protection="$disk/protection"; ((round%2)) || protection="$disk/filler"
+    target="$other/shared$round.rbsbshow"; savers=(); won=0
+    for n in 1 2 3; do
+        QT_QPA_PLATFORM=offscreen "$binary" --production-first-save "$protection" "$target" "Writer-$n" "$root/go$round" >"$root/saver$n" 2>&1 &
+        savers+=($!); pids+=($!)
+    done
+    sleep 0.7; touch "$root/go$round"
+    for n in 1 2 3; do
+        status=0; wait "${savers[$((n-1))]}" || status=$?
+        case "$status" in
+            0) won=$((won+1)); winner="Writer-$n";;
+            3) grep -q "has just created a file with this name\|saved by another instance\|Cannot create a backup folder\|cannot be backed up" "$root/saver$n" || { cat "$root/saver$n"; exit 1; };;
+            *) cat "$root/saver$n"; exit 1;;
+        esac
+    done
+    test "$won" = 1 || { echo "$won of 3 applications reported success"; exit 1; }
+    grep -aq "$winner" "$target" || { echo "The saved file is not from $winner"; exit 1; }
+    rm "$target"
+done
+# A new file that does not fit leaves nothing behind, not even an empty file.
+status=0; touch "$root/go"
+QT_QPA_PLATFORM=offscreen "$binary" --production-first-save "$disk/protection" "$disk/new.rbsbshow" Writer "$root/go" >"$root/saver" 2>&1 || status=$?
+grep -qi "no space left" "$root/saver" || { cat "$root/saver"; exit 1; }
+test "$status" = 3
+left="$(find "$disk" "$other" -name 'new.rbsbshow*' -o -name 'shared*')"
+test -z "$left" || { echo "Files left behind: $left"; exit 1; }
+echo "Simultaneous new files without a backup folder passed."

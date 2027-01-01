@@ -166,6 +166,17 @@ int ProductionRecovery::selfTest(){
     ProductionRecovery blocked(blockedRoot);
     if(blocked.save(path,edited,error)||error.isEmpty()||!loadProduction(path,got,error)||!same(got,make("Version 4")))return fail("overwrote a file that could not be backed up");
     if(!blocked.save(temp.filePath("new.rbsbshow"),edited,error))return fail("new file blocked by missing backup folder");
+    // Without a lock exactly one of several first saves may report success.
+    for(int round=0;round<20;++round){
+        const auto shared=temp.filePath(QString("unlocked%1.rbsbshow").arg(round));std::vector<std::thread> savers;std::atomic<int> won{0},winner{-1},ready{0};
+        for(int i=0;i<4;++i)savers.emplace_back([&,i]{
+            ProductionRecovery saver(blockedRoot);const auto mine=make(QString("Saver %1").arg(i));QString why;
+            ++ready;while(ready<4)std::this_thread::yield();
+            if(saver.save(shared,mine,why)){++won;winner=i;}
+        });
+        for(auto &s:savers)s.join();
+        if(won!=1||!loadProduction(shared,got,error)||!same(got,make(QString("Saver %1").arg(winner.load()))))return fail(QString("%1 of 4 unlocked first saves reported success").arg(won.load()));
+    }
     // Damage is detected, and other copies stay usable.
     {QFile f(backups[0].file);if(!f.open(QIODevice::Append)||f.write("x")!=1)return fail("fixture");}
     if(other.read(backups[0],got,claim,error)||!other.read(backups[1],got,claim,error))return fail("damaged copy handling");
@@ -173,4 +184,11 @@ int ProductionRecovery::selfTest(){
     if(other.save(path,edited,error)||QFileInfo(path).size()!=16)return fail("replaced an unreadable file without a backup");
     qInfo()<<"Production recovery QA passed: background copies, crash, clean close, separate folders, three versions, blocked backup, damage.";
     return 0;
+}
+int ProductionRecovery::firstSaveTest(const QString &root,const QString &path,const QString &label,const QString &go){
+    NativeProject art;setProductionText(art,label);const auto mine=newProduction(art);ProductionRecovery saver(root);QString error;
+    QElapsedTimer limit;limit.start();
+    while(!QFileInfo::exists(go)){if(limit.elapsed()>30000)return 1;std::this_thread::yield();}
+    if(!saver.save(path,mine,error)){qInfo().noquote()<<label<<"refused:"<<error;return error.isEmpty()?1:3;}
+    qInfo().noquote()<<label<<"saved";return 0;
 }

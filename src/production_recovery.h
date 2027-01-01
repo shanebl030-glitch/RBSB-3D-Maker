@@ -26,6 +26,9 @@ public:
     bool read(const RecoveryEntry &entry,Production &production,std::unique_ptr<QLockFile> &claim,QString &error)const;
     bool remove(const RecoveryEntry &entry,std::unique_ptr<QLockFile> &claim,QString &error)const{return files.remove(entry,claim,error);}
     static int selfTest();
+    // One process of a simultaneous save, started by a shared file: saves to
+    // a new name and returns 0, or 3 when the save was refused.
+    static int firstSaveTest(const QString &root,const QString &path,const QString &label,const QString &go);
 private:
     RecoveryStore files;
     std::thread worker;

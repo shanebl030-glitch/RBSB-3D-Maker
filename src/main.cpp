@@ -7798,6 +7798,8 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--part-test"))return partTest();
     if(app.arguments().contains("--project-test"))return nativeProjectTest();
     if(app.arguments().contains("--texture-test"))return textureTest();
+    if(const int i=int(app.arguments().indexOf("--production-first-save"));i>=0)
+        return ProductionRecovery::firstSaveTest(app.arguments().value(i+1),app.arguments().value(i+2),app.arguments().value(i+3),app.arguments().value(i+4));
     if(app.arguments().contains("--production-recovery-test"))return ProductionRecovery::selfTest();
     if(app.arguments().contains("--recovery-store-test"))return RecoveryStore::selfTest();
     const auto args=app.arguments();

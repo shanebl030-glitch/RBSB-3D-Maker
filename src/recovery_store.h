@@ -50,6 +50,11 @@ private:
     ProtectionFormat format;
     QString root,sessionFile;
     std::unique_ptr<QLockFile> sessionLock;
+    // For selfTest(): runs once a new file is written but not yet in place,
+    // and selects the method for disks without an atomic no-replace rename.
+    std::function<void()> beforeCreate;
+    bool reserveNames=false;
+    bool createFile(const QString &path,const QByteArray &data,QString &error) const;
     // `data` must already have passed format.validate().
     bool writeRecord(const QString &path,const QByteArray &data,const QString &source,const QString &name,bool backup,QString &error) const;
     bool recordInfo(const QString &path,RecoveryEntry &entry,QString &error,QByteArray *data=nullptr) const;

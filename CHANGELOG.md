@@ -4,6 +4,22 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev14.3 — safer first saves
+
+Project formats and the layout are unchanged.
+
+### Fixed
+- Saving under a new name can no longer replace a file that another program or
+  copy of the app creates there at the same moment, even when the backup folder
+  cannot be used. The save stops and asks for a different name. This applies to
+  artwork and productions.
+
+### Known limits
+- Some disks, such as NTFS drives, cannot create the file in one step. The app
+  reserves the name with an empty file first, and a crash at that instant can
+  leave the empty file behind. Another program that ignores the reservation
+  could still write to the name in the last moment before the save completes.
+
 ## 0.9.0-dev14.2 — one Animation dropdown
 
 ### Changed
