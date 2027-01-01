@@ -285,6 +285,11 @@ bool checkStudioPlaybackCommands(const ProductionRecoveryHooks &hooks,const QStr
         const auto content=[&](const QString &f){Production q;if(!press(d,"productionSave")||!settled(d)||!loadProduction(f,q,error))check(false,"save "+error);return q;};
         struct Command { const char *name;Step accept;std::function<void(Production &,const Production &)> expect; };
         const auto one=[](Production &q)->NativeProject &{return q.scenes[0].layers[1].art;};
+        // The Timeline window previews by itself while this waits.
+        const Step timeline=[](QDialog *q){
+            auto *opacity=q->findChild<QSpinBox*>("timelineKeyOpacity");if(q->objectName()!="timelineEditorDialog"||!opacity)return false;
+            opacity->setValue(40);return press(q,"timelineApply");
+        };
         const QVector<Command> commands{
             {"layerText",[](QDialog *q){auto *in=qobject_cast<QInputDialog*>(q);if(!in||in->textValue()!="One layer 2")return false;in->setTextValue("CHANGED");in->accept();return true;},
                 [&](Production &q,const Production &){check(one(q).text=="CHANGED","the text of the layer was not changed");}},
@@ -294,6 +299,8 @@ bool checkStudioPlaybackCommands(const ProductionRecoveryHooks &hooks,const QStr
                 [&](Production &q,const Production &){check(one(q).look.front==QColor("#c81e46"),"the colour of the layer was not changed");}},
             {"layerMotion",[](QDialog *q){auto *in=qobject_cast<QInputDialog*>(q);if(!in)return false;in->setTextValue("Classic turntable");in->accept();return true;},
                 [&](Production &q,const Production &){check(one(q).animation.mode==MotionMode::RotateY,"the motion of the layer was not changed");}},
+            {"layerTimeline",timeline,[&](Production &q,const Production &){check(one(q).animation.mode==MotionMode::Timeline&&one(q).animation.tracks[0].keys[0].pose.opacity==40,"the timeline of the layer was not changed");}},
+            {"sceneTimeline",timeline,[&](Production &q,const Production &before){auto &a=q.scenes[0].environment.animation;check(a.mode==MotionMode::Timeline&&a.tracks[0].keys[0].pose.opacity==40,"the timeline of the scene was not changed");a=before.scenes[0].environment.animation;}},
             {"addSvg",file(svg),[&](Production &q,const Production &before){check(q.scenes[0].layers.size()==3&&q.scenes[0].layers[2].art.geometry.design.customShape.valid(),"the SVG is not in the scene it was added to");q.scenes[0].layers.resize(before.scenes[0].layers.size());}},
             {"addArtwork",file(artwork),[&](Production &q,const Production &before){check(q.scenes[0].layers.size()==3&&q.scenes[0].layers[2].art.text=="Added","the artwork is not in the scene it was added to");q.scenes[0].layers.resize(before.scenes[0].layers.size());}},
             {"saveLayerArtwork",file(saved),nullptr}};
