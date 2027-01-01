@@ -143,7 +143,7 @@ static bool checkKeyframes(const ProductionRecoveryHooks &hooks,const QString &f
                     for(int i=0;i<format->count();++i)if(format->itemText(i).contains("PNG"))format->setCurrentIndex(i);
                     size->setCurrentIndex(size->count()-1);e->findChild<QSpinBox*>("animationExportWidth")->setValue(320);e->findChild<QSpinBox*>("animationExportHeight")->setValue(180);
                     auto *ok=e->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);if(!ok->isEnabled())return false;ok->click();return true;},
-                file(folder),[name](QDialog *q){auto *i=qobject_cast<QInputDialog*>(q);if(!i)return false;i->setTextValue(name);i->accept();return true;},answer(QMessageBox::Ok)}))return false;
+                file(QDir(folder).absolutePath()),[name](QDialog *q){auto *i=qobject_cast<QInputDialog*>(q);if(!i)return false;i->setTextValue(name);i->accept();return true;},answer(QMessageBox::Ok)}))return false;
             QDir made(path(name));for(const auto &f:made.entryList({"*.png"},QDir::Files,QDir::Name))frames+=QImage(made.filePath(f));
             made.removeRecursively();return check(!frames.isEmpty()&&!frames.contains(QImage()),"no exported frames");
         };
