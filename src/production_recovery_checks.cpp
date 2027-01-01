@@ -209,6 +209,8 @@ bool checkProductionSpeed(const ProductionRecoveryHooks &hooks,const QString &fo
             auto *layers=d->findChild<QListWidget*>("productionLayers");QPushButton *undo=nullptr,*redo=nullptr;
             for(auto *b:d->findChildren<QPushButton*>()){if(b->text()=="Undo")undo=b;if(b->text()=="Redo")redo=b;}
             if(!check(x&&y&&layers&&undo&&redo,"controls"))return false;
+            // Measure with a full Undo history, the slowest case.
+            for(int i=0;i<110;++i){(i%2?y:x)->setValue(-i);if(i%20==19)wait(20);}
             struct Times{double median=0,p95=0,worst=0;};
             const auto measure=[&](const std::function<void(int)> &act){
                 QVector<double> v;

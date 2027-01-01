@@ -15,6 +15,9 @@ bool checkProductionSpeed(const ProductionRecoveryHooks &hooks,const QString &fo
 // Every overlap of a background save with editing, other saves, recovery
 // copies, closing and failures.
 bool checkProductionSaving(const ProductionRecoveryHooks &hooks,const QString &folder);
+// The memory limit of Undo and Redo, with small images and a small limit, then
+// with full-size images and the real limit.
+bool checkProductionHistory(const ProductionRecoveryHooks &hooks,const QString &folder);
 bool runInterruptedSave(const ProductionRecoveryHooks &hooks,const QString &folder);
 bool checkAfterInterruptedSave(const ProductionRecoveryHooks &hooks,const QString &folder);
 // The fixture edits, waits for an automatic copy, writes `ready` and then

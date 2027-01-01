@@ -112,14 +112,21 @@ void productionAssets(const Production &p,const std::function<void(const void *,
     };
     for(const auto &s:p.scenes){artwork(s.environment);for(const auto &l:s.layers)artwork(l.art);}
 }
-void trimProductionHistory(QVector<Production> &history,const Production &current,int steps,qint64 bytes){
-    if(history.size()>steps)history.remove(0,history.size()-steps);
+qint64 productionHistoryLimit=512ll*1024*1024;
+void trimProductionHistory(QVector<Production> &undo,QVector<Production> &redo,const Production &current,int steps,qint64 bytes){
+    if(undo.size()>steps)undo.remove(0,undo.size()-steps);
     QSet<const void*> counted;qint64 held=0;
     productionAssets(current,[&](const void *key,qint64){counted.insert(key);});
-    for(int i=int(history.size())-1;i>=0;--i){
-        productionAssets(history.at(i),[&](const void *key,qint64 size){if(!counted.contains(key)){counted.insert(key);held+=size;}});
-        if(held>bytes&&i+1<history.size()){history.remove(0,i+1);return;}
-    }
+    // Nearest steps first. The first one that does not fit goes, with all
+    // steps beyond it in the same direction.
+    const auto keep=[&](QVector<Production> &stack,qsizetype distance){
+        const auto at=stack.size()-distance;if(at<0)return;
+        QHash<const void*,qint64> added;qint64 size=0;
+        productionAssets(stack.at(at),[&](const void *key,qint64 amount){if(!counted.contains(key)&&!added.contains(key)){added.insert(key,amount);size+=amount;}});
+        if(distance>1&&size>0&&held+size>bytes){stack.remove(0,at+1);return;}
+        held+=size;for(auto it=added.cbegin();it!=added.cend();++it)counted.insert(it.key());
+    };
+    for(qsizetype distance=1;distance<=std::max(undo.size(),redo.size());++distance){keep(undo,distance);keep(redo,distance);}
 }
 QByteArray encodeProduction(const Production &p){
     QString error;if(!validProduction(p,error))return {};
@@ -250,13 +257,46 @@ int productionTest(){
             if(encodeProduction(base)!=file||productionState(base)!=state)return fail(QString("original changed by ")+name);
         }
         Production again;if(!decodeProduction(file,again,error)||productionState(again)!=state)return fail("state after saving and opening: "+error);
-        // History limits: shared images count once, the newest step stays.
+        // History limits: shared images count once, the nearest steps stay.
         const auto with=[&](const SurfaceTexture &t){auto q=p;q.scenes[0].layers[0].art.look.textures[0]=t;return q;};
         const qint64 one=red.png.size()+red.image.sizeInBytes();const auto green=picture(Qt::green),grey=picture(Qt::gray);
-        QVector<Production> history{with(blue),with(green),with(red),with(red),with(grey)};
-        auto h=history;trimProductionHistory(h,with(red),100,2*one+one/2);if(h.size()!=4)return fail("history size limit");
-        h=history;trimProductionHistory(h,p,100,1);if(h.size()!=1||productionState(h[0])!=productionState(with(grey)))return fail("newest history step");
-        h=history;trimProductionHistory(h,p,3,one*100);if(h.size()!=3||productionState(h[0])!=productionState(with(red)))return fail("history step limit");
+        const QVector<Production> history{with(blue),with(green),with(red),with(red),with(grey)};QVector<Production> none;
+        auto h=history;trimProductionHistory(h,none,with(red),100,2*one+one/2);if(h.size()!=4)return fail("history size limit");
+        h=history;trimProductionHistory(h,none,p,100,1);if(h.size()!=1||productionState(h[0])!=productionState(with(grey)))return fail("newest history step");
+        h=history;trimProductionHistory(h,none,p,3,one*100);if(h.size()!=3||productionState(h[0])!=productionState(with(red)))return fail("history step limit");
+        auto r=history;h=history;trimProductionHistory(h,r,p,100,2*one+one/2);if(h.size()!=3||r.size()!=3)return fail("limit shared by Undo and Redo");
+        // Random edits, Undo and Redo beside a history without a memory limit.
+        // Images have different sizes and appear in two places.
+        QVector<SurfaceTexture> pool;for(int i=0;i<12;++i){QImage im(8+i*4,8,QImage::Format_RGB32);im.fill(QColor::fromHsv(i*30,255,255));SurfaceTexture t;if(!makeSurfaceTexture(im,"pool",t,error))return fail("history pool "+error);pool.append(t);}
+        quint32 seed=7;const auto random=[&](int n){seed=seed*1664525u+1013904223u;return int((seed>>16)%quint32(n));};
+        const auto same=[](const Production &a,const Production &b){
+            const auto &x=a.scenes[0].layers[0].art.look.textures,&y=b.scenes[0].layers[0].art.look.textures;
+            return a.fps==b.fps&&x[0].png==y[0].png&&x[1].png==y[1].png;
+        };
+        for(const qint64 budget:{qint64(1),3*one,8*one}){
+            QVector<Production> undo,redo,allUndo,allRedo;auto now=p;int dropped=0;
+            const auto move=[](QVector<Production> &from,QVector<Production> &to,Production current){to.append(std::move(current));return from.takeLast();};
+            for(int i=0;i<700;++i){
+                const int action=random(5);
+                if(action<3||(action==3?undo:redo).isEmpty()){
+                    undo.append(now);allUndo.append(now);redo.clear();allRedo.clear();
+                    auto &textures=now.scenes[0].layers[0].art.look.textures;textures[size_t(random(2))]=random(4)?pool[random(12)]:SurfaceTexture{};now.fps=1+i%60;
+                }else if(action==3){const auto old=now;now=move(undo,redo,old);if(!same(move(allUndo,allRedo,old),now))return fail("Undo after trimming");}
+                else{const auto old=now;now=move(redo,undo,old);if(!same(move(allRedo,allUndo,old),now))return fail("Redo after trimming");}
+                const auto hadUndo=!undo.isEmpty(),hadRedo=!redo.isEmpty();const auto total=undo.size()+redo.size();
+                trimProductionHistory(undo,redo,now,100,budget);dropped+=int(total-undo.size()-redo.size());
+                if(undo.size()>100||hadUndo==undo.isEmpty()||hadRedo==redo.isEmpty())return fail("a nearest step was dropped");
+                // What is kept beyond the nearest steps fits with them.
+                QSet<const void*> counted;qint64 held=0;productionAssets(now,[&](const void *key,qint64){counted.insert(key);});
+                for(const auto *stack:{&undo,&redo})for(const auto &step:*stack)productionAssets(step,[&](const void *key,qint64 size){if(!counted.contains(key)){counted.insert(key);held+=size;}});
+                if(held>budget){
+                    QSet<const void*> near;qint64 size=0;productionAssets(now,[&](const void *key,qint64){near.insert(key);});
+                    for(const auto *stack:{&undo,&redo})if(!stack->isEmpty())productionAssets(stack->last(),[&](const void *key,qint64 amount){if(!near.contains(key)){near.insert(key);size+=amount;}});
+                    if(held!=size)return fail("history holds more than its limit");
+                }
+            }
+            if(!dropped)return fail("history limit was never reached");
+        }
     }
     qInfo()<<"Production QA: state equal exactly when files are equal, history limits, scene overlap, XYZ transform, bounded portable nested projects and transitions passed.";return 0;
 }

@@ -2,7 +2,7 @@
 
 **Created By Shane BlackbuRn**
 
-Current development version: 0.9.0-dev16. See [CHANGELOG.md](CHANGELOG.md).
+Current development version: 0.9.0-dev16.1. See [CHANGELOG.md](CHANGELOG.md).
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
@@ -386,3 +386,5 @@ The application was called RBSB 3D Maker until 0.9.0-dev15. Only names people re
 ### Production Studio speed and background saving (0.9.0-dev16 development)
 
 Production Studio decides whether work is unsaved from a state that holds image fingerprints instead of the images, and saves on a worker thread. A save owns an unchanging copy of the production; saves and recovery copies run one at a time, with the same validation, rolling backup and no-replace rules as before. Run `--production-speed-smoke FOLDER` for timings against the limits (30 ms for an edit, selection, undo or redo at the 95th percentile without drawing, and 250 ms for the longest pause while saving), `--production-save-smoke FOLDER` for every overlap of a save with other actions, and `tests/verify_production_recovery.sh BINARY FOLDER` for saves interrupted by a kill. `RBSB_SPEED_ALLOWANCE` raises the limits on slow shared servers.
+
+Images that only Undo and Redo use are limited to 512 MiB together (0.9.0-dev16.1). The limit is applied after every change, Undo and Redo; steps nearest to the current state are kept first. It has one exception: the nearest Undo step and the nearest Redo step always stay, even if they are larger, so the last action can be reversed. `--production-history-smoke FOLDER` checks this in the real window with a small limit, then with full-size images and the real limit.

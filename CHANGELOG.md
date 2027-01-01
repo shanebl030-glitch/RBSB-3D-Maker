@@ -4,6 +4,18 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev16.1 — Undo memory limit
+
+### Fixed
+- The 512 MB limit for images kept by Undo was checked before a change instead
+  of after it, and did not count Redo. Removing a layer or scene with large
+  images could exceed it until the next change. It now covers Undo and Redo
+  together and is applied after every change, Undo and Redo.
+
+### Known limits
+- The nearest Undo step and the nearest Redo step are always kept, even above
+  the limit, so the last action can be reversed.
+
 ## 0.9.0-dev16 — faster Production Studio
 
 Project formats, the layout, rendering and exports are unchanged.

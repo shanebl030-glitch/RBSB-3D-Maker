@@ -58,8 +58,11 @@ AnimationSample productionSample(const AnimationSettings &a,int ms);
 QImage transitionImage(const QImage &a,const QImage &b,double blend,SceneTransition transition);
 using ProductionSceneRenderer=std::function<QImage(const ProductionScene &,int,const RasterOptions &,QString&)>;
 QImage renderProductionFrame(const Production &p,int frame,const RasterOptions &o,const ProductionSceneRenderer &render,QString &error);
-// Drops the oldest Undo steps beyond `steps`, and those holding more than
-// `bytes` of images that neither `current` nor a newer step uses. The newest
-// step is always kept.
-void trimProductionHistory(QVector<Production> &history,const Production &current,int steps,qint64 bytes);
+// Memory for images that only Undo and Redo use. Changed only by checks.
+extern qint64 productionHistoryLimit;
+// Call after every change, Undo and Redo. Keeps `steps` Undo steps, and of both
+// lists the steps nearest to `current` whose images, not counting those
+// `current` uses, fit in `bytes` together. The nearest step of each list (its
+// last) always stays, even if it is larger, so the last action can be reversed.
+void trimProductionHistory(QVector<Production> &undo,QVector<Production> &redo,const Production &current,int steps,qint64 bytes);
 int productionTest();

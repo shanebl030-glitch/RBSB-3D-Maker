@@ -43,7 +43,6 @@ struct PlaybackRecord {
 };
 class Studio final:public QDialog {
     static constexpr int HistorySteps=100;
-    static constexpr qint64 HistoryBytes=512ll*1024*1024; // images held only by Undo
     Production model;
     NativeProject initial;
     ProductionSceneRenderer render;
@@ -100,11 +99,12 @@ class Studio final:public QDialog {
         const bool same=control&&control==gesture&&!undoStack.isEmpty()&&gestureAge.elapsed()<1000;
         gesture=control;gestureAge.start();
         if(same)return;
-        undoStack.append(model);trimProductionHistory(undoStack,model,HistorySteps,HistoryBytes);
+        undoStack.append(model);
     }
+    void trimHistory(){trimProductionHistory(undoStack,redoStack,model,HistorySteps,productionHistoryLimit);}
     // `control` groups quick changes of that control into one Undo step.
     void change(std::function<void()> fn,bool rebuild=false,bool refresh=true,const void *control=nullptr){
-        if(syncing||exporting)return;checkpoint(control);fn();if(rebuild)scene().touch();whole=false;if(refresh)sync();else queuePreview();
+        if(syncing||exporting)return;checkpoint(control);fn();trimHistory();if(rebuild)scene().touch();whole=false;if(refresh)sync();else queuePreview();
     }
     void layerChange(std::function<void(ProductionLayer&)> fn,bool rebuild=false,const void *control=nullptr){
         auto *l=layer();if(!l||l->locked)return;
@@ -112,7 +112,7 @@ class Studio final:public QDialog {
     }
     void history(bool backwards){
         auto &from=backwards?undoStack:redoStack;auto &to=backwards?redoStack:undoStack;
-        if(from.isEmpty())return;++edits;endGesture();pause();to.append(model);model=from.takeLast();whole=false;sync();
+        if(from.isEmpty())return;++edits;endGesture();pause();to.append(model);model=from.takeLast();trimHistory();whole=false;sync();
     }
     void queuePreview(){if(!exporting)refreshTimer.start(25);}
     void sync(){
