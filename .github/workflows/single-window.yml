@@ -1,7 +1,7 @@
 name: Single window candidate QA
 on:
   push:
-    branches: [dev/dev15-single-window, dev/dev15.1-rename]
+    branches: [dev/dev15-single-window, dev/dev15.1-rename, dev/dev16-studio-speed]
     paths:
       - src/single_instance*
       - src/window_activation.cpp

@@ -13,10 +13,11 @@
 #include <QTimer>
 #include <vector>
 
+std::function<void(const char *)> productionSaveStage;
 ProtectionFormat productionProtection(){
     ProtectionFormat f;
     f.recoveryFolder="production-recovery";f.backupFolder="production-backups";f.extension="rbsbshow";f.kind="production";
-    f.maxBytes=ProductionMaxBytes;
+    f.maxBytes=ProductionMaxBytes;f.stage=productionSaveStage;
     f.validate=[](const QByteArray &data,QString &error){Production p;return decodeProduction(data,p,error);};
     return f;
 }
@@ -42,10 +43,10 @@ bool ProductionRecovery::start(const Production &production,const QByteArray &sa
     if(QString error;!files.beginSession(error)){deliver(Outcome::Failed,error);return true;}
     worker=std::thread([this,deliver,production,saved,source,name]{
         QString error;Outcome outcome=Outcome::Failed;
+        if(!saved.isEmpty()&&productionState(production)==saved){if(!cancelled)deliver(Outcome::Clean,{});return;}
         const auto data=encodeProduction(production);
         if(cancelled)return;
         if(data.isEmpty())error="This production is too large or invalid for a recovery copy.";
-        else if(data==saved)outcome=Outcome::Clean;
         else if(files.writeSession(data,source,name,error))outcome=Outcome::Written;
         // The owner joins this thread before it is destroyed, and the check
         // of the job number drops results that clear() has made obsolete.
@@ -60,8 +61,26 @@ bool ProductionRecovery::snapshot(const Production &production,const QString &so
     return files.snapshotBytes(data,source,name,error);
 }
 bool ProductionRecovery::clear(QString &error){finish();return files.clear(error);}
-bool ProductionRecovery::save(const QString &path,const Production &production,QString &error){
-    finish();
+bool ProductionRecovery::startSave(const QString &path,const Production &production,QObject *context,std::function<void(const QString &)> done){
+    if(writing)return false;
+    const auto job=++generation; // the result of a copy still being made is no longer needed
+    running=writing=true;
+    const QPointer<QObject> target(context);
+    worker=std::thread([this,job,target,path,production,done=std::move(done),copy=std::move(worker)]()mutable{
+        if(copy.joinable())copy.join();
+        QString error;
+        if(!write(path,production,error)&&error.isEmpty())error="The production could not be saved.";
+        // The owner joins this thread before it is destroyed.
+        if(target)QMetaObject::invokeMethod(target,[this,job,error,done=std::move(done)]{
+            if(job!=generation)return;
+            finish();done(error);
+        },Qt::QueuedConnection);
+    });
+    return true;
+}
+bool ProductionRecovery::save(const QString &path,const Production &production,QString &error){finish();return write(path,production,error);}
+bool ProductionRecovery::write(const QString &path,const Production &production,QString &error)const{
+    error.clear();files.stage("start");
     const auto data=encodeProduction(production);
     return files.saveBytesWithBackup(path,data,[&](QString &why){return writeProductionData(path,data,why);},error);
 }
@@ -88,8 +107,8 @@ int ProductionRecovery::selfTest(){
     if(!other.save(path,first,error))return fail("first save: "+error);
     {
         ProductionRecovery live(root);
-        if(background(live,first,encodeProduction(first),error)!=int(Outcome::Clean)||!live.store().snapshotPath().isEmpty())return fail("unchanged production was copied");
-        if(background(live,edited,encodeProduction(first),error)!=int(Outcome::Written))return fail("background copy: "+error);
+        if(background(live,first,productionState(first),error)!=int(Outcome::Clean)||!live.store().snapshotPath().isEmpty())return fail("unchanged production was copied");
+        if(background(live,edited,productionState(first),error)!=int(Outcome::Written))return fail("background copy: "+error);
         if(!other.store().entries(false).isEmpty())return fail("live session offered for recovery");
         auto invalid=edited;invalid.fps=0;const auto kept=live.store().snapshotPath();
         if(background(live,invalid,{},error)!=int(Outcome::Failed)||error.isEmpty()||!QFileInfo::exists(kept))return fail("invalid copy replaced the good one");

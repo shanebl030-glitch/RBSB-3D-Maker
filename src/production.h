@@ -42,6 +42,12 @@ int productionFrameCount(const Production &p);
 ProductionPosition productionPosition(const Production &p,int frame);
 bool validProduction(const Production &p,QString &error);
 QByteArray encodeProduction(const Production &p);
+// Everything encodeProduction() saves, with a fingerprint in place of each
+// image and SVG. Two productions have equal states exactly when their files
+// would be equal, without the cost of encoding large images.
+QByteArray productionState(const Production &p);
+// Reports the memory of each image and SVG. Shared assets report the same key.
+void productionAssets(const Production &p,const std::function<void(const void *key,qint64 bytes)> &use);
 bool decodeProduction(const QByteArray &data,Production &p,QString &error);
 // `data` must be the validated output of encodeProduction().
 bool writeProductionData(const QString &path,const QByteArray &data,QString &error);
@@ -52,4 +58,8 @@ AnimationSample productionSample(const AnimationSettings &a,int ms);
 QImage transitionImage(const QImage &a,const QImage &b,double blend,SceneTransition transition);
 using ProductionSceneRenderer=std::function<QImage(const ProductionScene &,int,const RasterOptions &,QString&)>;
 QImage renderProductionFrame(const Production &p,int frame,const RasterOptions &o,const ProductionSceneRenderer &render,QString &error);
+// Drops the oldest Undo steps beyond `steps`, and those holding more than
+// `bytes` of images that neither `current` nor a newer step uses. The newest
+// step is always kept.
+void trimProductionHistory(QVector<Production> &history,const Production &current,int steps,qint64 bytes);
 int productionTest();

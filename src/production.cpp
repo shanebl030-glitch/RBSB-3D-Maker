@@ -8,6 +8,7 @@
 #include <QPainter>
 #include <QColorSpace>
 #include <QDebug>
+#include <QSet>
 #include <atomic>
 
 namespace {
@@ -82,17 +83,47 @@ bool validProduction(const Production &p,QString &error){
     if(total>ProductionMaxDurationMs||productionFrameCount(p)>60*p.fps)return fail("Combined scene duration is limited to 60 seconds, including frame rounding.");
     error.clear();return true;
 }
-QByteArray encodeProduction(const Production &p){
-    QString error;if(!validProduction(p,error))return {};
+namespace {
+// One list of fields for the file and for the state, so they cannot differ.
+QJsonObject productionJson(const Production &p,const std::function<QJsonValue(const NativeProject &)> &artwork){
     QJsonArray scenes;
     for(const auto &s:p.scenes){
         QJsonArray layers;for(const auto &l:s.layers){
             const auto &t=l.transform;
-            layers.append(QJsonObject{{"name",l.name},{"visible",l.visible},{"locked",l.locked},{"transform",QJsonArray{t.x,t.y,t.z,t.width,t.height,t.depth,t.rx,t.ry,t.rz}},{"artwork",native(l.art)}});
+            layers.append(QJsonObject{{"name",l.name},{"visible",l.visible},{"locked",l.locked},{"transform",QJsonArray{t.x,t.y,t.z,t.width,t.height,t.depth,t.rx,t.ry,t.rz}},{"artwork",artwork(l.art)}});
         }
-        scenes.append(QJsonObject{{"name",s.name},{"durationMs",s.durationMs},{"transition",int(s.transition)},{"transitionMs",s.transitionMs},{"environment",native(s.environment)},{"layers",layers}});
+        scenes.append(QJsonObject{{"name",s.name},{"durationMs",s.durationMs},{"transition",int(s.transition)},{"transitionMs",s.transitionMs},{"environment",artwork(s.environment)},{"layers",layers}});
     }
-    const auto data=QJsonDocument(QJsonObject{{"format","rbsb-production"},{"version",1},{"fps",p.fps},{"scenes",scenes}}).toJson(QJsonDocument::Compact);
+    return {{"format","rbsb-production"},{"version",1},{"fps",p.fps},{"scenes",scenes}};
+}
+}
+QByteArray productionState(const Production &p){
+    QString error;if(!validProduction(p,error))return {};
+    return QJsonDocument(productionJson(p,[](const NativeProject &art){return QJsonValue(QString::fromUtf8(nativeProjectState(art)));})).toJson(QJsonDocument::Compact);
+}
+void productionAssets(const Production &p,const std::function<void(const void *,qint64)> &use){
+    const auto texture=[&](const SurfaceTexture &t){if(!t.png.isEmpty())use(t.png.constData(),t.png.size()+t.image.sizeInBytes());};
+    const auto artwork=[&](const NativeProject &a){
+        for(const auto &t:a.look.textures)texture(t);
+        for(const auto &t:a.geometry.design.textures)texture(t);
+        for(const auto &r:a.geometry.runs)for(const auto &t:r.part.textures)texture(t.texture);
+        texture(a.backdrop.image);
+        if(const auto &svg=a.geometry.design.customShape.source;!svg.isEmpty())use(svg.constData(),svg.size());
+    };
+    for(const auto &s:p.scenes){artwork(s.environment);for(const auto &l:s.layers)artwork(l.art);}
+}
+void trimProductionHistory(QVector<Production> &history,const Production &current,int steps,qint64 bytes){
+    if(history.size()>steps)history.remove(0,history.size()-steps);
+    QSet<const void*> counted;qint64 held=0;
+    productionAssets(current,[&](const void *key,qint64){counted.insert(key);});
+    for(int i=int(history.size())-1;i>=0;--i){
+        productionAssets(history.at(i),[&](const void *key,qint64 size){if(!counted.contains(key)){counted.insert(key);held+=size;}});
+        if(held>bytes&&i+1<history.size()){history.remove(0,i+1);return;}
+    }
+}
+QByteArray encodeProduction(const Production &p){
+    QString error;if(!validProduction(p,error))return {};
+    const auto data=QJsonDocument(productionJson(p,[](const NativeProject &art){return QJsonValue(native(art));})).toJson(QJsonDocument::Compact);
     return data.size()<=MaxProductionBytes?data:QByteArray{};
 }
 bool decodeProduction(const QByteArray &data,Production &p,QString &error){
@@ -185,5 +216,47 @@ int productionTest(){
     if(half.pixelColor(0,0)!=QColor(128,0,128)||transitionImage(x,y,.5,SceneTransition::FadeThroughBlack).pixelColor(0,0)!=QColor(Qt::black)||transitionImage(x,y,.5,SceneTransition::SlideLeft).pixelColor(15,0)!=QColor(Qt::blue))return fail("transition pixels");
     auto bad=p;bad.scenes[0].layers[0].transform.depth=0;if(validProduction(bad,error))return fail("invalid transform");
     if(animationExportFrames(productionExportSettings(p))!=productionFrameCount(p))return fail("export duration");
-    qInfo()<<"Production QA: scene overlap, XYZ transform, bounded portable nested projects and transitions passed.";return 0;
+    // The state must tell apart exactly what the file tells apart.
+    {
+        const auto picture=[](QColor c){QImage im(8,8,QImage::Format_RGB32);im.fill(c);SurfaceTexture t;QString e;makeSurfaceTexture(im,"picture",t,e);t.enabled=true;return t;};
+        const auto red=picture(Qt::red),blue=picture(Qt::blue);
+        auto base=p;auto &art=base.scenes[0].layers[0].art;art.look.textures[0]=red;art.look.textures[1]=blue;art.backdrop.image=red;
+        TextStyleRun run;run.length=4;run.family="DejaVu Sans";run.part.textures[0].assigned=true;run.part.textures[0].texture=red;art.geometry.runs={run};
+        SvgShape svg;if(!parseSvgShape("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><path d='M0 0L9 0L9 9Z'/></svg>","a",svg,error))return fail("state fixture "+error);
+        auto svg2=svg;if(!parseSvgShape("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><path d='M0 0L9 0L0 9Z'/></svg>","a",svg2,error))return fail("state fixture "+error);
+        art.geometry.design.customShape=svg;
+        using Edit=std::function<void(Production &)>;const auto first=[](Production &q)->ProductionLayer &{return q.scenes[0].layers[0];};
+        const QVector<QPair<const char*,Edit>> edits{
+            {"frame rate",[](auto &q){q.fps=11;}},{"scene name",[](auto &q){q.scenes[1].name="Other";}},{"duration",[](auto &q){q.scenes[0].durationMs+=100;}},
+            {"transition",[](auto &q){q.scenes[0].transition=SceneTransition::SlideLeft;}},{"overlap",[](auto &q){q.scenes[0].transitionMs+=50;}},
+            {"scene order",[](auto &q){q.scenes.swapItemsAt(0,1);}},{"scene camera",[](auto &q){q.scenes[0].environment.angles.setX(3);}},{"zoom",[](auto &q){q.scenes[0].environment.zoom=1.5f;}},
+            {"shadows",[](auto &q){q.scenes[0].environment.lighting.shadows.enabled=!q.scenes[0].environment.lighting.shadows.enabled;}},
+            {"scene motion",[](auto &q){q.scenes[0].environment.animation.mode=MotionMode::SwingY;}},
+            {"layer name",[&](auto &q){first(q).name="Other";}},{"visible",[&](auto &q){first(q).visible=false;}},{"locked",[&](auto &q){first(q).locked=true;}},
+            {"layer order",[](auto &q){q.scenes[0].layers.swapItemsAt(0,1);}},{"layer removed",[](auto &q){q.scenes[0].layers.removeLast();}},
+            {"x",[&](auto &q){first(q).transform.x++;}},{"y",[&](auto &q){first(q).transform.y++;}},{"z",[&](auto &q){first(q).transform.z++;}},
+            {"width",[&](auto &q){first(q).transform.width++;}},{"height",[&](auto &q){first(q).transform.height++;}},{"depth",[&](auto &q){first(q).transform.depth++;}},
+            {"rotate x",[&](auto &q){first(q).transform.rx++;}},{"rotate y",[&](auto &q){first(q).transform.ry++;}},{"rotate z",[&](auto &q){first(q).transform.rz++;}},
+            {"text",[&](auto &q){first(q).art.text+="!";}},{"font",[&](auto &q){first(q).art.font.setItalic(true);}},{"colour",[&](auto &q){first(q).art.look.front=Qt::magenta;}},
+            {"layer motion",[&](auto &q){first(q).art.animation.mode=MotionMode::RotateY;}},
+            {"image replaced",[&](auto &q){first(q).art.look.textures[0]=blue;}},{"images swapped",[&](auto &q){std::swap(first(q).art.look.textures[0],first(q).art.look.textures[1]);}},
+            {"image setting",[&](auto &q){first(q).art.look.textures[0].scale++;}},{"image name",[&](auto &q){first(q).art.look.textures[0].name="other";}},{"background image",[&](auto &q){first(q).art.backdrop.image=blue;}},
+            {"lettering image",[&](auto &q){first(q).art.geometry.runs[0].part.textures[0].texture=blue;}},{"SVG",[&](auto &q){first(q).art.geometry.design.customShape=svg2;}}};
+        const auto file=encodeProduction(base),state=productionState(base);
+        if(file.isEmpty()||state.isEmpty())return fail("state fixture");
+        for(const auto &[name,edit]:edits){
+            auto q=base;edit(q);
+            if(encodeProduction(q)==file||productionState(q)==state)return fail(QString("state misses a change of ")+name);
+            if(encodeProduction(base)!=file||productionState(base)!=state)return fail(QString("original changed by ")+name);
+        }
+        Production again;if(!decodeProduction(file,again,error)||productionState(again)!=state)return fail("state after saving and opening: "+error);
+        // History limits: shared images count once, the newest step stays.
+        const auto with=[&](const SurfaceTexture &t){auto q=p;q.scenes[0].layers[0].art.look.textures[0]=t;return q;};
+        const qint64 one=red.png.size()+red.image.sizeInBytes();const auto green=picture(Qt::green),grey=picture(Qt::gray);
+        QVector<Production> history{with(blue),with(green),with(red),with(red),with(grey)};
+        auto h=history;trimProductionHistory(h,with(red),100,2*one+one/2);if(h.size()!=4)return fail("history size limit");
+        h=history;trimProductionHistory(h,p,100,1);if(h.size()!=1||productionState(h[0])!=productionState(with(grey)))return fail("newest history step");
+        h=history;trimProductionHistory(h,p,3,one*100);if(h.size()!=3||productionState(h[0])!=productionState(with(red)))return fail("history step limit");
+    }
+    qInfo()<<"Production QA: state equal exactly when files are equal, history limits, scene overlap, XYZ transform, bounded portable nested projects and transitions passed.";return 0;
 }

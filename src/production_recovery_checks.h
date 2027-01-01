@@ -11,6 +11,12 @@ struct ProductionRecoveryHooks {
 };
 bool checkProductionRecovery(const ProductionRecoveryHooks &hooks,const QString &folder);
 bool checkLargeProductionRecovery(const ProductionRecoveryHooks &hooks,const QString &folder);
+bool checkProductionSpeed(const ProductionRecoveryHooks &hooks,const QString &folder);
+// Every overlap of a background save with editing, other saves, recovery
+// copies, closing and failures.
+bool checkProductionSaving(const ProductionRecoveryHooks &hooks,const QString &folder);
+bool runInterruptedSave(const ProductionRecoveryHooks &hooks,const QString &folder);
+bool checkAfterInterruptedSave(const ProductionRecoveryHooks &hooks,const QString &folder);
 // The fixture edits, waits for an automatic copy, writes `ready` and then
 // stays open until it is killed. The second check recovers that work.
 bool runProductionCrashFixture(const ProductionRecoveryHooks &hooks,const QString &ready);

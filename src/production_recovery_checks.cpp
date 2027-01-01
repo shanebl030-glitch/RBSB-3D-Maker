@@ -1,83 +1,7 @@
 #include "production_recovery_checks.h"
-#include "production_recovery.h"
-#include <QtWidgets>
-#include <algorithm>
+#include "production_check_tools.h"
 
-namespace {
-void wait(int ms){QElapsedTimer t;t.start();while(t.elapsed()<ms)QApplication::processEvents(QEventLoop::AllEvents,5);}
-bool until(const std::function<bool()> &ready,int ms=30000){QElapsedTimer t;t.start();while(!ready()){if(t.elapsed()>ms)return false;QApplication::processEvents(QEventLoop::AllEvents,5);}return true;}
-
-using Step=std::function<bool(QDialog *)>;
-QString problem; // first failure, with its cause
-bool check(bool ok,const QString &text){if(!ok&&problem.isEmpty())problem=text;return ok;}
-// Runs `action` and answers the windows it opens, in order. The window that
-// is already open is ignored, so sessions and their dialogs can be nested.
-bool answers(const std::function<void()> &action,const QVector<Step> &steps){
-    const QPointer<QWidget> base=QApplication::activeModalWidget();
-    int next=0;QPointer<QDialog> last;bool busy=false;QElapsedTimer age;age.start();QTimer timer;
-    QObject::connect(&timer,&QTimer::timeout,&timer,[&]{
-        auto *d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
-        if(busy||!d||d==base||!d->isVisible())return;
-        auto *box=qobject_cast<QMessageBox*>(d);
-        if(!problem.isEmpty()){ // already failed: close everything and report
-            // Queued: a timer cannot fire again inside its own handler, so a
-            // question opened here directly would never be answered.
-            if(box&&box->button(QMessageBox::Discard))QMetaObject::invokeMethod(box->button(QMessageBox::Discard),"click",Qt::QueuedConnection);
-            else QMetaObject::invokeMethod(d,"reject",Qt::QueuedConnection);
-            return;
-        }
-        const auto title=d->windowTitle()+(box?": "+box->text():QString());
-        if(d==last){if(age.elapsed()>60000){check(false,"window did not close: "+title);d->reject();}return;}
-        last=d;
-        if(next>=steps.size()){check(false,"unexpected window: "+title);d->reject();return;}
-        busy=true;const int at=next++;
-        if(!steps[at](d))check(false,QString("step %1 failed in %2").arg(at+1).arg(title));
-        busy=false;age.restart();
-    });
-    timer.start(15);action();timer.stop();
-    return check(next==steps.size(),QString("only %1 of %2 windows appeared").arg(next).arg(steps.size()))&&problem.isEmpty();
-}
-bool press(QWidget *w,const char *name){auto *b=w->findChild<QPushButton*>(name);if(!b||!b->isEnabled())return false;b->click();return true;}
-Step file(const QString &name){return [name](QDialog *d){
-    auto *f=qobject_cast<QFileDialog*>(d);auto *e=f?f->findChild<QLineEdit*>("fileNameEdit"):nullptr;if(!e)return false;
-    e->setText(name);return QMetaObject::invokeMethod(f,"accept",Qt::QueuedConnection);
-};}
-Step answer(QMessageBox::StandardButton which){return [which](QDialog *d){auto *b=qobject_cast<QMessageBox*>(d);if(!b||!b->button(which))return false;b->button(which)->click();return true;};}
-Step choose(const QString &label,const char *button){return [label,button](QDialog *d){
-    auto *list=d->findChild<QListWidget*>("recoveryEntries");if(!list)return false;
-    for(int i=0;i<list->count();++i)if(list->item(i)->text().contains(label)){list->setCurrentRow(i);return press(d,button);}
-    return false;
-};}
-void setX(QDialog *studio,int value){studio->findChild<QSpinBox*>("objectTransform0")->setValue(value);}
-int savedX(const QString &path){Production p;QString error;return loadProduction(path,p,error)&&!p.scenes[0].layers.isEmpty()?p.scenes[0].layers[0].transform.x:-9999;}
-QString state(QDialog *studio){return studio->findChild<QLabel*>("productionRecoveryStatus")->text();}
-bool copied(const QString &s){return QRegularExpression("^Recovery: \\d\\d:\\d\\d:\\d\\d$").match(s).hasMatch();}
-QTimer *copyTimer(QDialog *studio){return studio->findChild<QTimer*>("productionRecoveryTimer");}
-int liveCopies(const QString &root){return int(QDir(root+"/production-recovery").entryList({"*.recovery"},QDir::Files).size());}
-}
-
-void close(QDialog *studio,QMessageBox::StandardButton unsavedAnswer=QMessageBox::NoButton){
-    if(unsavedAnswer==QMessageBox::NoButton)answers([&]{studio->close();},{});
-    else answers([&]{studio->close();},{answer(unsavedAnswer)});
-}
-bool waitForCopy(QDialog *studio){
-    copyTimer(studio)->setInterval(40);
-    return check(until([&]{return copied(state(studio));}),"no automatic copy: "+state(studio));
-}
-bool report(const char *name){
-    if(problem.isEmpty())return true;
-    qCritical()<<name<<"failed:"<<problem;return false;
-}
-// Longest time the interface did not respond from `begin` until `busy` is
-// false. Timing starts first, so work done inside `begin` counts as well.
-qint64 longestPause(const std::function<void()> &begin,const std::function<bool()> &busy){
-    QElapsedTimer gap;gap.start();qint64 worst=0;QTimer beat;
-    QObject::connect(&beat,&QTimer::timeout,&beat,[&]{worst=std::max(worst,gap.restart());});beat.start(5);
-    begin();
-    QElapsedTimer limit;limit.start();
-    while(busy()&&limit.elapsed()<60000)QApplication::processEvents(QEventLoop::WaitForMoreEvents);
-    return std::max(worst,gap.elapsed());
-}
+using namespace StudioChecks;
 
 bool checkProductionRecovery(const ProductionRecoveryHooks &hooks,const QString &folder){
     problem.clear();if(!QDir().mkpath(folder))return false;
@@ -102,7 +26,7 @@ bool checkProductionRecovery(const ProductionRecoveryHooks &hooks,const QString 
         setX(d,12);if(!waitForCopy(d))return false;
         answers([&]{press(d,"productionSave");},{file(show)});
         if(!check(savedX(show)==12&&liveCopies(hooks.root)==0&&state(d)=="Recovery: ready"&&!QDirIterator(backups,{"*.backup"},QDir::Files,QDirIterator::Subdirectories).hasNext(),"first save"))return false;
-        for(int x=13;x<18;++x){setX(d,x);press(d,"productionSave");wait(5);}
+        for(int x=13;x<18;++x){setX(d,x);press(d,"productionSave");if(!settled(d))return false;wait(5);}
         if(!check(savedX(show)==17,"repeated saves"))return false;
         // No room for a backup: the file stays, and Save As is offered.
         timer->setInterval(30000);QDir().rename(backups,backups+"-aside");
@@ -242,4 +166,79 @@ bool checkLargeProductionRecovery(const ProductionRecoveryHooks &hooks,const QSt
         close(d);return true;
     }});
     if(!qEnvironmentVariableIsSet("KEEPBIG"))QFile::remove(path);return report("Large production");
+}
+
+// Times of the work done for an edit, a selection, undo and redo, without the
+// drawing that follows, and the longest pause while saving. The limits are
+// those agreed for 0.9.0-dev16.
+bool checkProductionSpeed(const ProductionRecoveryHooks &hooks,const QString &folder){
+    problem.clear();QDir().mkpath(folder);qApp->setAttribute(Qt::AA_DontUseNativeDialogs,true);
+    // Shared build servers are slower and uneven, so they may allow more.
+    const double allowance=std::max(1.,qEnvironmentVariable("RBSB_SPEED_ALLOWANCE","1").toDouble());
+    const double ActionLimit=30*allowance,PauseLimit=250*allowance;
+    NativeProject art;quint32 seed=1;QString error;QStringList lines;QJsonArray results;
+    const auto build=[&](int scenes,int layers,int textured,const QString &text){
+        setProductionText(art,text);Production p=newProduction(art);const auto first=p.scenes[0].layers[0];p.scenes.clear();
+        for(int s=0;s<scenes;++s){
+            auto scene=newProductionScene(art,QString("Scene %1").arg(s+1));scene.durationMs=1000;
+            for(int k=0;k<layers;++k){
+                auto l=first;l.name=QString("Layer %1").arg(k+1);setProductionText(l.art,QString("%1 %2").arg(text).arg(s*layers+k));
+                l.transform.y=-60+k*20;l.transform.width=l.transform.height=40;
+                // Noise does not compress, so these are the largest images.
+                if(textured-->0)for(auto &texture:l.art.look.textures){
+                    QImage noise(960,940,QImage::Format_RGB32);
+                    for(int y=0;y<noise.height();++y)for(int x=0;x<noise.width();++x){seed=seed*1664525u+1013904223u;noise.setPixel(x,y,0xff000000u|(seed>>8));}
+                    if(!makeSurfaceTexture(noise,"noise",texture,error))check(false,error);
+                    texture.enabled=true;
+                }
+                scene.layers.append(l);
+            }
+            p.scenes.append(scene);
+        }
+        return p;
+    };
+    struct Case{const char *name;int scenes,layers,textured;const char *text;};
+    for(const auto &c:{Case{"1 scene, 1 layer",1,1,0,"RBSB 3D"},Case{"4 scenes, 16 layers, 2 with images",4,4,2,"Brothers"},
+                       Case{"8 scenes, 96 layers, no images",8,12,0,"Production"},Case{"2 scenes, 6 layers, all with images",2,3,6,"RBSB"}}){
+        const auto path=QDir(folder).absoluteFilePath("speed.rbsbshow");QFile::remove(path);
+        if(!saveProduction(path,build(c.scenes,c.layers,c.textured,c.text),error)){qCritical()<<"Speed fixture:"<<error;return false;}
+        const double mib=double(QFileInfo(path).size())/1048576;
+        answers(hooks.openStudio,{[&](QDialog *d){
+            answers([&]{press(d,"productionOpen");},{file(path)});copyTimer(d)->stop();wait(300);
+            auto *x=d->findChild<QSpinBox*>("objectTransform0"),*y=d->findChild<QSpinBox*>("objectTransform1");
+            auto *layers=d->findChild<QListWidget*>("productionLayers");QPushButton *undo=nullptr,*redo=nullptr;
+            for(auto *b:d->findChildren<QPushButton*>()){if(b->text()=="Undo")undo=b;if(b->text()=="Redo")redo=b;}
+            if(!check(x&&y&&layers&&undo&&redo,"controls"))return false;
+            struct Times{double median=0,p95=0,worst=0;};
+            const auto measure=[&](const std::function<void(int)> &act){
+                QVector<double> v;
+                for(int i=0;i<40;++i){QElapsedTimer t;t.start();act(i);v.append(double(t.nsecsElapsed())/1e6);if(i%8==7)wait(40);}
+                std::sort(v.begin(),v.end());return Times{v[20],v[37],v[39]};
+            };
+            QVector<QPair<QString,Times>> actions;
+            actions.append({"edit",measure([&](int i){(i%2?y:x)->setValue(i+1);})});
+            if(layers->count()>1)actions.append({"select",measure([&](int i){layers->setCurrentRow(i%2);})});
+            layers->setCurrentRow(0);
+            actions.append({"undo and redo",measure([&](int i){(i%2?redo:undo)->click();})});
+            wait(400);QElapsedTimer t;t.start();
+            const auto pause=longestPause([&]{press(d,"productionSave");},[&]{return saving(d);});const auto took=t.elapsed();
+            if(!check(!d->windowTitle().endsWith("*")&&savedX(path)==x->value(),"saved content"))return false;
+            QJsonObject result{{"production",c.name},{"MiB",mib},{"saveMs",took},{"longestPauseMs",pause}};
+            auto line=QString("%1 (%2 MiB):").arg(c.name).arg(mib,0,'f',1);
+            for(const auto &[name,v]:actions){
+                line+=QString(" %1 %2/%3/%4 ms;").arg(name).arg(v.median,0,'f',1).arg(v.p95,0,'f',1).arg(v.worst,0,'f',1);
+                result[name]=QJsonObject{{"medianMs",v.median},{"p95Ms",v.p95},{"worstMs",v.worst}};
+            }
+            lines+=line+QString(" save %1 ms, longest pause %2 ms").arg(took).arg(pause);results.append(result);
+            qInfo().noquote()<<"Production speed"<<lines.last();
+            for(const auto &[name,v]:actions)check(v.p95<ActionLimit,QString("%1, %2: 95th percentile %3 ms").arg(c.name,name).arg(v.p95,0,'f',1));
+            check(double(pause)<PauseLimit,QString("%1: the window paused for %2 ms while saving").arg(c.name).arg(pause));
+            close(d);return problem.isEmpty();
+        }});
+        QFile::remove(path);
+        QFile f(QDir(folder).filePath("production-speed.json"));if(f.open(QIODevice::WriteOnly))f.write(QJsonDocument(results).toJson());
+        if(!report("Production speed"))return false;
+    }
+    qInfo()<<"Production speed passed: median/95th percentile/worst of 40; limits"<<ActionLimit<<"ms (95th percentile) and"<<PauseLimit<<"ms.";
+    return true;
 }

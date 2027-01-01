@@ -4,6 +4,34 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev16 — faster Production Studio
+
+Project formats, the layout, rendering and exports are unchanged.
+
+### Changed
+- Editing, selecting layers, Undo and Redo no longer slow down in productions
+  with large images. The Studio compares image fingerprints instead of encoding
+  every image again after each action.
+- Saving runs in the background and the window keeps working. The file gets
+  exactly what was on screen when Save was pressed; later changes stay unsaved.
+  Pressing Save again queues the newer version.
+- New, Open, recovery, export and closing wait for a save, with a short message.
+- Undo keeps 100 steps instead of 20. Quick changes of one control, such as a
+  held arrow, count as one step. If images used only by Undo take more than
+  512 MB of memory, the oldest steps are dropped.
+
+### Added
+- **Playback report…** in Production Studio plays for 10 seconds, then shows how
+  smoothly it ran, with a button to copy the result.
+
+### Fixed
+- The Help page for Production Studio said that automatic recovery was missing.
+
+### Known limits
+- Saving a very large production still takes several seconds, and opening one
+  still pauses the window.
+- Work changed during a save gets its recovery copy when the save ends.
+
 ## 0.9.0-dev15.1 — new name: RBSB 3D Text Maker
 
 The application was called RBSB 3D Maker until 0.9.0-dev15. Entries below keep

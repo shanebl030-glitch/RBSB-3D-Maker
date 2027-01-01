@@ -33,6 +33,35 @@ kill -0 "${pids[1]}"
 test "$(copies)" = 1
 echo "Production recovery after SIGKILL passed beside a second open application."
 
+# Kill the application in the middle of a save: before the previous version is
+# backed up, just before the file is replaced, and just after.
+for stage in backup commit committed; do
+    place="$root/$stage"; mkdir -p "$place"; file="$place/interrupted.rbsbshow"
+    cp "$output/recovered-production.rbsbshow" "$file"
+    before="$(sha256sum < "$file")"
+    RBSB_HOLD_SAVE=$stage "$binary" --recovery-production-interrupt "$place/protection" "$place" &
+    saver=$!; pids+=("$saver")
+    for ((i=0;i<600;i++)); do
+        if [[ -s "$place/ready" ]]; then break; fi
+        kill -0 "$saver" || { echo "Interrupted save fixture stopped early"; exit 1; }
+        sleep 0.1
+    done
+    test -s "$place/ready"
+    kill -KILL "$saver"; status=0; wait "$saver" || status=$?; test "$status" = 137
+    after="$(sha256sum < "$file")"
+    mapfile -t kept < <(find "$place/protection/production-backups" -name '*.backup')
+    if [[ $stage = committed ]]; then [[ "$after" != "$before" ]]; else [[ "$after" = "$before" ]]; fi
+    if [[ $stage = backup ]]; then
+        test "${#kept[@]}" = 0
+    else
+        # The backup holds the previous file exactly, after one header line.
+        test "${#kept[@]}" = 1
+        test "$(tail -n +2 "${kept[0]}" | sha256sum)" = "$before"
+    fi
+    "$binary" --recovery-production-interrupted "$place/protection" "$place"
+done
+echo "Interrupted saves kept a complete file, its backup and the recovery copy."
+
 # A small memory disk, filled completely. Mounting needs administrator rights.
 as_root=()
 [[ "$(id -u)" = 0 ]] || as_root=(sudo -n)

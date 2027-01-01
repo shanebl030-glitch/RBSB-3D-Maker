@@ -134,7 +134,9 @@ bool RecoveryStore::beginSession(QString &error){
 bool RecoveryStore::writeSession(const QByteArray &data,const QString &source,const QString &name,QString &error)const{
     error.clear();
     if(!sessionLock){error="No recovery session is open.";return false;}
-    return format.validate(data,error)&&writeRecord(sessionFile,data,source,name,false,error);
+    if(!format.validate(data,error))return false;
+    format.at("copy");
+    return writeRecord(sessionFile,data,source,name,false,error);
 }
 bool RecoveryStore::clear(QString &error){
     error.clear();bool ok=true;
@@ -224,7 +226,7 @@ bool RecoveryStore::createFile(const QString &path,const QByteArray &data,QStrin
     const auto systemError=[&]{error=QString::fromLocal8Bit(std::strerror(errno));return discard();};
     if(file.write(data)!=data.size()||!file.flush()){error=file.errorString();return discard();}
     if(::fsync(file.handle())!=0)return systemError();
-    file.close();
+    file.close();format.at("commit");
     if(!reserveNames){
         if(beforeCreate)beforeCreate();
         if(::renameat2(AT_FDCWD,from.constData(),AT_FDCWD,to.constData(),RENAME_NOREPLACE)==0)return true;
@@ -245,7 +247,7 @@ bool RecoveryStore::createFile(const QString &path,const QByteArray &data,QStrin
 bool RecoveryStore::saveWithBackup(const QString &path,const NativeProject &project,QString &error){
     return saveBytesWithBackup(path,encodeNativeProject(project),[&](QString &why){return writeNativeProject(path,project,why);},error);
 }
-bool RecoveryStore::saveBytesWithBackup(const QString &path,const QByteArray &current,const std::function<bool(QString &)> &write,QString &error){
+bool RecoveryStore::saveBytesWithBackup(const QString &path,const QByteArray &current,const std::function<bool(QString &)> &write,QString &error)const{
     error.clear();
     if(QFileInfo(path).suffix().compare(format.extension,Qt::CaseInsensitive)!=0){error="Save editable projects with the ."+format.extension+" extension.";return false;}
     if(!format.validate(current,error))return false;
@@ -267,6 +269,7 @@ bool RecoveryStore::saveBytesWithBackup(const QString &path,const QByteArray &cu
         error="Cannot safely back up the previous file: "+error+"\nUse Save As to save under a different name.";return false;
     }
     if(previous==current)return true;
+    format.at("backup");
     const auto backup=QDir(dir).filePath(stamp()+"-"+uuid()+".backup");
     if(!writeRecord(backup,previous,QFileInfo(path).absoluteFilePath(),nativeName(path),true,error)){
         error="Previous version could not be backed up: "+error+"\nUse Save As to save a new file.";return false;
@@ -276,7 +279,9 @@ bool RecoveryStore::saveBytesWithBackup(const QString &path,const QByteArray &cu
     if(!readSavedBytes(path,format.maxBytes,latest,error)||latest!=previous){
         error="The previous file changed during saving. Your artwork is still unsaved; use Save As or try again.";return false;
     }
+    format.at("commit");
     if(!write(error))return false;
+    format.at("committed");
     // Prune only our own timestamped record names, after the native save
     // succeeded. Never delete the previous user project or unrelated files.
     const QRegularExpression ownName("^\\d{8}-\\d{6}-\\d{3}-[a-f0-9-]{36}\\.backup$");

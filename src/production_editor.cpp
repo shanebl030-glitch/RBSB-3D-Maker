@@ -10,18 +10,54 @@
 #include <QWindow>
 #include <QPointer>
 #include <QThread>
+#include <QEventLoop>
 #include <QDebug>
 #include <array>
 #include <functional>
 
 namespace {
+// Shown while an action has to wait for a save. It closes by itself.
+class SavingNotice final:public QDialog {
+public:
+    explicit SavingNotice(QWidget *parent):QDialog(parent,Qt::Dialog|Qt::CustomizeWindowHint|Qt::WindowTitleHint){
+        setObjectName("productionSaving");setWindowTitle("Production Studio");setModal(true);
+        auto *l=new QVBoxLayout(this);l->addWidget(new QLabel("Finishing save…\nYour production is being saved. This window closes by itself."));
+        auto *bar=new QProgressBar;bar->setRange(0,0);l->addWidget(bar);
+    }
+    void reject()override{}
+    void closeEvent(QCloseEvent *e)override{e->ignore();}
+};
+// What playback really achieved since Play was pressed.
+struct PlaybackRecord {
+    QVector<double> gaps,cost; // milliseconds
+    int distinct=0,last=-1;qint64 passed=0;QSize least,most;QElapsedTimer clock,since;
+    void frame(int at,double milliseconds,QSize size){
+        if(!clock.isValid())clock.start();
+        else if(gaps.size()<100000)gaps.append(double(since.nsecsElapsed())/1e6);
+        since.start();passed=clock.elapsed();if(cost.size()<100000)cost.append(milliseconds);
+        if(at!=last)++distinct;
+        last=at;
+        if(least.isEmpty()||size.width()<least.width())least=size;
+        if(size.width()>most.width())most=size;
+    }
+};
 class Studio final:public QDialog {
+    static constexpr int HistorySteps=100;
+    static constexpr qint64 HistoryBytes=512ll*1024*1024; // images held only by Undo
     Production model;
     NativeProject initial;
     ProductionSceneRenderer render;
     QVector<Production> undoStack,redoStack;
-    QByteArray saved;
-    QString path;
+    QByteArray savedState;
+    QString path,graphics;
+    // The first entry is being written, the others wait. Each holds exactly
+    // what was on screen when Save was pressed.
+    struct Save{Production content;QByteArray state;QString file;};
+    QVector<Save> saves;
+    QString saveError;QEventLoop *waiting=nullptr;QTimer failureTimer;
+    // Consecutive changes of one control, such as a held arrow, are one step.
+    const void *gesture=nullptr;QElapsedTimer gestureAge;
+    PlaybackRecord playback;QTimer reportTimer;
     ProductionRecovery recovery;
     QTimer recoveryTimer;
     QLabel *recoveryStatus;
@@ -53,20 +89,30 @@ class Studio final:public QDialog {
         auto *b=new QSpinBox;b->setRange(lo,hi);b->setSuffix(suffix);b->setKeyboardTracking(false);f->addRow(label,b);return b;
     }
     void warn(const QString &error){QMessageBox::warning(this,"Production Studio",error);}
-    void pause(){if(playing)settleTimer.start(120);playing=false;timer.stop();play->setText("Play");}
-    void checkpoint(){
-        ++edits;pause();undoStack.append(model);if(undoStack.size()>20)undoStack.removeFirst();redoStack.clear();
+    void pause(){reportTimer.stop();if(playing)settleTimer.start(120);playing=false;timer.stop();play->setText("Play");}
+    void startPlaying(){
+        if(!whole||frame>=scrub->maximum())frame=0;
+        whole=true;playing=true;play->setText("Pause");playback={};origin=frame;elapsed.restart();timer.start(33);queuePreview();
     }
-    void change(std::function<void()> fn,bool rebuild=false,bool refresh=true){
-        if(syncing||exporting)return;checkpoint();fn();if(rebuild)scene().touch();whole=false;if(refresh)sync();else queuePreview();
+    void endGesture(){gesture=nullptr;}
+    void checkpoint(const void *control){
+        ++edits;pause();redoStack.clear();
+        const bool same=control&&control==gesture&&!undoStack.isEmpty()&&gestureAge.elapsed()<1000;
+        gesture=control;gestureAge.start();
+        if(same)return;
+        undoStack.append(model);trimProductionHistory(undoStack,model,HistorySteps,HistoryBytes);
     }
-    void layerChange(std::function<void(ProductionLayer&)> fn,bool rebuild=false){
+    // `control` groups quick changes of that control into one Undo step.
+    void change(std::function<void()> fn,bool rebuild=false,bool refresh=true,const void *control=nullptr){
+        if(syncing||exporting)return;checkpoint(control);fn();if(rebuild)scene().touch();whole=false;if(refresh)sync();else queuePreview();
+    }
+    void layerChange(std::function<void(ProductionLayer&)> fn,bool rebuild=false,const void *control=nullptr){
         auto *l=layer();if(!l||l->locked)return;
-        change([&]{fn(*layer());},rebuild);
+        change([&]{fn(*layer());},rebuild,true,control);
     }
     void history(bool backwards){
         auto &from=backwards?undoStack:redoStack;auto &to=backwards?redoStack:undoStack;
-        if(from.isEmpty())return;++edits;pause();to.append(model);model=from.takeLast();whole=false;sync();
+        if(from.isEmpty())return;++edits;endGesture();pause();to.append(model);model=from.takeLast();whole=false;sync();
     }
     void queuePreview(){if(!exporting)refreshTimer.start(25);}
     void sync(){
@@ -85,13 +131,18 @@ class Studio final:public QDialog {
         const int values[]={t.x,t.y,t.z,t.width,t.height,t.depth,t.rx,t.ry,t.rz};for(int i=0;i<9;++i)transform[size_t(i)]->setValue(values[i]);
         undo->setEnabled(!undoStack.isEmpty());redo->setEnabled(!redoStack.isEmpty());
         scrub->setRange(0,std::max(0,productionFrameCount(model)-1));frame=qBound(0,frame,scrub->maximum());scrub->setValue(frame);
-        setWindowTitle("Production Studio — "+(!path.isEmpty()?QFileInfo(path).fileName():recoveredName.isEmpty()?QString("Untitled"):recoveredName+" (recovered)")+(dirty()?" *":""));
-        syncing=false;queuePreview();
+        showTitle();syncing=false;queuePreview();
     }
-    bool dirty()const{return unsaved||encodeProduction(model)!=saved;}
+    void showTitle(){setWindowTitle("Production Studio — "+(!path.isEmpty()?QFileInfo(path).fileName():recoveredName.isEmpty()?QString("Untitled"):recoveredName+" (recovered)")+(dirty()?" *":""));}
+    bool dirty()const{return unsaved||productionState(model)!=savedState;}
     QString protectionName()const{return !path.isEmpty()?QFileInfo(path).completeBaseName():recoveredName.isEmpty()?QString("Untitled"):recoveredName;}
     QString protectionSource()const{return path.isEmpty()?recoveredSource:path;}
-    void showProtection(const QString &text,const QString &detail){recoveryStatus->setText("Recovery: "+text);recoveryStatus->setToolTip(detail);}
+    QString protectionText,protectionDetail;
+    void showProtection(const QString &text,const QString &detail){protectionText=text;protectionDetail=detail;showStatus();}
+    void showStatus(){
+        if(saves.isEmpty()){recoveryStatus->setText("Recovery: "+protectionText);recoveryStatus->setToolTip(protectionDetail);}
+        else{recoveryStatus->setText("Saving…");recoveryStatus->setToolTip("Saving "+QFileInfo(saves.first().file).fileName()+". You can keep working; later changes are not part of this save.");}
+    }
     void copyFailed(const QString &error){
         qWarning()<<"Production recovery copy failed:"<<error;
         showProtection("failed",error+"\nSave your production manually. Any previous recovery copy has been kept.");
@@ -103,9 +154,9 @@ class Studio final:public QDialog {
         else{qWarning()<<error;showProtection("cleanup failed",error);}
     }
     void protect(){
-        if(edits==protectedEdits||recovery.busy())return;
+        if(edits==protectedEdits||recovery.busy()||!saves.isEmpty())return;
         const auto at=edits;
-        recovery.start(model,unsaved?QByteArray{}:saved,protectionSource(),protectionName(),this,[this,at](ProductionRecovery::Outcome outcome,const QString &error){
+        recovery.start(model,unsaved?QByteArray{}:savedState,protectionSource(),protectionName(),this,[this,at](ProductionRecovery::Outcome outcome,const QString &error){
             if(outcome==ProductionRecovery::Outcome::Failed){copyFailed(error);return;} // retried at the next interval
             if(outcome==ProductionRecovery::Outcome::Clean){clearProtection();protectedEdits=at;return;}
             protectedEdits=at;copyWritten();
@@ -113,7 +164,7 @@ class Studio final:public QDialog {
     }
     // Everything a replaced document resets: history, selection and recovery.
     void replaceModel(Production next,const QString &file){
-        pause();model=std::move(next);path=file;saved=encodeProduction(model);unsaved=false;recoveredSource.clear();recoveredName.clear();
+        pause();model=std::move(next);path=file;savedState=productionState(model);unsaved=false;endGesture();recoveredSource.clear();recoveredName.clear();
         undoStack.clear();redoStack.clear();selectedScene=selectedLayer=frame=0;whole=false;clearProtection();sync();
     }
     void browseRecovery(){
@@ -138,7 +189,10 @@ class Studio final:public QDialog {
         QElapsedTimer cost;cost.start();
         QString error;const auto image=whole?renderProductionFrame(model,frame,opt,render,error):render(scene(),0,opt,error);
         if(image.isNull()){preview->setPixmap(QPixmap{});preview->setText(error.isEmpty()?"Preview unavailable":error);pause();}
-        else{scaler.rendered(moving,cost.elapsed());PreviewScaler::show(preview,image);}
+        else{
+            scaler.rendered(moving,cost.elapsed());PreviewScaler::show(preview,image);
+            if(playing&&moving)playback.frame(frame,double(cost.nsecsElapsed())/1e6,opt.size);
+        }
         const auto pos=productionPosition(model,frame);frameLabel->setText(whole?QString("Frame %1 / %2 · %3").arg(frame+1).arg(productionFrameCount(model)).arg(model.scenes[pos.first].name):QString("Editing %1 · Fast preview").arg(scene().name));
         status->setText(QString("%1 scenes · %2 layers in scene · %3 s").arg(model.scenes.size()).arg(scene().layers.size()).arg(double(productionFrameCount(model))/model.fps,0,'f',2));
     }
@@ -165,24 +219,100 @@ class Studio final:public QDialog {
         const QFileInfo original(recoveredSource);
         return (recoveredSource.isEmpty()||!original.dir().exists()?QDir::home():original.dir()).filePath(recoveredName+" (recovered).rbsbshow");
     }
+    // Saves in the background. True once the save is under way or not needed.
     bool save(bool choose=false){
-        pause();QString file=path;
+        pause();endGesture();QString file=saves.isEmpty()?path:saves.last().file;
         if(choose||file.isEmpty())file=QFileDialog::getSaveFileName(this,"Save production",suggestedFile(),"RBSB production (*.rbsbshow)");
         if(file.isEmpty())return false;if(!file.endsWith(".rbsbshow",Qt::CaseInsensitive))file+=".rbsbshow";
-        QString error;QApplication::setOverrideCursor(Qt::WaitCursor);
-        const bool ok=recovery.save(file,model,error);QApplication::restoreOverrideCursor();
-        if(!ok){
-            QMessageBox box(QMessageBox::Warning,"Production not saved",error,QMessageBox::Cancel,this);box.setObjectName("productionSaveFailed");
-            auto *other=box.addButton("Save As…",QMessageBox::AcceptRole);other->setObjectName("productionSaveElsewhere");box.setDefaultButton(other);box.exec();
-            return box.clickedButton()==other&&save(true);
+        const Save next{model,productionState(model),file};
+        if(!saves.isEmpty()&&saves.last().file==file){
+            if(saves.last().state==next.state)return true;
+            if(saves.size()>1)saves.removeLast(); // not begun, so the newer one replaces it
         }
-        saved=encodeProduction(model);path=file;unsaved=false;recoveredSource.clear();recoveredName.clear();clearProtection();sync();return true;
+        saves.append(next);if(saves.size()==1)writeNext();
+        return true;
+    }
+    void writeNext(){
+        showStatus();
+        recovery.startSave(saves.first().file,saves.first().content,this,[this](const QString &error){saveFinished(error);});
+    }
+    void saveFinished(const QString &error){
+        const auto done=saves.takeFirst();
+        if(error.isEmpty()){
+            // Later edits stay unsaved: only the saved content is compared.
+            savedState=done.state;path=done.file;unsaved=false;recoveredSource.clear();recoveredName.clear();
+            if(!dirty())clearProtection();
+        }else{
+            qWarning()<<"Production not saved:"<<error;
+            saveError+=(saveError.isEmpty()?"":"\n\n")+error;
+            // Saves of the same file would only fail again.
+            for(int i=int(saves.size())-1;i>=0;--i)if(saves.at(i).file==done.file)saves.removeAt(i);
+        }
+        showTitle();showStatus();
+        if(!saves.isEmpty()){writeNext();return;}
+        // The earlier copy may be older than the file now. Replace it at once.
+        if(dirty()&&error.isEmpty())protectedEdits=edits-1;
+        if(dirty())protect();
+        if(waiting)waiting->quit();
+        else if(!saveError.isEmpty())reportSaveFailure();
+    }
+    // Returns true if the user chose to save somewhere else.
+    bool reportSaveFailure(){
+        const auto *front=QApplication::activeModalWidget();
+        if(saveError.isEmpty())return false;
+        if(!waiting&&(exporting||(front&&front!=this))){failureTimer.start(200);return false;}
+        const auto error=std::exchange(saveError,{});
+        QMessageBox box(QMessageBox::Warning,"Production not saved",error,QMessageBox::Cancel,this);box.setObjectName("productionSaveFailed");
+        auto *other=box.addButton("Save As…",QMessageBox::AcceptRole);other->setObjectName("productionSaveElsewhere");box.setDefaultButton(other);box.exec();
+        return box.clickedButton()==other&&save(true);
+    }
+    // For actions that replace, close or export the production. The window
+    // keeps responding; false means the save failed and the user was told.
+    bool finishSaving(){
+        if(waiting)return false; // another action, such as closing, already waits
+        for(;;){
+            if(!saves.isEmpty()){
+                // Most saves end before a notice could be read.
+                QElapsedTimer t;t.start();QEventLoop loop;waiting=&loop;
+                while(!saves.isEmpty()&&t.elapsed()<250)QApplication::processEvents(QEventLoop::ExcludeUserInputEvents,10);
+                if(!saves.isEmpty()){SavingNotice notice(this);notice.show();while(!saves.isEmpty())loop.exec();notice.hide();}
+                waiting=nullptr;
+            }
+            failureTimer.stop();
+            if(saveError.isEmpty())return true;
+            if(!reportSaveFailure())return false;
+        }
     }
     bool discard(){
-        pause();if(!dirty())return true;
+        pause();if(!finishSaving())return false;
+        if(!dirty())return true;
         switch(QMessageBox::question(this,"Unsaved production","Save changes to this production?",QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save)){
-            case QMessageBox::Save:return save();case QMessageBox::Discard:return true;default:return false;
+            case QMessageBox::Save:return save()&&finishSaving();case QMessageBox::Discard:return true;default:return false;
         }
+    }
+    QString playbackText()const{
+        auto cost=playback.cost,gaps=playback.gaps;std::sort(cost.begin(),cost.end());std::sort(gaps.begin(),gaps.end());
+        const auto at=[](const QVector<double> &v,double part){return v.isEmpty()?0.:v[std::min(int(v.size())-1,int(double(v.size())*part))];};
+        const double seconds=std::max(.001,double(playback.passed)/1000),wanted=std::min(30.,model.fps*speed->value()/100.);
+        int layerCount=0;for(const auto &s:model.scenes)layerCount+=int(s.layers.size());
+        const int late=int(std::count_if(gaps.cbegin(),gaps.cend(),[](double g){return g>50;}));
+        return QString("RBSB 3D Text Maker " RBSB_VERSION " — Production Studio playback report\n%1\n\n").arg(graphics.isEmpty()?"Graphics: not reported":graphics)+
+            QString("Scenes: %1, layers: %2, %3 frames per second, speed %4%\n").arg(model.scenes.size()).arg(layerCount).arg(model.fps).arg(speed->value())+
+            QString("Preview area: %1 × %2 pixels\n\n").arg(PreviewScaler::area(preview).width()).arg(PreviewScaler::area(preview).height())+
+            QString("Measured: %1 seconds\n").arg(seconds,0,'f',1)+
+            QString("Different frames shown: %1 per second (best possible %2)\n").arg(double(playback.distinct)/seconds,0,'f',1).arg(wanted,0,'f',1)+
+            QString("Time to draw a frame: middle %1 ms, 95% within %2 ms, slowest %3 ms\n").arg(at(cost,.5),0,'f',1).arg(at(cost,.95),0,'f',1).arg(at(cost,1),0,'f',1)+
+            QString("Time between frames: middle %1 ms, 95% within %2 ms, longest %3 ms\n").arg(at(gaps,.5),0,'f',1).arg(at(gaps,.95),0,'f',1).arg(at(gaps,1),0,'f',1)+
+            QString("Late frames (over 50 ms): %1 of %2\n").arg(late).arg(gaps.size())+
+            QString("Drawn at: %1 × %2 to %3 × %4 pixels\n\n").arg(playback.least.width()).arg(playback.least.height()).arg(playback.most.width()).arg(playback.most.height())+
+            "The preview shows at most 30 frames per second and may lower its resolution while moving. Exports are not affected.\nCreated By Shane BlackbuRn\n";
+    }
+    void showPlaybackReport(){
+        QDialog d(this);d.setObjectName("playbackReport");d.setWindowTitle("Playback report");d.resize(620,400);
+        auto *l=new QVBoxLayout(&d);auto *text=new QPlainTextEdit(playbackText());text->setReadOnly(true);text->setObjectName("playbackReportText");l->addWidget(text);
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close);auto *copy=buttons->addButton("Copy report",QDialogButtonBox::ActionRole);copy->setObjectName("playbackReportCopy");l->addWidget(buttons);
+        connect(copy,&QPushButton::clicked,&d,[text]{QGuiApplication::clipboard()->setText(text->toPlainText());});
+        connect(buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);d.exec();
     }
     void load(){
         if(!discard())return;const auto name=QFileDialog::getOpenFileName(this,"Open production",path,"RBSB production (*.rbsbshow)");if(name.isEmpty())return;
@@ -221,7 +351,8 @@ class Studio final:public QDialog {
         return writeAnimation(target,settings,options,[&](int i,QString &e){return renderProductionFrame(frozen,i,options.raster,render,e);},progress,error);
     }
     void exportMovie(){
-        pause();refreshTimer.stop();settleTimer.stop();AnimationExportDialog d(this,productionExportSettings(model));if(d.exec()!=Accepted)return;
+        pause();if(!finishSaving())return;
+        refreshTimer.stop();settleTimer.stop();AnimationExportDialog d(this,productionExportSettings(model));if(d.exec()!=Accepted)return;
         auto o=d.options();QString target;
         if(o.format==AnimationFormat::PNGSequence){
             auto folder=QFileDialog::getExistingDirectory(this,"Choose parent folder",QDir::homePath());if(folder.isEmpty())return;
@@ -236,7 +367,7 @@ class Studio final:public QDialog {
         progress.close();exporting=false;if(!ok&&error!="Export cancelled.")warn(error);else if(ok)QMessageBox::information(this,"Export complete","Production exported successfully.");queuePreview();
     }
 public:
-    Studio(QWidget *parent,const NativeProject &source,const ProductionSceneRenderer &renderer,const QString &protectionRoot):QDialog(parent),model(newProduction(source)),initial(source),render(renderer),recovery(protectionRoot),recoveryTimer(this){
+    Studio(QWidget *parent,const NativeProject &source,const ProductionSceneRenderer &renderer,const QString &protectionRoot,const QString &graphicsName={}):QDialog(parent),model(newProduction(source)),initial(source),render(renderer),graphics(graphicsName),recovery(protectionRoot),recoveryTimer(this){
         setWindowTitle("Production Studio");setObjectName("productionStudio");resize(1280,820);setMinimumSize(1040,660);
         auto *root=new QVBoxLayout(this);auto *bar=new QHBoxLayout;root->addLayout(bar);
         button("New",bar,[&]{if(discard())replaceModel(newProduction(initial),{});},"productionNew");
@@ -265,8 +396,9 @@ public:
         auto *center=new QWidget;auto *centerLayout=new QVBoxLayout(center);split->addWidget(center);preview=new QLabel;preview->setObjectName("productionPreview");preview->setAlignment(Qt::AlignCenter);preview->setMinimumSize(400,225);preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);preview->setStyleSheet("background:#080a0d;color:#d8e5e9;border:1px solid #344554;");centerLayout->addWidget(preview,1);
         frameLabel=new QLabel;centerLayout->addWidget(frameLabel);scrub=new QSlider(Qt::Horizontal);scrub->setObjectName("productionScrub");centerLayout->addWidget(scrub);
         auto *transport=new QHBoxLayout;centerLayout->addLayout(transport);button("Restart",transport,[&]{pause();whole=true;frame=0;scrub->setValue(0);queuePreview();},"productionRestart");
-        play=button("Play",transport,[&]{if(playing){pause();return;}if(!whole||frame>=scrub->maximum())frame=0;whole=true;playing=true;play->setText("Pause");origin=frame;elapsed.restart();timer.start(33);queuePreview();},"productionPlay");
-        loop=new QCheckBox("Loop");loop->setChecked(true);transport->addWidget(loop);transport->addStretch();transport->addWidget(new QLabel("Speed"));speed=new QSpinBox;speed->setRange(25,200);speed->setValue(100);speed->setSingleStep(25);speed->setSuffix("%");transport->addWidget(speed);
+        play=button("Play",transport,[&]{if(playing)pause();else startPlaying();},"productionPlay");
+        loop=new QCheckBox("Loop");loop->setChecked(true);transport->addWidget(loop);transport->addStretch();
+        button("Playback report…",transport,[&]{pause();whole=false;startPlaying();reportTimer.start(10000);},"productionPlaybackReport")->setToolTip("Plays the production for 10 seconds, then shows how smoothly it ran. Press Pause to stop.");transport->addWidget(new QLabel("Speed"));speed=new QSpinBox;speed->setRange(25,200);speed->setValue(100);speed->setSingleStep(25);speed->setSuffix("%");transport->addWidget(speed);
         auto *statusRow=new QHBoxLayout;centerLayout->addLayout(statusRow);status=new QLabel;statusRow->addWidget(status);statusRow->addStretch();
         recoveryStatus=new QLabel;recoveryStatus->setObjectName("productionRecoveryStatus");statusRow->addWidget(recoveryStatus);
         auto *scroller=new QScrollArea;scroller->setWidgetResizable(true);scroller->setMinimumWidth(340);scroller->setMaximumWidth(440);scroller->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);split->addWidget(scroller);auto *right=new QWidget;scroller->setWidget(right);auto *rightLayout=new QVBoxLayout(right);
@@ -286,33 +418,35 @@ public:
         button("Colour…",appearance,[&]{if(!layer()||layer()->locked)return;auto &a=layer()->art;auto c=QColorDialog::getColor(a.geometry.design.mode==DesignMode::Text?a.look.front:a.geometry.design.colour,this);if(c.isValid())layerChange([&](auto &l){if(l.art.geometry.design.mode==DesignMode::Text){l.art.look.front=c;for(auto &r:l.art.geometry.runs)r.part.colours[0]=QColor{};}else l.art.geometry.design.colour=c;},true);});
         auto *layerMotion=new QHBoxLayout;of->addRow(layerMotion);button("Motion…",layerMotion,[&]{motion(false,false);},"layerMotion");button("Timeline…",layerMotion,[&]{motion(false,true);},"layerTimeline");
         rightLayout->addStretch();split->setStretchFactor(0,0);split->setStretchFactor(1,1);split->setStretchFactor(2,0);split->setSizes({250,680,350});
-        connect(scenes,&QListWidget::currentRowChanged,this,[&](int i){if(syncing||i<0)return;pause();selectedScene=i;selectedLayer=0;whole=false;sync();});
-        connect(layers,&QListWidget::currentRowChanged,this,[&](int i){if(syncing)return;pause();selectedLayer=i;whole=false;sync();});
+        connect(scenes,&QListWidget::currentRowChanged,this,[&](int i){if(syncing||i<0)return;pause();endGesture();selectedScene=i;selectedLayer=0;whole=false;sync();});
+        connect(layers,&QListWidget::currentRowChanged,this,[&](int i){if(syncing)return;pause();endGesture();selectedLayer=i;whole=false;sync();});
         connect(sceneName,&QLineEdit::editingFinished,this,[&]{auto n=sceneName->text().trimmed();if(!syncing&&!n.isEmpty()&&n!=scene().name)change([&]{scene().name=n;});});
         connect(layerName,&QLineEdit::editingFinished,this,[&]{auto n=layerName->text().trimmed();if(!syncing&&layer()&&!n.isEmpty()&&n!=layer()->name)layerChange([&](auto &l){l.name=n;});});
-        connect(duration,&QSpinBox::valueChanged,this,[&](int v){if(syncing)return;int total=v;for(int i=0;i<model.scenes.size();++i)if(i!=selectedScene)total+=model.scenes[i].durationMs;if(total>ProductionMaxDurationMs){sync();warn("Combined scene duration is limited to 60 seconds.");return;}change([&]{scene().durationMs=v;});});
+        connect(duration,&QSpinBox::valueChanged,this,[&](int v){if(syncing)return;int total=v;for(int i=0;i<model.scenes.size();++i)if(i!=selectedScene)total+=model.scenes[i].durationMs;if(total>ProductionMaxDurationMs){sync();warn("Combined scene duration is limited to 60 seconds.");return;}change([&]{scene().durationMs=v;},false,true,duration);});
         connect(transition,&QComboBox::currentIndexChanged,this,[&](int v){change([&]{scene().transition=SceneTransition(v);if(v&&scene().transitionMs==0)scene().transitionMs=500;});});
-        connect(transitionDuration,&QSpinBox::valueChanged,this,[&](int v){change([&]{scene().transitionMs=v;});});
-        connect(fps,&QSpinBox::valueChanged,this,[&](int v){change([&]{model.fps=v;});});
-        connect(zoom,&QSpinBox::valueChanged,this,[&](int v){change([&]{scene().environment.zoom=v/100.f;});});
-        for(int i=0;i<3;++i)connect(camera[size_t(i)],&QSpinBox::valueChanged,this,[&,i](int v){change([&]{scene().environment.angles[i]=v;});});
+        connect(transitionDuration,&QSpinBox::valueChanged,this,[&](int v){change([&]{scene().transitionMs=v;},false,true,transitionDuration);});
+        connect(fps,&QSpinBox::valueChanged,this,[&](int v){change([&]{model.fps=v;},false,true,fps);});
+        connect(zoom,&QSpinBox::valueChanged,this,[&](int v){change([&]{scene().environment.zoom=v/100.f;},false,true,zoom);});
+        for(int i=0;i<3;++i)connect(camera[size_t(i)],&QSpinBox::valueChanged,this,[&,i](int v){change([&]{scene().environment.angles[i]=v;},false,true,camera[size_t(i)]);});
         connect(shadows,&QCheckBox::toggled,this,[&](bool b){change([&]{scene().environment.lighting.shadows.enabled=b;});});
         connect(reflection,&QCheckBox::toggled,this,[&](bool b){change([&]{scene().environment.lighting.reflection.enabled=b;});});
         connect(ao,&QCheckBox::toggled,this,[&](bool b){change([&]{scene().environment.lighting.occlusion.enabled=b;});});
         connect(visible,&QCheckBox::toggled,this,[&](bool b){if(layer())change([&]{layer()->visible=b;});});
         connect(locked,&QCheckBox::toggled,this,[&](bool b){if(layer())change([&]{layer()->locked=b;});});
-        for(int i=0;i<9;++i)connect(transform[size_t(i)],&QSpinBox::valueChanged,this,[&,i](int v){layerChange([&](auto &l){auto &t=l.transform;int *fields[]={&t.x,&t.y,&t.z,&t.width,&t.height,&t.depth,&t.rx,&t.ry,&t.rz};*fields[i]=v;});});
+        for(int i=0;i<9;++i)connect(transform[size_t(i)],&QSpinBox::valueChanged,this,[&,i](int v){layerChange([&](auto &l){auto &t=l.transform;int *fields[]={&t.x,&t.y,&t.z,&t.width,&t.height,&t.depth,&t.rx,&t.ry,&t.rz};*fields[i]=v;},false,transform[size_t(i)]);});
         connect(scrub,&QSlider::valueChanged,this,[&](int v){if(syncing)return;frame=v;whole=true;if(playing){origin=frame;elapsed.restart();}queuePreview();});
         connect(speed,&QSpinBox::valueChanged,this,[&]{if(playing){origin=frame;elapsed.restart();}});
         connect(&timer,&QTimer::timeout,this,[&]{const qint64 next=origin+elapsed.elapsed()*model.fps*speed->value()/100000;const int count=productionFrameCount(model);
-            if(next>=count&&!loop->isChecked()){frame=count-1;pause();}else frame=int(next%count);
+            if(next>=count&&!loop->isChecked()&&!reportTimer.isActive()){frame=count-1;pause();}else frame=int(next%count);
             {QSignalBlocker block(scrub);scrub->setValue(frame);}display(playing);
         });
         refreshTimer.setSingleShot(true);connect(&refreshTimer,&QTimer::timeout,this,[&]{display(playing||scaler.draftFirst());});
         settleTimer.setSingleShot(true);connect(&settleTimer,&QTimer::timeout,this,[&]{if(!playing)display();});
+        failureTimer.setSingleShot(true);connect(&failureTimer,&QTimer::timeout,this,[&]{reportSaveFailure();});
+        reportTimer.setSingleShot(true);connect(&reportTimer,&QTimer::timeout,this,[&]{pause();showPlaybackReport();});
         preview->installEventFilter(this);
         recoveryTimer.setObjectName("productionRecoveryTimer");connect(&recoveryTimer,&QTimer::timeout,this,[&]{protect();});recoveryTimer.start(30000);
-        saved=encodeProduction(model);clearProtection();sync();
+        savedState=productionState(model);clearProtection();sync();
     }
     // Opens a protection copy as unsaved work. The old crash copy is removed
     // only after this session has written its own.
@@ -320,7 +454,7 @@ public:
         Production p;QString error;std::unique_ptr<QLockFile> claim;
         if(!recovery.read(entry,p,claim,error)){warn("This copy could not be opened: "+error);return false;}
         replaceModel(std::move(p),{});
-        saved.clear();unsaved=true;recoveredSource=entry.source;recoveredName=entry.name;++edits;sync();
+        savedState.clear();unsaved=true;recoveredSource=entry.source;recoveredName=entry.name;++edits;sync();
         if(!recovery.snapshot(model,recoveredSource,recoveredName,error)){
             copyFailed(error);warn("The production is open, but a new recovery copy could not be written. The original copy remains; use Save as now.");return true;
         }
@@ -554,8 +688,8 @@ public:
 };
 }
 void openProductionEditor(QWidget *parent,const NativeProject &source,const ProductionSceneRenderer &renderer,
-                          const QString &protectionRoot,const RecoveryEntry *recovered){
-    Studio d(parent,source,renderer,protectionRoot);
+                          const QString &protectionRoot,const RecoveryEntry *recovered,const QString &graphics){
+    Studio d(parent,source,renderer,protectionRoot,graphics);
     if(!recovered||d.restore(*recovered))d.exec();
 }
 int productionEditorTest(QWidget *parent,const NativeProject &source,const ProductionSceneRenderer &renderer,const QString &folder){

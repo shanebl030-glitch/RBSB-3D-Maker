@@ -194,3 +194,7 @@ The owner approved a single open window: a second launch brings it forward, and 
 ## Approved 0.9.0-dev15.1 new application name
 
 The owner renamed the application from RBSB 3D Maker to RBSB 3D Text Maker and approved the rename as its own build. Names people read change; the package, command, settings file, data folders, file formats, icon and repository do not. Dev15 remains a safe rollback.
+
+## Approved 0.9.0-dev16 Production Studio speed
+
+The owner approved fast editing, background saving, 100 grouped Undo steps with a memory limit, and a playback report, with the save rules agreed with the independent reviewer. File format, layout, rendering and export are unchanged, so dev15.1 remains a safe rollback. Later stages (workspace layout, built-in timeline, direct editing on the preview and the 1.0 candidate) are proposals that each need approval.

@@ -331,6 +331,7 @@ public:
         }
         return r;
     }
+    QString graphicsSummary()const{return QString("Graphics: %1, %2 (OpenGL %3)").arg(glVendor,softwareRenderer?"software rendering (CPU)":glRenderer,glVersion);}
     QString graphicsDiagnostics() const{
         const QString quality=QStringList{"Preview (Fast)","High","Ultra"}.value(int(geometry.quality),"Unknown");
         return QString("RBSB 3D Text Maker " RBSB_VERSION "\n"
@@ -6539,7 +6540,7 @@ private:
     void openProduction(const RecoveryEntry *recovered=nullptr){
         if(!view->ready){QMessageBox::warning(this,"Production Studio","Graphics engine is not ready.");return;}
         animationPanel->pause();
-        openProductionEditor(this,captureProject(),[this](const auto &s,int ms,const auto &o,QString &error){return view->renderProductionScene(s,ms,o,error);},recovery.directory(),recovered);
+        openProductionEditor(this,captureProject(),[this](const auto &s,int ms,const auto &o,QString &error){return view->renderProductionScene(s,ms,o,error);},recovery.directory(),recovered,view->graphicsSummary());
         view->releaseProduction();
     }
     void showGraphicsPreference(){
@@ -7883,7 +7884,7 @@ int main(int argc,char **argv){
     QTemporaryDir temporaryProtection;
     QString protectionRoot;
     for(const auto &arg:args)if(arg=="--smoke"||arg.endsWith("-smoke"))protectionRoot=temporaryProtection.path();
-    for(const char *flag:{"--recovery-production-fixture","--recovery-production-after","--recovery-production-full"})if(args.contains(flag))protectionRoot=args.value(args.indexOf(flag)+1);
+    for(const char *flag:{"--recovery-production-fixture","--recovery-production-after","--recovery-production-full","--recovery-production-interrupt","--recovery-production-interrupted"})if(args.contains(flag))protectionRoot=args.value(args.indexOf(flag)+1);
     if(args.contains("--recovery-crash-fixture"))protectionRoot=args.value(args.indexOf("--recovery-crash-fixture")+1);
     if(args.contains("--recovery-after-crash"))protectionRoot=args.value(args.indexOf("--recovery-after-crash")+1);
     // Give up the place after the window has gone, but before Qt itself.
@@ -7917,6 +7918,10 @@ int main(int argc,char **argv){
     };
     recoveryCheck("--production-recovery-smoke",checkProductionRecovery);
     recoveryCheck("--production-large-smoke",checkLargeProductionRecovery);
+    recoveryCheck("--production-speed-smoke",checkProductionSpeed);
+    recoveryCheck("--production-save-smoke",checkProductionSaving);
+    recoveryCheck("--recovery-production-interrupt",runInterruptedSave);
+    recoveryCheck("--recovery-production-interrupted",checkAfterInterruptedSave);
     recoveryCheck("--recovery-production-fixture",runProductionCrashFixture);
     recoveryCheck("--recovery-production-after",checkProductionAfterCrash);
     recoveryCheck("--recovery-production-full",checkProductionDiskFull);
