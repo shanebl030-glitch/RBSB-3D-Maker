@@ -109,7 +109,8 @@ bool checkProductionSaving(const ProductionRecoveryHooks &hooks,const QString &f
                 if(!notice){w->grab().save(at("finishing-save.png"));w->close();QMetaObject::invokeMethod(w,"reject");}
                 notice=true;if(++beats==15)hold.release();
             });beat.start(20);
-            const bool ok=answers(action,steps);return check(notice&&beats>=15,"no Finishing save notice")&&ok;
+            const bool ok=answers(action,steps);if(beats<15)hold.release(); // never leave the worker held
+            return check(notice&&beats>=15,"no Finishing save notice")&&ok;
         };
         setX(d,70);if(!holdSave(d,"commit"))return false;setX(d,71);
         if(!whileHeld([&]{press(d,"productionNew");},{answer(QMessageBox::Cancel)})||!check(savedX(show)==70&&x(d)==71&&starred(d),"New, then Cancel"))return false;
