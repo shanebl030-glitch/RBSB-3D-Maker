@@ -5,6 +5,8 @@ on:
     paths:
       - src/recovery*
       - src/production*
+      - src/keyframe*
+      - src/timeline*
       - tests/verify_recovery_crash.sh
       - tests/verify_production_recovery.sh
       - docs/help_topics.json
