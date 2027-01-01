@@ -351,7 +351,7 @@ def desktop():
     start(command=["gio", "launch", entry, str(here / "legacy-v4.rbsb3d")], env=env)
     opened("legacy-v4")
     subprocess.run(["xdg-mime", "default", "rbsb-3d-maker.desktop", "application/x-rbsb3d"], env=env, check=True)
-    kind = subprocess.run(["xdg-mime", "query", "filetype", str(here / "legacy-v3.rbsb3d")], env=env, capture_output=True, text=True).stdout
+    kind = subprocess.run(["gio", "info", "-a", "standard::content-type", str(here / "legacy-v3.rbsb3d")], env=env, capture_output=True, text=True).stdout
     check("application/x-rbsb3d" in kind, f"file type: {kind}")
     start(command=["gio", "open", str(here / "legacy-v3.rbsb3d")], env=env)
     opened("legacy-v3")
