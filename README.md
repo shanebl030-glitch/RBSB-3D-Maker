@@ -1,8 +1,8 @@
-# RBSB 3D Maker
+# RBSB 3D Text Maker
 
 **Created By Shane BlackbuRn**
 
-Current development version: 0.9.0-dev15. See [CHANGELOG.md](CHANGELOG.md).
+Current development version: 0.9.0-dev15.1. See [CHANGELOG.md](CHANGELOG.md).
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
@@ -378,3 +378,7 @@ Production Studio makes a background recovery copy every 30 seconds while there 
 ### One window at a time (0.9.0-dev15 development)
 
 An ordinary launch, with or without an `.rbsb3d` file, uses the copy already open for the same user, desktop display and settings folders. The lock is released by the system when a process ends, so a crash leaves nothing to clean up. Requests go through a private socket in the user's runtime folder. Checks, the graphics probe and benchmark workers are exempt. If the runtime folder cannot be used, the application starts normally without this safeguard. It does not replace the save and backup locks. Run `--single-instance-test` and, with xdotool, x11-utils and a window manager, `python3 tests/verify_single_instance.py BINARY FOLDER`.
+
+### Application name (0.9.0-dev15.1 development)
+
+The application was called RBSB 3D Maker until 0.9.0-dev15. Only names people read have changed. The package and command `rbsb-3d-maker`, the settings file, the recovery, backup and preset folders, and the `.rbsb3d`, `.rbsbshow` and `.rbsbanim` formats keep their names, so updates, projects and saved preferences carry on working.

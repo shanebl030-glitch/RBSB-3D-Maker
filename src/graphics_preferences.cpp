@@ -47,6 +47,7 @@ QString preferenceKey(GraphicsPreference p){
     default:return "automatic";
     }
 }
+// The application's former name: renaming this file would lose saved preferences.
 QSettings settings(){return QSettings(QSettings::IniFormat,QSettings::UserScope,"RBSB","RBSB 3D Maker");}
 }
 QString graphicsPreferenceName(GraphicsPreference p){

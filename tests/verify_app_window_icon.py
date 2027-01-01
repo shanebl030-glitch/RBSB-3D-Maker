@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as temp:
             if proc.poll() is not None:
                 raise RuntimeError("Application closed before window verification")
             tree = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
-            match = re.search(r'(0x[0-9a-f]+)\s+"RBSB 3D Maker • Development', tree)
+            match = re.search(r'(0x[0-9a-f]+)\s+"RBSB 3D Text Maker • Development', tree)
             if match:
                 break
             time.sleep(.1)

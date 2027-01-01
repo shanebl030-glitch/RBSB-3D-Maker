@@ -1,8 +1,27 @@
 # Changelog
 
-**RBSB 3D Maker** — Created By Shane BlackbuRn
+**RBSB 3D Text Maker** — Created By Shane BlackbuRn
 
 Development candidates only; none of these is a production release.
+
+## 0.9.0-dev15.1 — new name: RBSB 3D Text Maker
+
+The application was called RBSB 3D Maker until 0.9.0-dev15. Entries below keep
+the name used at the time. Project formats, the layout and the icon are
+unchanged.
+
+### Changed
+- Windows, messages, About, the Help Centre, the Mint menu, the project file
+  description, the installer description and the README use the new name.
+- Copied graphics reports and the line naming the application inside exported
+  STL, PLY, OBJ and 3MF files use it too. The models themselves are unchanged.
+
+### Kept on purpose
+- The package and command are still `rbsb-3d-maker`, so this version replaces
+  the previous one instead of installing beside it.
+- The settings file, recovery copies, backups and animation presets stay where
+  they are. The settings file keeps the former name so that the saved graphics
+  card choice is not lost.
 
 ## 0.9.0-dev15 — one window at a time
 

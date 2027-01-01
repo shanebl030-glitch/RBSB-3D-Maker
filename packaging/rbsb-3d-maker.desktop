@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=RBSB 3D Maker
+Name=RBSB 3D Text Maker
 Comment=Create 3D text and graphics
 Exec=rbsb-3d-maker %f
 Icon=rbsb-3d-maker

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-rbsb3d">
-    <comment>RBSB 3D Maker project</comment>
+    <comment>RBSB 3D Text Maker project</comment>
     <glob pattern="*.rbsb3d"/>
   </mime-type>
 </mime-info>

@@ -10,6 +10,7 @@ source = pathlib.Path(__file__).resolve().parent.parent / "assets" / "icons"
 desktop = root / "share" / "applications" / "rbsb-3d-maker.desktop"
 entry = configparser.ConfigParser(interpolation=None)
 entry.read(desktop, encoding="utf-8")
+assert entry["Desktop Entry"]["Name"] == "RBSB 3D Text Maker"
 assert entry["Desktop Entry"]["Icon"] == "rbsb-3d-maker"
 assert entry["Desktop Entry"]["StartupWMClass"] == "rbsb-3d-maker"
 assert entry["Desktop Entry"]["Exec"] == "rbsb-3d-maker %f"

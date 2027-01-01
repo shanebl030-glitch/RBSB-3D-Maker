@@ -20,7 +20,7 @@ pictures.mkdir(parents=True, exist_ok=True)
 installed = "--installed" in sys.argv
 wm = sys.argv[sys.argv.index("--wm") + 1] if "--wm" in sys.argv else "metacity"
 here = Path(__file__).resolve().parent
-MAIN = "RBSB 3D Maker • Development"
+MAIN = "RBSB 3D Text Maker • Development"
 temp = Path(tempfile.mkdtemp(prefix="rbsb-one-"))
 running = []
 
@@ -304,17 +304,17 @@ def frozen():
     a, _ = first()
     a.send_signal(signal.SIGSTOP)
     b = start(here / "legacy-v4.rbsb3d")
-    until(lambda: windows("RBSB 3D Maker is not responding"), "not responding message", 40)
+    until(lambda: windows("RBSB 3D Text Maker is not responding"), "not responding message", 40)
     shot("not-responding")
     a.send_signal(signal.SIGCONT)
-    message = windows("RBSB 3D Maker is not responding")[0][0]
+    message = windows("RBSB 3D Text Maker is not responding")[0][0]
     focus(message)
     key("Return")  # Try again
     gone(b, "retry reaches the open copy")
     opened("legacy-v4")
     a.send_signal(signal.SIGSTOP)
     b = start()
-    message = until(lambda: windows("RBSB 3D Maker is not responding"), "not responding message", 40)[0][0]
+    message = until(lambda: windows("RBSB 3D Text Maker is not responding"), "not responding message", 40)[0][0]
     focus(message)
     key("Escape")
     until(lambda: b.poll() is not None, "closing the message ends the launch")

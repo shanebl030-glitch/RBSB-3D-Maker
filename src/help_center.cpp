@@ -30,7 +30,7 @@
 
 HelpCenter::HelpCenter(QWidget *parent):QDialog(parent){
     setObjectName("helpCenter");
-    setWindowTitle("RBSB 3D Maker — Help Centre");
+    setWindowTitle("RBSB 3D Text Maker — Help Centre");
     setWindowModality(Qt::NonModal);
     setAttribute(Qt::WA_DeleteOnClose,false);
     resize(1080,720);
@@ -132,7 +132,7 @@ void HelpCenter::rebuild(){
         ?QString("%1 help topics").arg(results)
         :QString("%1 matching topics").arg(results));
     if(!first){
-        browser->setMarkdown(topics.isEmpty()?"# Help unavailable\n\nThe bundled help data could not be loaded. Reinstall RBSB 3D Maker.":"# No matching topics\n\nTry a shorter term such as **SVG**, **3MF**, **texture**, or **animation**. Clear the search to view all topics.");
+        browser->setMarkdown(topics.isEmpty()?"# Help unavailable\n\nThe bundled help data could not be loaded. Reinstall RBSB 3D Text Maker.":"# No matching topics\n\nTry a shorter term such as **SVG**, **3MF**, **texture**, or **animation**. Clear the search to view all topics.");
         updateButtons();return;
     }
     if(!selected)selected=first;

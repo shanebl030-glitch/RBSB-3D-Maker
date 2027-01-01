@@ -195,7 +195,7 @@ void streamSetup(QDataStream &s){s.setByteOrder(QDataStream::LittleEndian);s.set
 void xyz(QDataStream &s,const QVector3D &v){s<<v.x()<<v.y()<<v.z();}
 bool writeStl(const ExportModel &m,const QString &path,QString &error){
     QSaveFile f(path);if(!f.open(QIODevice::WriteOnly)){error=f.errorString();return false;}
-    QByteArray header(80,'\0');header.replace(0,18,"RBSB 3D Maker - mm");f.write(header);
+    auto header=QByteArray("RBSB 3D Text Maker - mm").leftJustified(80,'\0');f.write(header);
     QDataStream s(&f);streamSetup(s);s<<quint32(m.triangles);
     for(const auto &p:m.parts)for(const auto &t:p.faces){
         const auto a=p.vertices[t.v[0]],b=p.vertices[t.v[1]],c=p.vertices[t.v[2]];
@@ -206,7 +206,7 @@ bool writeStl(const ExportModel &m,const QString &path,QString &error){
 bool writePly(const ExportModel &m,const QString &path,QString &error){
     QSaveFile f(path);if(!f.open(QIODevice::WriteOnly)){error=f.errorString();return false;}
     size_t count=0;for(const auto &p:m.parts)count+=p.vertices.size();
-    const auto header=QString("ply\nformat binary_little_endian 1.0\ncomment RBSB 3D Maker coordinates in millimetres\nelement vertex %1\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nelement face %2\nproperty list uchar uint vertex_indices\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n").arg(count).arg(m.triangles).toLatin1();
+    const auto header=QString("ply\nformat binary_little_endian 1.0\ncomment RBSB 3D Text Maker coordinates in millimetres\nelement vertex %1\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nelement face %2\nproperty list uchar uint vertex_indices\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n").arg(count).arg(m.triangles).toLatin1();
     if(f.write(header)!=header.size()){error="PLY header write failed.";return false;}
     QDataStream s(&f);streamSetup(s);
     for(const auto &p:m.parts){
@@ -231,13 +231,13 @@ bool writeObj(const ExportModel &m,const QString &path,QString &error,QString *s
     // Never overwrite a possibly shared existing MTL when replacing an OBJ.
     QFile mat(materialPath);if(!mat.open(QIODevice::WriteOnly|QIODevice::NewOnly)){error=mat.errorString();return false;}
     QTextStream a(&mat);a.setLocale(QLocale::c());a.setRealNumberPrecision(9);
-    a<<"# RBSB 3D Maker base materials\n";
+    a<<"# RBSB 3D Text Maker base materials\n";
     for(size_t i=0;i<m.materials.size();++i){const auto &v=m.materials[i];a<<"newmtl RBSB_"<<i<<"\nKd "<<v.colour.redF()<<' '<<v.colour.greenF()<<' '<<v.colour.blueF()<<"\nKa 0 0 0\nKs "<<v.metallic<<' '<<v.metallic<<' '<<v.metallic<<"\nNs "<<(1-v.roughness)*300<<"\nd 1\nillum 2\n\n";}
     a.flush();const bool materialOk=a.status()==QTextStream::Ok&&mat.flush();mat.close();
     if(!materialOk){QFile::remove(materialPath);error="Material file write failed.";return false;}
     QSaveFile f(path);if(!f.open(QIODevice::WriteOnly)){QFile::remove(materialPath);error=f.errorString();return false;}
     QTextStream s(&f);s.setLocale(QLocale::c());s.setRealNumberPrecision(9);
-    s<<"# RBSB 3D Maker | vertices in millimetres\nmtllib "<<name<<"\n";
+    s<<"# RBSB 3D Text Maker | vertices in millimetres\nmtllib "<<name<<"\n";
     quint64 offset=1,ni=1;
     for(const auto &p:m.parts){
         s<<"o "<<p.name<<'\n';
@@ -279,7 +279,7 @@ bool zipStore(std::vector<ZipEntry> &entries,const QString &path,QString &error)
 bool write3mf(const ExportModel &m,const QString &path,QString &error){
     QByteArray xml;QXmlStreamWriter w(&xml);w.writeStartDocument();
     w.writeStartElement("model");w.writeDefaultNamespace("http://schemas.microsoft.com/3dmanufacturing/core/2015/02");w.writeAttribute("unit","millimeter");w.writeAttribute("xml:lang","en-US");
-    w.writeStartElement("metadata");w.writeAttribute("name","Application");w.writeCharacters("RBSB 3D Maker");w.writeEndElement();
+    w.writeStartElement("metadata");w.writeAttribute("name","Application");w.writeCharacters("RBSB 3D Text Maker");w.writeEndElement();
     w.writeStartElement("resources");w.writeStartElement("basematerials");w.writeAttribute("id","1");
     for(size_t i=0;i<m.materials.size();++i){w.writeEmptyElement("base");w.writeAttribute("name",QString("Surface %1").arg(i+1));w.writeAttribute("displaycolor",colourHex(m.materials[i].colour));}
     w.writeEndElement();

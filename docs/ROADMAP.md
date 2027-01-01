@@ -1,6 +1,6 @@
 # Development roadmap
 
-RBSB 3D Maker — Created By Shane BlackbuRn
+RBSB 3D Text Maker — Created By Shane BlackbuRn
 
 Linux Mint 22 first; Windows later. Original interface, artwork and rendering code. Feature parity is a functional goal, not a commitment to file-format or visual identity.
 
@@ -190,3 +190,7 @@ After trying dev14 the owner asked for one **Animation ▾** toolbar dropdown in
 ## Approved 0.9.0-dev15 one window at a time
 
 The owner approved a single open window: a second launch brings it forward, and a project file opens in it after the usual unsaved-changes question. Two projects can no longer be open side by side.
+
+## Approved 0.9.0-dev15.1 new application name
+
+The owner renamed the application from RBSB 3D Maker to RBSB 3D Text Maker and approved the rename as its own build. Names people read change; the package, command, settings file, data folders, file formats, icon and repository do not. Dev15 remains a safe rollback.

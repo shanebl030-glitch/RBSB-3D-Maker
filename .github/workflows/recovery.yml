@@ -1,7 +1,7 @@
 name: Recovery candidate QA
 on:
   push:
-    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery, dev/dev15-single-window]
+    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery, dev/dev15-single-window, dev/dev15.1-rename]
     paths:
       - src/recovery*
       - src/production*

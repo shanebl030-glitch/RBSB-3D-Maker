@@ -52,6 +52,12 @@ def model3mf(path):
         verts+=v
     return n,bounds(verts),colors,len(objects)
 
+# Each format names the application that wrote it.
+app=b"RBSB 3D Text Maker"
+assert (root/"model.stl").read_bytes()[:80]==(app+b" - mm").ljust(80,b"\0")
+for file in ("model.ply","model.obj"):assert app in (root/file).read_bytes()[:200],file
+with zipfile.ZipFile(root/"model.3mf") as z:assert app in z.read("3D/3dmodel.model")[:600]
+
 count,dims,colors,parts=model3mf(root/"model.3mf")
 assert parts>=2 and "#FF4040FF" in colors and "#BD851DFF" in colors
 assert model3mf(root/"cutout.3mf")[3]==1

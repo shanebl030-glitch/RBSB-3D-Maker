@@ -276,10 +276,10 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
     QJsonParseError parse;const auto doc=QJsonDocument::fromJson(data,&parse);
     if(parse.error!=QJsonParseError::NoError||!doc.isObject()){error="Invalid or damaged RBSB project JSON.";return false;}
     const auto root=doc.object();
-    if(root.value("format").toString()!=FormatId){error="Not an RBSB 3D Maker project.";return false;}
+    if(root.value("format").toString()!=FormatId){error="Not an RBSB 3D Text Maker project.";return false;}
     const auto version=root.value("version");
     if(!version.isDouble()||(version.toDouble()!=1&&version.toDouble()!=2&&version.toDouble()!=3&&version.toDouble()!=4&&version.toDouble()!=5&&version.toDouble()!=6&&version.toDouble()!=7&&version.toDouble()!=8&&version.toDouble()!=9&&version.toDouble()!=10&&version.toDouble()!=11&&version.toDouble()!=12&&version.toDouble()!=13&&version.toDouble()!=14&&version.toDouble()!=15&&version.toDouble()!=16&&version.toDouble()!=17&&version.toDouble()!=18&&version.toDouble()!=FormatVersion)){
-        error="Unsupported RBSB project version. Open it with a compatible version of RBSB 3D Maker.";return false;
+        error="Unsupported RBSB project version. Open it with a compatible version of RBSB 3D Text Maker.";return false;
     }
     Reader r;NativeProject p;
     const bool legacy=version.toInt()==1;

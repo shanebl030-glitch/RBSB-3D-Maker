@@ -333,7 +333,7 @@ public:
     }
     QString graphicsDiagnostics() const{
         const QString quality=QStringList{"Preview (Fast)","High","Ultra"}.value(int(geometry.quality),"Unknown");
-        return QString("RBSB 3D Maker " RBSB_VERSION "\n"
+        return QString("RBSB 3D Text Maker " RBSB_VERSION "\n"
                        "Graphics status: %1\nVendor: %2\nRenderer: %3\nOpenGL: %4\n"
                        "Shading language: %5\nRendering path: %6\n"
                        "Maximum texture size: %7 px\nMaximum renderbuffer size: %8 px\n"
@@ -2152,7 +2152,7 @@ class Window final : public QMainWindow {
 public:
     Viewport *view;
     explicit Window(const QString &protectionRoot={}) : recovery(protectionRoot) {
-        setWindowTitle("RBSB 3D Maker • Development " RBSB_VERSION "");
+        setWindowTitle("RBSB 3D Text Maker • Development " RBSB_VERSION "");
         resize(1280,800);
         setMinimumSize(760,460);
         setDockNestingEnabled(false);
@@ -2169,7 +2169,7 @@ public:
         open->setShortcut(QKeySequence::Open);
         connect(open,&QAction::triggered,this,[this]{
             const auto path=QFileDialog::getOpenFileName(this,"Open RBSB project",projectPath,
-                "RBSB 3D Maker projects (*.rbsb3d)");
+                "RBSB 3D Text Maker projects (*.rbsb3d)");
             if(!path.isEmpty())openNative(path,true);
         });
         auto *save=file->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),"Save project");
@@ -2245,8 +2245,8 @@ public:
         connect(benchmark,&QAction::triggered,this,[this]{showGraphicsBenchmark();});
         auto *advancedBenchmark=help->addAction("Advanced graphics benchmark…");advancedBenchmark->setObjectName("advancedGraphicsBenchmarkAction");
         connect(advancedBenchmark,&QAction::triggered,this,[this]{showAdvancedGraphicsBenchmark();});
-        help->addSeparator();auto *about=help->addAction("About RBSB 3D Maker");about->setObjectName("aboutAction");
-        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"About RBSB 3D Maker",QString("<h3>RBSB 3D Maker</h3><p>Version %1 (development preview)</p><p>Original offline 3D typography editor for Linux Mint.</p><p><b>%2</b></p>").arg(AppVersion,CreatorCredit));});
+        help->addSeparator();auto *about=help->addAction("About RBSB 3D Text Maker");about->setObjectName("aboutAction");
+        connect(about,&QAction::triggered,this,[this]{QMessageBox::about(this,"About RBSB 3D Text Maker",QString("<h3>RBSB 3D Text Maker</h3><p>Version %1 (development preview)</p><p>Original offline 3D typography editor for Linux Mint.</p><p><b>%2</b></p>").arg(AppVersion,CreatorCredit));});
 
         commands=new QToolBar("Workspace");commands->setObjectName("workspaceToolbar");commands->setMovable(false);
         commands->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);commands->setIconSize(QSize(19,19));
@@ -4843,11 +4843,13 @@ public:
         });
         about->trigger();
         if(!shown.contains(credit)||!shown.contains(QString("Version ")+AppVersion))return fail("About window: "+shown);
+        const QString name="RBSB 3D Text Maker";
+        if(!shown.contains(name)||about->text()!="About "+name||!windowTitle().startsWith(name+" • "))return fail("application name: "+windowTitle());
         if(!picture.save(QDir(folder).filePath("about.png")))return fail("About capture");
         HelpCenter help;help.openTopic("about");help.show();QApplication::processEvents();
         auto *footer=help.findChild<QLabel*>("creatorCredit");
         const auto article=help.findChild<QTextBrowser*>()->toPlainText();
-        if(!footer||footer->text()!=credit||!article.contains(credit)||!article.contains(AppVersion))return fail("Help Centre credit or version");
+        if(!footer||footer->text()!=credit||!article.contains(credit)||!article.contains(AppVersion)||!article.contains(name)||!help.windowTitle().startsWith(name))return fail("Help Centre credit, name or version");
         if(!help.grab().save(QDir(folder).filePath("help-about.png")))return fail("Help capture");
         help.close();
         // Every heading must paint as tall as the same text drawn freely, and
@@ -6571,7 +6573,7 @@ private:
                 QMessageBox::warning(&dialog,"Graphics preference","Could not save the local graphics preference.");return;
             }
             dialog.accept();
-            statusBar()->showMessage("Graphics preference saved. It applies the next time you open RBSB 3D Maker.",8000);
+            statusBar()->showMessage("Graphics preference saved. It applies the next time you open RBSB 3D Text Maker.",8000);
         });
         dialog.exec();
     }
@@ -6615,7 +6617,7 @@ private:
     }
     QString benchmarkReport(const BenchmarkResult &r)const{
         const auto total=r.firstMs+r.warmMs;
-        return QString("RBSB 3D Maker " RBSB_VERSION " — Graphics benchmark v1\n"
+        return QString("RBSB 3D Text Maker " RBSB_VERSION " — Graphics benchmark v1\n"
                        "Active renderer: %1\nFixture: 960 × 540, High mesh, anti-aliasing, shadows, reflection, AO\n"
                        "Frames: %2 of 8\nFirst frame (including mesh): %3 ms\n"
                        "Warm frames: %4 ms\nTotal render time: %5 ms\n"
@@ -6710,7 +6712,7 @@ private:
                 if(!saveGraphicsRecommendation(rec.preference,high,low,winner.value("renderer").toString(),winner.value("driver").toString())){
                     QMessageBox::warning(&resultDialog,"Graphics preference","Could not save benchmark recommendation.");return;
                 }
-                apply->setEnabled(false);text->append("\nRecommendation saved. Close and reopen RBSB 3D Maker to apply Automatic selection.");
+                apply->setEnabled(false);text->append("\nRecommendation saved. Close and reopen RBSB 3D Text Maker to apply Automatic selection.");
             });
         }
         connect(actions,&QDialogButtonBox::rejected,&resultDialog,&QDialog::reject);resultLayout->addWidget(actions);resultDialog.exec();
@@ -6850,7 +6852,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;recoveredSource=source;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+(recovered?" (recovered)":" (imported)")):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Maker • Development " RBSB_VERSION " — "+display+"[*]");
+        setWindowTitle("RBSB 3D Text Maker • Development " RBSB_VERSION " — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -6906,7 +6908,7 @@ private:
     bool saveProject(bool saveAs){
         if(!saveAs&&!projectPath.isEmpty())return saveNativeTo(projectPath,true);
         QFileDialog dialog(this,"Save editable project",projectPath.isEmpty()?QDir::homePath():QFileInfo(projectPath).absolutePath(),
-                           "RBSB 3D Maker projects (*.rbsb3d)");
+                           "RBSB 3D Text Maker projects (*.rbsb3d)");
         dialog.setAcceptMode(QFileDialog::AcceptSave);dialog.setFileMode(QFileDialog::AnyFile);dialog.setDefaultSuffix("rbsb3d");
         const auto suggested=!projectPath.isEmpty()?QFileInfo(projectPath).fileName():
             (importName.isEmpty()?QString("Artwork"):importName)+".rbsb3d";
@@ -7819,7 +7821,7 @@ static int appIconTest(){
 static int reportNotResponding(int argc,char **argv){
     {
         QApplication app(argc,argv);QGuiApplication::setDesktopFileName("rbsb-3d-maker");QApplication::setWindowIcon(brandedAppIcon());
-        QMessageBox box(QMessageBox::Warning,"RBSB 3D Maker is not responding","RBSB 3D Maker is already open, but it is not answering.");
+        QMessageBox box(QMessageBox::Warning,"RBSB 3D Text Maker is not responding","RBSB 3D Text Maker is already open, but it is not answering.");
         box.setInformativeText("It may still be starting or finishing a long task, so wait a moment and try again. If it stays frozen, end it with System Monitor and start it again. Unsaved work is then offered from its last recovery copy, when there is one.");
         auto *again=box.addButton("Try again",QMessageBox::AcceptRole);box.addButton(QMessageBox::Close);box.setDefaultButton(again);box.exec();
         if(box.clickedButton()!=again)return 5;
