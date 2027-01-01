@@ -301,6 +301,29 @@ static bool checkKeyframes(const ProductionRecoveryHooks &hooks,const QString &f
             if(!done(QString("every action during playback%1").arg(full?"":", with an empty last scene")))return false;
         }
 
+        // While playing only the marker is drawn again. What is on screen must be
+        // the same as a complete drawing, wherever the marker has been.
+        {
+            auto q=production(10,{2000,1000},1);q.scenes[0].layers[0].art.animation=timeline(1000,10,true,{track(TrackTarget::Artwork,0,{at(0),at(500),at(1000)}),track(TrackTarget::Word,0,{at(200)})});
+            if(!k.open(q))return false;k.loop->setChecked(true);k.click(k.canvas->keyAt(0,500));
+            // Painted over what was there before, as a window on the screen is.
+            struct Screen final:QObject {TrackCanvas *c;QImage kept;qint64 pixels=0;int times=0;bool busy=false;
+                bool eventFilter(QObject *,QEvent *e)override{
+                    if(busy||e->type()!=QEvent::Paint)return false;busy=true;const auto region=static_cast<QPaintEvent*>(e)->region();
+                    for(const auto &r:region){QPixmap part(r.size());c->render(&part,{},r,QWidget::DrawWindowBackground);QPainter p(&kept);p.drawPixmap(r.topLeft(),part);pixels+=qint64(r.width())*r.height();}
+                    ++times;busy=false;return false;
+                }} screen;
+            const auto whole=[&]{QPixmap m(k.canvas->size());screen.busy=true;k.canvas->render(&m,{},k.canvas->rect(),QWidget::DrawWindowBackground);screen.busy=false;return m.toImage().convertToFormat(QImage::Format_RGB32);};
+            wait(500);screen.c=k.canvas;screen.kept=whole();k.canvas->installEventFilter(&screen);k.scrub->setValue(0);QApplication::processEvents();
+            screen.pixels=0;screen.times=0;k.play->click();
+            bool same=true;for(int i=0;i<25&&same;++i){wait(70);QApplication::sendPostedEvents(d,QEvent::UpdateRequest);same=screen.kept==whole();}
+            const double share=double(screen.pixels)/std::max(1,screen.times)/(double(k.canvas->width())*k.canvas->height());
+            k.play->click();k.canvas->removeEventFilter(&screen);
+            if(!same){screen.kept.save(path("kept.png"));whole().save(path("whole.png"));}
+            if(!check(same,"the marker left something behind")||!check(screen.times>10&&share<.1,QString("%1 drawings of %2 of the panel while playing").arg(screen.times).arg(share)))return false;
+        }
+        if(!done("only the time marker is drawn during playback"))return false;
+
         // If the production changes behind a window or a drag, nothing is guessed.
         {
             auto q=production(10,{1000,1000},2);const auto keys=timeline(1000,10,false,{track(TrackTarget::Artwork,0,{at(0),at(500),at(1000)})});for(auto &s:q.scenes)for(auto &l:s.layers)l.art.animation=keys;

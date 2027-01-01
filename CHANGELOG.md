@@ -15,6 +15,10 @@ Development candidates only; none of these is a production release.
 - **Light colour** and **Insert motion** in the Keyframes panel change nothing
   if another key or track was selected while their window was open.
 
+### Changed
+- While a production plays, the open Keyframes panel draws only its time marker
+  again, not the whole panel.
+
 ### Tests
 - The preview with its layer deleted, or an empty scene selected, behind it.
 - Exported frames of the same edits made in the panel and the Timeline window.

@@ -30,7 +30,12 @@ int TrackCanvas::trackWidth()const{return std::max(1,width()-nameWidth-RightPad)
 int TrackCanvas::xpos(double time)const{return nameWidth+qRound(time*trackWidth()/1000./span());}
 double TrackCanvas::timeAt(int x)const{return std::clamp((x-nameWidth)*1000./trackWidth(),0.,1000.)*span();}
 void TrackCanvas::refresh(int track,int key,double position){
-    selectedTrack=track;selectedKey=key;playhead=position;setMinimumHeight(header+row*int(settings.tracks.size())+3);update();
+    const bool marker=panel&&track==selectedTrack&&key==selectedKey;const double before=playhead;
+    selectedTrack=track;selectedKey=key;playhead=position;setMinimumHeight(header+row*int(settings.tracks.size())+3);
+    if(!marker){update();return;}
+    // While a production plays only the marker moves. After other changes the
+    // panel asks for a full update itself.
+    if(before!=position)for(const double at:{before,position})if(at>=0)update(QRect(xpos(at)-3,0,7,height()));
 }
 void TrackCanvas::setScene(const Scene &s){scene=s;update();}
 void TrackCanvas::showTrack(int track){
