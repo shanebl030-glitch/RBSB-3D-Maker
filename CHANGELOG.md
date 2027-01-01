@@ -30,6 +30,8 @@ Project files, rendering and exports are unchanged.
 ### Known limits
 - Keyframes still open in their own window, and objects are moved with numbers,
   not on the preview.
+- The larger picture takes longer to draw. On software graphics, playback showed
+  about one late frame in 1,200; at the former picture size it was unchanged.
 - A window at the smallest size needs a screen of at least 2080 × 1320 pixels at
   200% scaling.
 

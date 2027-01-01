@@ -122,11 +122,12 @@ class Studio final:public QDialog {
         pause();if(productionSceneAt(model,frame)!=selectedScene){frame=productionSceneFrame(model,selectedScene);sync();}
     }
     void selectScene(int i){endGesture();pause();selectedScene=i;selectedLayer=0;frame=productionSceneFrame(model,i);sync();}
+    static QString number(qsizetype n,const char *what){return QString("%1 %2%3").arg(n).arg(what,n==1?"":"s");}
     void showPosition(){
         const int at=productionSceneAt(model,frame);const double length=model.scenes[at].durationMs;
         scenes->setPosition(at,qBound(0.,productionSceneTime(model,frame)/length,1.),playing);
         timeLabel->setText(QString("%1 / %2 s").arg(double(frame)/model.fps,0,'f',2).arg(double(productionFrameCount(model))/model.fps,0,'f',2));
-        status->setText(QString("%1 scenes · %2 layers in scene · frame %3 of %4").arg(model.scenes.size()).arg(scene().layers.size()).arg(frame+1).arg(productionFrameCount(model)));
+        status->setText(QString("%1 · %2 in scene · frame %3 of %4").arg(number(model.scenes.size(),"scene"),number(scene().layers.size(),"layer")).arg(frame+1).arg(productionFrameCount(model)));
     }
     void startPlaying(){
         if(frame>=scrub->maximum())frame=0;
@@ -175,7 +176,7 @@ class Studio final:public QDialog {
             const auto &c=model.scenes[i];const bool last=i+1==model.scenes.size();QString next;const char *shortNames[]={"Cut","Crossfade","Black","Slide"};
             const auto after=last?QString():transition->itemText(int(c.transition));
             if(!last)next=QString(shortNames[int(c.transition)])+(c.transition==SceneTransition::Cut?QString():QString(" %1 s").arg(c.transitionMs/1000.,0,'g',3));
-            scenes->setScene(i,c.name,QString("%1 s · %2 %3").arg(c.durationMs/1000.,0,'g',4).arg(c.layers.size()).arg(c.layers.size()==1?"layer":"layers"),next,after,c.durationMs);
+            scenes->setScene(i,c.name,QString("%1 s · %2").arg(c.durationMs/1000.,0,'g',4).arg(number(c.layers.size(),"layer")),next,after,c.durationMs);
         }
         scenes->finish();scenes->setCurrentRow(selectedScene);scenes->scrollToItem(scenes->item(selectedScene));
         rows(layers,s.layers.size());for(int i=0;i<s.layers.size();++i)layers->setLayer(i,s.layers[i].name,s.layers[i].visible,s.layers[i].locked);

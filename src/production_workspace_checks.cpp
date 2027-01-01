@@ -7,11 +7,12 @@ extern Q_GUI_EXPORT bool qt_sendShortcutOverrideEvent(QObject *o,ulong timestamp
 
 namespace {
 void key(QWidget *w,int k,Qt::KeyboardModifiers mods=Qt::NoModifier,const QString &text={}){
-    // Shortcuts need an active window, which a bare test screen has no window
-    // manager to give.
-    if(!w->isActiveWindow())QApplication::setActiveWindow(w->window());
-    w->setFocus(Qt::OtherFocusReason);QApplication::processEvents();
-    check(QApplication::focusWidget()==w,"no keyboard focus for "+w->objectName());
+    // Shortcuts need an active window. A bare test screen has no window manager
+    // to give one, and a closing dialog can take the activation away again.
+    check(until([&]{
+        if(!w->isActiveWindow())QApplication::setActiveWindow(w->window());
+        w->setFocus(Qt::OtherFocusReason);QApplication::processEvents();return QApplication::focusWidget()==w;
+    },5000),"no keyboard focus for "+w->objectName());
     if(qt_sendShortcutOverrideEvent(w,0,k,mods,text,false,1))return;
     auto *to=QApplication::focusWidget()?QApplication::focusWidget():w;
     QKeyEvent down(QEvent::KeyPress,k,mods,text),up(QEvent::KeyRelease,k,mods,text);
@@ -134,14 +135,14 @@ bool checkStudioWorkspace(const ProductionRecoveryHooks &hooks,const QString &fo
         key(layers,Qt::Key_D,Qt::ControlModifier);if(!check(layers->count()==4&&names(layers).value(1)=="One layer 1 copy","Ctrl+D on a layer"))return false;
         key(layers,Qt::Key_Delete);if(!check(layers->count()==3,"Delete on a layer"))return false;
         d->findChild<QToolButton*>("sectionLayer")->setChecked(false);
-        key(layers,Qt::Key_F2);if(!check(name->isVisible()&&QApplication::focusWidget()==name&&name->selectedText()==name->text(),"F2 on a layer"))return false;
+        key(layers,Qt::Key_F2);if(!check(name->isVisible()&&d->focusWidget()==name&&name->selectedText()==name->text(),"F2 on a layer"))return false;
         before=steps();name->deselect();name->setCursorPosition(0);key(name,Qt::Key_Delete);if(!check(layers->count()==3&&steps()==before,"Delete while typing a name removed a layer"))return false;
         name->setText("Renamed");key(name,Qt::Key_Return);if(!check(names(layers).contains("Renamed")&&d->isVisible(),"rename"))return false;
         scenes->setCurrentRow(0);key(scenes,Qt::Key_Right,Qt::AltModifier);if(!check(names(scenes)==QStringList({"Two","One","Three"})&&scenes->currentRow()==1,"Alt+Right"))return false;
         key(scenes,Qt::Key_Left,Qt::AltModifier);if(!check(names(scenes)==QStringList({"One","Two","Three"}),"Alt+Left"))return false;
         key(scenes,Qt::Key_D,Qt::ControlModifier);if(!check(scenes->count()==4&&layers->count()==3,"Ctrl+D on a scene"))return false;
         key(scenes,Qt::Key_Delete);if(!check(scenes->count()==3,"Delete on a scene"))return false;
-        key(scenes,Qt::Key_F2);if(!check(QApplication::focusWidget()==sceneName,"F2 on a scene"))return false;
+        key(scenes,Qt::Key_F2);if(!check(d->focusWidget()==sceneName,"F2 on a scene"))return false;
         if(!open(file3))return false;
         drag(scenes,0,1,true);if(!check(names(scenes)==QStringList({"Two","One","Three"})&&scenes->currentRow()==1&&steps()==1,"drag a scene: "+names(scenes).join(", ")))return false;
         undo->click();if(!check(names(scenes)==QStringList({"One","Two","Three"})&&scenes->currentRow()==0,"undo of a moved scene keeps it selected"))return false;

@@ -24,7 +24,7 @@ void drawLock(QPainter &p,QPoint at,bool closed){
     QPainterPath bow;bow.moveTo(-3,-1);bow.lineTo(-3,-4);bow.arcTo(QRectF(-3,-7,6,6),180,-180);if(closed)bow.lineTo(3,-1);
     p.drawPath(bow);p.restore();
 }
-QColor faded(const QColor &c){auto f=c;f.setAlphaF(.45f);return f;}
+QColor faded(const QColor &c,bool selected=false){auto f=c;f.setAlphaF(selected?.65f:.45f);return f;}
 class LayerDelegate final:public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
@@ -35,9 +35,9 @@ public:
         if(selected)p->fillRect(o.rect,o.palette.highlight());
         else if(o.state&QStyle::State_MouseOver)p->fillRect(o.rect,o.palette.alternateBase());
         const auto colour=o.palette.color(selected?QPalette::HighlightedText:QPalette::Text);const int y=o.rect.center().y();
-        p->setPen(QPen(visible?colour:faded(colour),1.5));drawEye(*p,{o.rect.left()+IconWidth/2,y},visible);
-        p->setPen(QPen(locked?colour:faded(colour),1.5));drawLock(*p,{o.rect.right()-IconWidth/2,y},locked);
-        const auto text=o.rect.adjusted(IconWidth,0,-IconWidth,0);p->setPen(visible?colour:faded(colour));p->setFont(o.font);
+        p->setPen(QPen(visible?colour:faded(colour,selected),1.5));drawEye(*p,{o.rect.left()+IconWidth/2,y},visible);
+        p->setPen(QPen(locked?colour:faded(colour,selected),1.5));drawLock(*p,{o.rect.right()-IconWidth/2,y},locked);
+        const auto text=o.rect.adjusted(IconWidth,0,-IconWidth,0);p->setPen(visible?colour:faded(colour,selected));p->setFont(o.font);
         p->drawText(text,Qt::AlignVCenter|Qt::AlignLeft,o.fontMetrics.elidedText(i.data(ReorderList::Name).toString(),Qt::ElideRight,text.width()));
         p->restore();
     }
@@ -154,9 +154,13 @@ void SceneStrip::setScene(int row,const QString &name,const QString &detail,cons
 }
 void SceneStrip::setPosition(int row,double part,bool isPlaying){
     if(row==shownRow&&qFuzzyCompare(1+part,1+shownPart)&&isPlaying==playing)return;
-    const bool other=playing&&row!=shownRow;shownRow=row;shownPart=part;playing=isPlaying;
+    // During playback this runs for every frame, so only the cards that change
+    // are drawn again.
+    const bool other=playing&&row!=shownRow,all=isPlaying!=playing;const int before=shownRow;
+    shownRow=row;shownPart=part;playing=isPlaying;
     if(other&&row>=0&&row<count())scrollToItem(item(row));
-    viewport()->update();
+    if(all){viewport()->update();return;}
+    for(const int i:{before,row})if(i>=0&&i<count())viewport()->update(visualItemRect(item(i)));
 }
 void SceneStrip::arrange(){
     auto smallFont=font();smallFont.setPointSizeF(smallFont.pointSizeF()*.88);const QFontMetrics small(smallFont);
