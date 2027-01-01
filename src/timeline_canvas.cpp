@@ -57,12 +57,13 @@ void TrackCanvas::paintRuler(QPainter &p)const{
         p.setPen(QColor("#a8bac9"));p.drawText(QRect(x-30,y,60,header-4),Qt::AlignCenter,QString::number(i*step,'f',step<1?1:0));
     }
 }
-void TrackCanvas::paintEvent(QPaintEvent *){
+void TrackCanvas::paintEvent(QPaintEvent *e){
     QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.fillRect(rect(),QColor("#101924"));
     if(!panel)paintRuler(p);
     const double repeats=panel&&settings.loop?span():1;
     for(int i=0;i<settings.tracks.size();++i){
         const auto &t=settings.tracks[i];const int y=top(i);
+        if(!e->rect().intersects(QRect(0,y,width(),row)))continue; // scrolled out of view
         p.fillRect(0,y,nameWidth,row,i==selectedTrack?QColor("#244b59"):QColor(i%2?"#1a2633":"#202e3c"));
         if(i==selectedTrack)p.fillRect(nameWidth,y,trackWidth(),row,QColor(49,122,143,40));
         p.setPen(t.enabled?QColor("#e2ecf5"):QColor("#7a8792"));const int mid=y+row/2;int left=10;
