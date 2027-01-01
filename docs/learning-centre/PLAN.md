@@ -2,7 +2,7 @@
 
 **Created By Shane BlackbuRn**
 
-Status: proposal for Shane and James to review. Nothing here has been built. Based on 0.9.0-dev18.1.
+Status: proposal. James has reviewed it and supports stage 1 with the safeguards now included. Nothing here has been built, and it needs Shane's approval. Based on 0.9.0-dev18.1.
 
 ## The idea
 The app gets short guided lessons. Each one opens a practice copy of the app, points at the real buttons, and waits for you to do each step yourself. Your own artwork and productions are never opened in a lesson.
@@ -46,7 +46,8 @@ The card explains what happened and how to put it right. Nothing is marked wrong
 ## How a lesson behaves
 - **Next** becomes available when the result is right, however you got there: button, menu or keyboard. It never moves on by itself, so there is time to read.
 - **Back** returns to the start of the step before.
-- **Do it for me** is the Skip button. It completes the step, so later steps still work.
+- If you undo a finished step, **Next** switches off again.
+- **Do it for me** is the Skip button. It says what it is about to do, does it, and shows the result, so later steps still work. A lesson finished this way is marked **Finished with help**.
 - **⋯** holds Restart lesson, Read the Help article and Leave lesson.
 - Leaving keeps your place. **Continue** starts a fresh practice copy at the same step.
 - The card moves into any window the lesson opens, such as a colour window, because the window behind cannot be used then.
@@ -81,12 +82,16 @@ Times are estimates until real people have tried them.
 
 - It starts with a built-in example and is never told about your open project.
 - It has its own temporary folder for recovery copies, settings, saves and exports.
-- New, Open, Import, Save As and Recovery are switched off in it, so it cannot open or replace your files. Save and Export go to the practice folder without asking for a place.
+- New, Open, Import, Save As and Recovery are blocked in it, by every route and not only in the menus. Save and Export go to the practice folder without asking for a place.
+- There is never more than one practice window, and a lesson cannot start another.
 - Your main window stays open and unchanged, including unsaved work. Double-clicking a project still opens it there, never in the practice window.
 - If the practice window crashes, your main window keeps running and says your work is not affected.
-- Closing the practice window deletes its folder. Anything left by a crash is removed at the next start, and only if it carries the practice marker.
+- Closing the practice window deletes its folder. Anything left by a crash is removed at the next start, but only after checking that it is a practice folder, that it is yours, and that no practice window is still using it.
+- If your main window closes or crashes, the practice window closes too.
 
 **This is an exception to "one window at a time" (dev15)**, which exists so two projects are not open side by side. The practice window holds no project of yours and is clearly named. It uses extra memory and graphics memory while open, which stage 1 will measure.
+
+**What this protection is:** the app itself refuses to touch your files. It is not a locked-down sandbox made by the operating system, and graphics drivers and the desktop may still write their own caches.
 
 ## Approaches considered
 | | Good | Not so good |
@@ -108,6 +113,10 @@ Times are estimates until real people have tried them.
 - `Window` already accepts its own protection folder. Practice mode adds its own settings path and a start option handled like the other helper processes, outside the single-window lock.
 - The practice process reports progress to the main window over its output, as the benchmark does. Only the main window writes the real settings.
 - The card and outline are ordinary child widgets. The outline ignores the mouse. Neither is drawn into exports.
+- **File access:** refuse in the handlers, not only by hiding menu entries. Cover shortcuts, files opened from the desktop, drag and drop, pasted files and links, recent files, importers, texture and artwork pickers, recovery, Save As, and the export helpers.
+- **Paths:** settings, data, cache, temporary files, logs, recovery and output, including those of helper processes, go into one unique practice folder. Every write is checked against its real path, so links and `..` cannot lead outside. Reads are limited to lesson files and what the app needs to run. No live project path or data is passed in.
+- **Messages from practice** are limited in size and checked. Only known lessons and steps are accepted as progress.
+- **Checkpoints:** Back, Restart, Continue and Do it for me rebuild the same built-in state each time.
 - Outside practice mode, no lesson code runs apart from the menu entry, the Learn button and the single offer.
 
 ## Stages
@@ -126,15 +135,18 @@ Stage 1 would also give each test process its own folder, as James suggested aft
 2. Every step is completed by a correct action, not by a wrong one, and gives a hint for the likely mistakes.
 3. Back, Do it for me, Restart, Leave and Continue work from every step.
 4. With unsaved artwork open, a full lesson, a cancelled lesson and a killed practice window each leave the main project, its Undo history, recovery copies, saved versions and settings unchanged, apart from lesson progress.
-5. No file outside the practice folder is created, changed or deleted by the practice window.
+5. The app creates, changes or deletes no file outside the practice folder from the practice window, by any route listed under File access.
 6. The card never covers the control it points at, at every tested size and scaling.
 7. Existing checks pass, and the image, video and model checks give the same results as dev18.1.
 8. With no lesson open, playback and start-up show no slowdown against dev18.1.
-9. Shane finishes lessons 2 and 3 on the laptop without outside help.
+9. If the practice window cannot start, or graphics memory runs out, a clear message appears and the main window keeps working.
+10. The main window stays responsive during a lesson. Extra graphics memory is measured on Shane's Intel and RTX cards.
+11. Shane finishes lessons 2 and 3 on the laptop without outside help and without using Do it for me.
 
 ## Testing
 - **Automatic:** every lesson is played through with real clicks and keys, from the source build and the installed package, on GitHub as well. A step whose control was renamed, hidden or moved away fails the check, so lessons cannot quietly go out of date.
-- **Safety:** compare the main project and all user folders before and after each ending in point 4, and watch which files the practice window writes.
+- **Safety:** place test files in the user folders and compare checksums of them, the real project, backups, recovery copies and settings before and after each ending in point 4. Watch which files the practice window writes. Include links that point outside, both windows in use at once, a failed start, a crash of either window, and old practice folders.
+- **Undoing a step:** Next must switch off again, and other routes to the same result must count.
 - **Fault checks:** remove each protection in turn and confirm that a check notices.
 - **By hand:** a real desktop session, then the laptop with Intel and RTX graphics.
 
