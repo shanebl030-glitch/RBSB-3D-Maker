@@ -261,7 +261,7 @@ static QByteArray serializeProject(const NativeProject &p,bool embedAssets){
             for(const auto &k:a.keys)keys.append(QJsonArray{k.time,k.x,k.y,k.zoom,k.rx,k.ry,k.rz,k.opacity});
             motion["keys"]=keys;
         }
-        if(hasTimeline)motion["tracks"]=encodeTimelineTracks(a.tracks);
+        if(hasTimeline)motion["tracks"]=embedAssets?QJsonValue(encodeTimelineTracks(a.tracks)):QJsonValue(QString::fromLatin1(timelineTracksState(a.tracks)));
         root["animation"]=motion;
     }
     return QJsonDocument(root).toJson(QJsonDocument::Compact);

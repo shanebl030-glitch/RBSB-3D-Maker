@@ -24,6 +24,11 @@ bool checkStudioWorkspace(const ProductionRecoveryHooks &hooks,const QString &fo
 // Commands started while a production plays: each must concern the layer or
 // scene it was started for, however the playback goes on.
 bool checkStudioPlaybackCommands(const ProductionRecoveryHooks &hooks,const QString &folder);
+// The Keyframes panel: every action by mouse and keyboard, the same result as
+// the Timeline window, Undo, the largest animation and the layout. The second
+// covers transitions, playback and changes behind a window or a drag.
+bool checkStudioKeyframes(const ProductionRecoveryHooks &hooks,const QString &folder);
+bool checkStudioKeyframesMoving(const ProductionRecoveryHooks &hooks,const QString &folder);
 bool runInterruptedSave(const ProductionRecoveryHooks &hooks,const QString &folder);
 bool checkAfterInterruptedSave(const ProductionRecoveryHooks &hooks,const QString &folder);
 // The fixture edits, waits for an automatic copy, writes `ready` and then

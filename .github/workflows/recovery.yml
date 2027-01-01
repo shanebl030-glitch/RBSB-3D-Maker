@@ -1,7 +1,7 @@
 name: Recovery candidate QA
 on:
   push:
-    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery, dev/dev15-single-window, dev/dev15.1-rename, dev/dev16-studio-speed, dev/dev16.1-undo-memory, dev/dev17-studio-workspace, dev/dev17.1-playback-commands]
+    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery, dev/dev15-single-window, dev/dev15.1-rename, dev/dev16-studio-speed, dev/dev16.1-undo-memory, dev/dev17-studio-workspace, dev/dev17.1-playback-commands, dev/dev18-studio-keyframes]
     paths:
       - src/recovery*
       - src/production*
@@ -41,6 +41,8 @@ jobs:
           RBSB_SPEED_ALLOWANCE=2 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --production-speed-smoke artifacts/source/production
           RBSB_SPEED_ALLOWANCE=2 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --production-workspace-smoke artifacts/source/production
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --production-commands-smoke artifacts/source/production
+          RBSB_SPEED_ALLOWANCE=2 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --production-keyframes-smoke artifacts/source/production
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --production-keyframes-playback-smoke artifacts/source/production
           REQUIRE_FULL_DISK=1 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" bash tests/verify_production_recovery.sh "$PWD/build/rbsb-3d-maker" artifacts/source/production-crash
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --project-smoke artifacts/source/project
           xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --help-test artifacts/source
@@ -63,6 +65,8 @@ jobs:
           RBSB_SPEED_ALLOWANCE=2 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --production-speed-smoke artifacts/installed/production
           RBSB_SPEED_ALLOWANCE=2 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --production-workspace-smoke artifacts/installed/production
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --production-commands-smoke artifacts/installed/production
+          RBSB_SPEED_ALLOWANCE=2 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --production-keyframes-smoke artifacts/installed/production
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --production-keyframes-playback-smoke artifacts/installed/production
           REQUIRE_FULL_DISK=1 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" bash tests/verify_production_recovery.sh "$(command -v rbsb-3d-maker)" artifacts/installed/production-crash
           xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --help-test artifacts/installed
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1080x24" rbsb-3d-maker --help-smoke artifacts/installed

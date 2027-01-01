@@ -1,5 +1,6 @@
 #include "timeline_editor.h"
 #include "preview_scaler.h"
+#include "timeline_canvas.h"
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QPushButton>
@@ -33,82 +34,65 @@
 #include <QFontMetrics>
 #include <utility>
 
+bool chooseTimelineTrack(QWidget *parent,const AnimationSettings &draft,const TimelineTargets &targets,TimelineTrack &result){
+    QDialog d(parent);d.setObjectName("timelineTrackDialog");d.setWindowTitle("Add animation track");QFormLayout f(&d);
+    auto *target=new QComboBox;target->setObjectName("timelineTrackTarget");const QStringList labels={"Whole artwork","All lettering","Board / frame","Character","Word","Line","Camera","Light"};for(int i=0;i<labels.size();++i)if(targets.allowed.isEmpty()||targets.allowed.contains(TrackTarget(i)))target->addItem(labels[i],i);f.addRow("Target",target);
+    auto *part=new QComboBox;part->setObjectName("timelineTrackPart");f.addRow("Object",part);
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);f.addRow(buttons);
+    auto refresh=[&]{
+        part->clear();const auto type=TrackTarget(target->currentData().toInt());
+        QStringList list;
+        switch(type){case TrackTarget::Character:list=targets.characters;break;case TrackTarget::Word:list=targets.words;break;case TrackTarget::Line:list=targets.lines;break;case TrackTarget::Light:list={"Light 1","Light 2","Light 3"};break;default:list={type==TrackTarget::Support&&!targets.support?"Board / frame (not present)":timelineTrackName(type)};break;}
+        for(int i=0;i<list.size();++i){
+            bool exists=false;for(const auto &t:draft.tracks)if(t.target==type&&t.index==i){exists=true;break;}
+            if(!exists)part->addItem((type==TrackTarget::Character||type==TrackTarget::Word||type==TrackTarget::Line)?QString("%1 · %2").arg(i+1).arg(list[i]):list[i],i);
+        }
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(part->count()>0);
+    };
+    QObject::connect(target,&QComboBox::currentIndexChanged,&d,[&]{refresh();});QObject::connect(buttons,&QDialogButtonBox::accepted,&d,&QDialog::accept);QObject::connect(buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
+    refresh();if(d.exec()!=QDialog::Accepted||part->currentIndex()<0)return false;
+    TimelineTrack t;t.target=TrackTarget(target->currentData().toInt());t.index=part->currentData().toInt();TimelineKey first,last;last.pose.time=1000;t.keys={first,last};
+    result=t;return true;
+}
+bool chooseTimelineMotion(QWidget *parent,TimelineTrack &track,int &pos,double length){
+    auto *t=&track;QDialog d(parent);d.setObjectName("timelineMotionDialog");d.setWindowTitle("Insert motion into selected track");QFormLayout f(&d);
+    auto *presets=new QComboBox;for(int i=0;i<animationPresets().size();++i){
+        const auto &preset=animationPresets()[i];TimelineTrack test;
+        if(insertTimelineMotion(test,preset.settings,0,1000))presets->addItem(preset.name,i);
+    }f.addRow("Motion",presets);
+    const int from=std::min(pos,750),to=std::min(1000,from+250);std::function<std::pair<int,int>()> range;
+    if(length>0){
+        // The panel uses seconds of the animation.
+        auto *start=new QDoubleSpinBox,*end=new QDoubleSpinBox;const double unit=length/1e6;
+        for(auto *b:{start,end}){b->setDecimals(3);b->setSuffix(" s");b->setRange(0,length/1000);b->setSingleStep(.1);}
+        start->setObjectName("timelineMotionStart");end->setObjectName("timelineMotionEnd");start->setValue(from*unit);end->setValue(to*unit);f.addRow("Start",start);f.addRow("End",end);
+        range=[=]{return std::pair(qRound(start->value()/unit),qRound(end->value()/unit));};
+    }else{
+        auto *start=new QSpinBox,*end=new QSpinBox;start->setRange(0,984);end->setRange(16,1000);start->setValue(from);end->setValue(to);f.addRow("Start (0–1000)",start);f.addRow("End (0–1000)",end);
+        range=[=]{return std::pair(start->value(),end->value());};
+    }
+    auto *note=new QLabel("Samples the chosen motion into 17 editable keyframes. Existing keys inside the selected interval are replaced.");note->setWordWrap(true);f.addRow(note);
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);f.addRow(buttons);
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&d,&QDialog::accept);QObject::connect(buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
+    if(d.exec()!=QDialog::Accepted)return false;
+    const auto [begin,finish]=range();
+    if(presets->currentIndex()<0||!insertTimelineMotion(*t,animationPresets()[presets->currentData().toInt()].settings,begin,finish)){QMessageBox::warning(parent,"Cannot insert motion",length>0?QString("Choose an end at least %1 seconds after the start, and keep the track within 64 keys.").arg(16*length/1e6,0,'f',2):QString("Choose a range at least 16 units long and keep the track within 64 keys."));return false;}
+    pos=begin;return true;
+}
+static QString presetFolder(){const auto dir=QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath("Animation Presets");QDir().mkpath(dir);return dir;}
+void saveTimelinePreset(QWidget *parent,const AnimationSettings &draft){
+    auto path=QFileDialog::getSaveFileName(parent,"Save animation preset",QDir(presetFolder()).filePath("My animation.rbsbanim"),"RBSB animation preset (*.rbsbanim)");
+    if(path.isEmpty())return;if(!path.endsWith(".rbsbanim",Qt::CaseInsensitive))path+=".rbsbanim";
+    const auto bytes=encodeTimelinePreset(draft);QSaveFile file(path);file.setDirectWriteFallback(false);
+    if(bytes.isEmpty()||!file.open(QIODevice::WriteOnly)||file.write(bytes)!=bytes.size()||!file.commit())QMessageBox::warning(parent,"Save failed","The animation preset could not be saved.");
+}
+bool openTimelinePreset(QWidget *parent,AnimationSettings &draft){
+    const auto path=QFileDialog::getOpenFileName(parent,"Open animation preset",presetFolder(),"RBSB animation preset (*.rbsbanim)");if(path.isEmpty())return false;
+    QFile file(path);AnimationSettings a;QString error;
+    if(!file.open(QIODevice::ReadOnly)||file.size()>1024*1024||!decodeTimelinePreset(file.readAll(),a,error)){QMessageBox::warning(parent,"Open failed",error.isEmpty()?"Unable to read the animation preset.":error);return false;}
+    a.previewSpeed=draft.previewSpeed;draft=a;return true;
+}
 namespace {
-constexpr int Header=32,RowHeight=32,NameWidth=205,RightPad=30;
-class CurveView final:public QWidget{
-public:
-    TrackEase easing=TrackEase::Linear;int a=25,b=75;
-    explicit CurveView(QWidget *p=nullptr):QWidget(p){setMinimumHeight(64);setMaximumHeight(100);}
-protected:
-    void paintEvent(QPaintEvent *)override{
-        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
-        p.fillRect(rect(),QColor("#111c28"));
-        const QRectF plot=QRectF(rect()).adjusted(8,8,-8,-8);
-        auto point=[&](double x,double y){return QPointF(plot.left()+x*plot.width(),plot.bottom()-std::clamp(y,-.2,1.3)*plot.height()/1.3);};
-        p.setPen(QColor("#38495b"));p.drawLine(point(0,0),point(1,0));p.drawLine(point(0,1),point(1,1));p.drawLine(point(0,0),point(0,1));p.drawLine(point(1,0),point(1,1));
-        p.setPen(QPen(QColor("#53dae4"),2));QPainterPath path;path.moveTo(point(0,0));
-        for(int i=1;i<=100;++i)path.lineTo(point(i/100.,trackEasing(easing,i/100.,a,b)));
-        p.drawPath(path);
-    }
-};
-class TrackCanvas final:public QWidget{
-    AnimationSettings &settings;const TimelineTargets &targets;
-    int selectedTrack=0,selectedKey=-1,playhead=0,dragTrack=-1,dragKey=-1;
-    int trackWidth()const{return std::max(1,width()-NameWidth-RightPad);}
-    int xpos(int time)const{return NameWidth+qRound(time*trackWidth()/1000.);}
-    int timeAt(int x)const{return qBound(0,qRound((x-NameWidth)*1000./trackWidth()),1000);}
-public:
-    std::function<void(int,int)> select;
-    std::function<void(int)> scrub;
-    std::function<void(int,int,int)> moveKey;
-    TrackCanvas(AnimationSettings &s,const TimelineTargets &t):settings(s),targets(t){setObjectName("timelineCanvas");setMinimumWidth(650);setMouseTracking(true);setToolTip("Click ruler to scrub; drag a diamond to move a keyframe. Select a row to edit its track.");}
-    void refresh(int track,int key,int pos){selectedTrack=track;selectedKey=key;playhead=pos;setMinimumHeight(Header+RowHeight*int(settings.tracks.size())+3);update();}
-protected:
-    void paintEvent(QPaintEvent *)override{
-        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.fillRect(rect(),QColor("#101924"));
-        p.fillRect(0,0,width(),Header,QColor("#263645"));
-        p.setPen(QColor("#c2d0db"));p.drawText(QRect(10,0,NameWidth-20,Header),Qt::AlignVCenter,"TRACK");
-        for(int i=0;i<=10;++i){
-            int x=xpos(i*100);p.setPen(QColor("#435365"));p.drawLine(x,Header-5,x,height());
-            if(i%2==0){p.setPen(QColor("#a8bac9"));p.drawText(QRect(x-30,0,60,Header-2),Qt::AlignCenter,QString::number(settings.durationMs*i/10000.,'f',1)+"s");}
-        }
-        for(int i=0;i<settings.tracks.size();++i){
-            const auto &t=settings.tracks[i];const int y=Header+i*RowHeight;
-            p.fillRect(0,y,NameWidth,RowHeight,i==selectedTrack?QColor("#244b59"):QColor(i%2?"#1a2633":"#202e3c"));
-            if(i==selectedTrack)p.fillRect(NameWidth,y,trackWidth(),RowHeight,QColor(49,122,143,40));
-            p.setPen(t.enabled?QColor("#e2ecf5"):QColor("#7a8792"));
-            p.drawText(QRect(10,y,NameWidth-16,RowHeight),Qt::AlignVCenter,fontMetrics().elidedText(timelineTrackName(t.target,t.index,targets),Qt::ElideRight,NameWidth-18));
-            p.setPen(QColor("#324354"));p.drawLine(0,y+RowHeight-1,width(),y+RowHeight-1);
-            const int mid=y+RowHeight/2;
-            if(!t.keys.isEmpty()){
-                p.setPen(QPen(t.enabled?QColor("#387c90"):QColor("#525e68"),3));p.drawLine(xpos(t.keys.first().pose.time),mid,xpos(t.keys.last().pose.time),mid);
-            }
-            for(int k=0;k<t.keys.size();++k){
-                int x=xpos(t.keys[k].pose.time);bool active=i==selectedTrack&&k==selectedKey;
-                p.setBrush(active?QColor("#ffcb70"):t.enabled?QColor("#52d4e1"):QColor("#71818c"));p.setPen(QPen(active?Qt::white:QColor("#172632"),1));
-                QPolygon diamond;diamond<<QPoint(x,mid-7)<<QPoint(x+7,mid)<<QPoint(x,mid+7)<<QPoint(x-7,mid);p.drawPolygon(diamond);
-            }
-        }
-        p.setPen(QPen(QColor("#ffb75e"),2));p.drawLine(xpos(playhead),0,xpos(playhead),height());
-    }
-    void mousePressEvent(QMouseEvent *e)override{
-        if(e->button()!=Qt::LeftButton)return;
-        const int x=qRound(e->position().x()),y=qRound(e->position().y());
-        if(y<Header){if(x>=NameWidth&&scrub)scrub(timeAt(x));return;}
-        const int row=(y-Header)/RowHeight;if(row<0||row>=settings.tracks.size())return;
-        int key=-1,best=11;
-        if(x>=NameWidth)for(int k=0;k<settings.tracks[row].keys.size();++k){
-            const int dist=std::abs(x-xpos(settings.tracks[row].keys[k].pose.time));if(dist<best){key=k;best=dist;}
-        }
-        if(select)select(row,key);
-        if(key>=0){dragTrack=row;dragKey=key;if(scrub)scrub(settings.tracks[row].keys[key].pose.time);}
-        else if(x>=NameWidth&&scrub)scrub(timeAt(x));
-    }
-    void mouseMoveEvent(QMouseEvent *e)override{
-        if(dragTrack>=0&&dragKey>=0&&(e->buttons()&Qt::LeftButton)&&moveKey)moveKey(dragTrack,dragKey,timeAt(qRound(e->position().x())));
-    }
-    void mouseReleaseEvent(QMouseEvent *)override{dragTrack=dragKey=-1;}
-};
 class TimelineDialog final:public QDialog{
     AnimationSettings draft;TimelineTargets targets;TimelineRenderer renderer;
     int track=0,key=0,pos=0;bool syncing=false,playing=false;
@@ -158,7 +142,7 @@ class TimelineDialog final:public QDialog{
         if(auto *l=qobject_cast<QLabel*>(form->labelForField(rx)))l->setText(light?"Elevation offset":"Rotate X");
         if(auto *l=qobject_cast<QLabel*>(form->labelForField(ry)))l->setText(light?"Azimuth offset":"Rotate Y");
         if(k){
-            time->setRange(key>0?t->keys[key-1].pose.time+1:0,key+1<t->keys.size()?t->keys[key+1].pose.time-1:1000);
+            const auto [least,most]=timelineKeyRange(*t,key);time->setRange(least,most);
             time->setValue(k->pose.time);x->setValue(k->pose.x);y->setValue(k->pose.y);zoom->setValue(k->pose.zoom);rx->setValue(k->pose.rx);
             ry->setValue(k->pose.ry);rz->setValue(k->pose.rz);opacity->setValue(k->pose.opacity);ease->setCurrentIndex(int(k->easing));
             curveA->setValue(k->curveA);curveB->setValue(k->curveB);intensity->setValue(k->intensity);perspective->setValue(k->perspective);keyColour=k->colour;
@@ -177,59 +161,22 @@ class TimelineDialog final:public QDialog{
         sync();
     }
     void chooseTrack(){
-        pause();QDialog d(this);d.setWindowTitle("Add animation track");QFormLayout f(&d);
-        auto *target=new QComboBox;const QStringList labels={"Whole artwork","All lettering","Board / frame","Character","Word","Line","Camera","Light"};for(int i=0;i<labels.size();++i)if(targets.allowed.isEmpty()||targets.allowed.contains(TrackTarget(i)))target->addItem(labels[i],i);f.addRow("Target",target);
-        auto *part=new QComboBox;f.addRow("Object",part);
-        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);f.addRow(buttons);
-        auto refresh=[&]{
-            part->clear();const auto type=TrackTarget(target->currentData().toInt());
-            QStringList list;
-            switch(type){case TrackTarget::Character:list=targets.characters;break;case TrackTarget::Word:list=targets.words;break;case TrackTarget::Line:list=targets.lines;break;case TrackTarget::Light:list={"Light 1","Light 2","Light 3"};break;default:list={type==TrackTarget::Support&&!targets.support?"Board / frame (not present)":timelineTrackName(type)};break;}
-            for(int i=0;i<list.size();++i){
-                bool exists=false;for(const auto &t:draft.tracks)if(t.target==type&&t.index==i){exists=true;break;}
-                if(!exists)part->addItem((type==TrackTarget::Character||type==TrackTarget::Word||type==TrackTarget::Line)?QString("%1 · %2").arg(i+1).arg(list[i]):list[i],i);
-            }
-            buttons->button(QDialogButtonBox::Ok)->setEnabled(part->count()>0);
-        };
-        connect(target,&QComboBox::currentIndexChanged,&d,[&]{refresh();});connect(buttons,&QDialogButtonBox::accepted,&d,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
-        refresh();if(d.exec()!=QDialog::Accepted||part->currentIndex()<0)return;
-        TimelineTrack t;t.target=TrackTarget(target->currentData().toInt());t.index=part->currentData().toInt();TimelineKey first,last;last.pose.time=1000;t.keys={first,last};
+        pause();TimelineTrack t;if(!chooseTimelineTrack(this,draft,targets,t))return;
         draft.tracks.append(t);track=int(draft.tracks.size())-1;key=0;pos=0;sync();
     }
     void insertKey(){
         pause();auto *t=currentTrack();if(!t)return;
-        for(int i=0;i<t->keys.size();++i)if(t->keys[i].pose.time==pos){key=i;sync();return;}
-        if(t->keys.size()>=64)return;
-        auto k=timelineKeyAt(*t,pos);int i=0;while(i<t->keys.size()&&t->keys[i].pose.time<pos)++i;
-        t->keys.insert(i,k);key=i;sync();
+        const int i=insertTimelineKey(*t,pos);if(i>=0){key=i;sync();}
     }
     void motionDialog(){
         auto *t=currentTrack();if(!t||t->target==TrackTarget::Light)return;pause();
-        QDialog d(this);d.setWindowTitle("Insert motion into selected track");QFormLayout f(&d);
-        auto *presets=new QComboBox;for(int i=0;i<animationPresets().size();++i){
-            const auto &preset=animationPresets()[i];TimelineTrack test;
-            if(insertTimelineMotion(test,preset.settings,0,1000))presets->addItem(preset.name,i);
-        }f.addRow("Motion",presets);
-        auto *start=new QSpinBox,*end=new QSpinBox;start->setRange(0,984);end->setRange(16,1000);start->setValue(std::min(pos,750));end->setValue(std::min(1000,start->value()+250));f.addRow("Start (0–1000)",start);f.addRow("End (0–1000)",end);
-        auto *note=new QLabel("Samples the chosen motion into 17 editable keyframes. Existing keys inside the selected interval are replaced.");note->setWordWrap(true);f.addRow(note);
-        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);f.addRow(buttons);
-        connect(buttons,&QDialogButtonBox::accepted,&d,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
-        if(d.exec()!=QDialog::Accepted)return;
-        if(presets->currentIndex()<0||!insertTimelineMotion(*t,animationPresets()[presets->currentData().toInt()].settings,start->value(),end->value())){QMessageBox::warning(this,"Cannot insert motion","Choose a range at least 16 units long and keep the track within 64 keys.");return;}
-        pos=start->value();key=0;while(key<t->keys.size()-1&&t->keys[key].pose.time<pos)++key;sync();
+        if(!chooseTimelineMotion(this,*t,pos))return;
+        key=0;while(key<t->keys.size()-1&&t->keys[key].pose.time<pos)++key;sync();
     }
-    QString presetFolder(){const auto dir=QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath("Animation Presets");QDir().mkpath(dir);return dir;}
-    void savePreset(){
-        pause();auto path=QFileDialog::getSaveFileName(this,"Save animation preset",QDir(presetFolder()).filePath("My animation.rbsbanim"),"RBSB animation preset (*.rbsbanim)");
-        if(path.isEmpty())return;if(!path.endsWith(".rbsbanim",Qt::CaseInsensitive))path+=".rbsbanim";
-        const auto bytes=encodeTimelinePreset(draft);QSaveFile file(path);file.setDirectWriteFallback(false);
-        if(bytes.isEmpty()||!file.open(QIODevice::WriteOnly)||file.write(bytes)!=bytes.size()||!file.commit())QMessageBox::warning(this,"Save failed","The animation preset could not be saved.");
-    }
+    void savePreset(){pause();saveTimelinePreset(this,draft);}
     void loadPreset(){
-        pause();const auto path=QFileDialog::getOpenFileName(this,"Open animation preset",presetFolder(),"RBSB animation preset (*.rbsbanim)");if(path.isEmpty())return;
-        QFile file(path);AnimationSettings a;QString error;
-        if(!file.open(QIODevice::ReadOnly)||file.size()>1024*1024||!decodeTimelinePreset(file.readAll(),a,error)){QMessageBox::warning(this,"Open failed",error.isEmpty()?"Unable to read the animation preset.":error);return;}
-        a.previewSpeed=draft.previewSpeed;draft=a;track=0;key=0;pos=0;syncing=true;duration->setValue(draft.durationMs/1000.);fps->setValue(draft.fps);loop->setChecked(draft.loop);syncing=false;sync();
+        pause();auto a=draft;if(!openTimelinePreset(this,a))return;
+        draft=a;track=0;key=0;pos=0;syncing=true;duration->setValue(draft.durationMs/1000.);fps->setValue(draft.fps);loop->setChecked(draft.loop);syncing=false;sync();
     }
 public:
     TimelineDialog(QWidget *parent,const AnimationSettings &a,const TimelineTargets &names,const TimelineRenderer &render):QDialog(parent),draft(timelineFromAnimation(a)),targets(names),renderer(render){
@@ -256,7 +203,7 @@ public:
         auto btn=[&](QString text,const char *name){auto *b=new QPushButton(text);b->setObjectName(name);bar->addWidget(b);return b;};
         addTrack=btn("Add track…","timelineAddTrack");removeTrack=btn("Remove track","timelineRemoveTrack");enabled=new QCheckBox("Track enabled");bar->addWidget(enabled);bar->addStretch();
         addKey=btn("Add key","timelineAddKey");removeKey=btn("Delete key","timelineDeleteKey");insertMotion=btn("Insert motion…","timelineInsertMotion");
-        auto *scroller=new QScrollArea;scroller->setWidgetResizable(true);scroller->setMinimumHeight(150);canvas=new TrackCanvas(draft,targets);scroller->setWidget(canvas);layout->addWidget(scroller,1);
+        auto *scroller=new QScrollArea;scroller->setWidgetResizable(true);scroller->setMinimumHeight(150);canvas=new TrackCanvas(draft);canvas->name=[this](const TimelineTrack &t){return timelineTrackName(t.target,t.index,targets);};scroller->setWidget(canvas);layout->addWidget(scroller,1);
         auto *bottom=new QHBoxLayout;layout->addLayout(bottom);auto *load=new QPushButton("Open preset…"),*save=new QPushButton("Save preset…");bottom->addWidget(load);bottom->addWidget(save);
         auto *hint=new QLabel("Drag keys or edit values · Times 0–1000");bottom->addWidget(hint,1);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);buttons->button(QDialogButtonBox::Ok)->setText("Apply timeline");buttons->button(QDialogButtonBox::Ok)->setObjectName("timelineApply");bottom->addWidget(buttons);
@@ -277,8 +224,8 @@ public:
         connect(load,&QPushButton::clicked,this,[this]{loadPreset();});connect(save,&QPushButton::clicked,this,[this]{savePreset();});
         connect(buttons,&QDialogButtonBox::rejected,this,&QDialog::reject);connect(buttons,&QDialogButtonBox::accepted,this,[this]{if(validAnimation(draft))accept();else QMessageBox::warning(this,"Invalid timeline","Check keyframe ranges and track limits.");});
         canvas->select=[this](int t,int k){pause();track=t;key=k;sync();};
-        canvas->scrub=[this](int p){pause();setPos(p);};
-        canvas->moveKey=[this](int t,int k,int to){pause();auto &keys=draft.tracks[t].keys;keys[k].pose.time=qBound(k>0?keys[k-1].pose.time+1:0,to,k+1<keys.size()?keys[k+1].pose.time-1:1000);track=t;key=k;pos=keys[k].pose.time;sync();};
+        canvas->scrub=[this](double p){pause();setPos(qRound(p));};
+        canvas->moveKey=[this](int t,int k,double to){pause();auto &keys=draft.tracks[t].keys;const auto [least,most]=timelineKeyRange(draft.tracks[t],k);keys[k].pose.time=qBound(least,qRound(to),most);track=t;key=k;pos=keys[k].pose.time;sync();};
         sync();
     }
     const AnimationSettings &timelineSettings()const{return draft;}

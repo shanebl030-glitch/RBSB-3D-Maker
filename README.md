@@ -2,7 +2,7 @@
 
 **Created By Shane BlackbuRn**
 
-Current development version: 0.9.0-dev17.1. See [CHANGELOG.md](CHANGELOG.md).
+Current development version: 0.9.0-dev18. See [CHANGELOG.md](CHANGELOG.md).
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
@@ -394,3 +394,13 @@ Images that only Undo and Redo use are limited to 512 MiB together (0.9.0-dev16.
 The Studio window has a larger preview, the scenes as a strip along the bottom, an eye and a padlock on each layer, and properties in sections that fold away. Lists are only views: `ReorderList` in `src/production_widgets.*` reports a finished drag and the Studio changes the production, so each drag is one Undo step. The preview position belongs to a scene and a time within it (`productionSceneAt`, `productionSceneTime`, `productionFrameAt`), which is what keeps it in place through edits, moved scenes and other frame rates. Scene pictures are drawn one at a time while nothing else is happening. Files, rendering and exports are unchanged. Run `--production-workspace-smoke FOLDER` to check every function with mouse and keyboard, the position rules, the pictures and the layout at both sizes; add `QT_SCALE_FACTOR` for display scaling.
 
 A command that opens a window calls `target()` first (0.9.0-dev17.1). It pauses playback at the selected layer, so the selection cannot move on behind the window, and `holds()` confirms afterwards that the production is still as it was. Menus and property fields pause playback in the same way. `--production-commands-smoke FOLDER` opens every such window during playback, waits past its end, then accepts or cancels it, with and without an empty last scene.
+
+### Keyframes in Production Studio
+
+`src/keyframe_panel.cpp` is the panel (0.9.0-dev18). It holds only what is selected in it; the Studio owns the production and makes every change through `change()`, so Undo, saving and recovery are the same as for other properties. `src/timeline_canvas.cpp` draws tracks for the panel and for the Timeline window, and both use the key rules in `src/timeline.cpp`.
+
+- **Times.** Keys are saved as 0–1000 of the animation's own length. The panel shows seconds of the scene: an animation starts with its scene, and `timelineLength()` is the length really played, in whole frames. Repeats are drawn paler and are the same keys. If an animation is longer than its scene the ruler goes on past the end, so all keys can be reached. Nothing changes a length, frame rate or repeat unless asked to.
+- **Transitions.** A frame in a transition belongs to the scene that comes in. The panel can also show the end of the selected scene, where the next one comes in, without selecting that one (`held` and `place()`). The slider and playback work as before.
+- **Dragging** changes a copy that only the preview uses. It becomes one Undo step when the key is dropped, and any other change cancels it.
+
+`--production-keyframes-smoke FOLDER` and `--production-keyframes-playback-smoke FOLDER` check all this in the real window.

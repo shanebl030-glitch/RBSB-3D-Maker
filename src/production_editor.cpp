@@ -13,6 +13,7 @@
 #include <QEventLoop>
 #include <QCryptographicHash>
 #include "production_widgets.h"
+#include "keyframe_panel.h"
 #include <QDebug>
 #include <array>
 #include <functional>
@@ -74,7 +75,8 @@ class Studio final:public QDialog {
     QCheckBox *loop,*shadows,*reflection,*ao;
     QLineEdit *sceneName,*layerName;
     QWidget *layerInspector;
-    Section *layerSection,*sceneSection;
+    Section *layerSection,*sceneSection,*keySection;
+    KeyframePanel *keyframes;
     QScrollArea *properties;
     QAction *visible,*locked,*layerRename,*layerCopy,*layerDelete,*layerUp,*layerDown,*layerSave,*sceneRename,*sceneCopy,*sceneDelete,*sceneLeft,*sceneRight;
     QPushButton *undo,*redo,*play,*exportButton;
@@ -84,6 +86,10 @@ class Studio final:public QDialog {
     QElapsedTimer elapsed;
     int selectedScene=0,selectedLayer=0,frame=0,origin=0;
     bool syncing=false,playing=false,exporting=false;
+    // The Keyframes panel can show the end of the selected scene, where the
+    // next one already comes in. That frame otherwise belongs to the next.
+    bool held=false;
+    std::optional<Production> draft; // what a drag of a keyframe would do
     std::array<QSpinBox*,9> transform{};
     std::array<QSpinBox*,3> camera{};
     ProductionScene &scene(){return model.scenes[selectedScene];}
@@ -113,13 +119,20 @@ class Studio final:public QDialog {
     // dialog for it) still concerns the scene whose properties are shown.
     void pause(){reportTimer.stop();if(playing){settleTimer.start(120);pictureTimer.start(400);}playing=false;timer.stop();play->setText("Play");showPosition();}
     // Stops playback and selects the scene that the preview shows.
-    void stop(){pause();follow();}
+    void stop(){pause();if(!held)follow();}
+    bool showsSelected()const{return held||productionSceneAt(model,frame)==selectedScene;}
+    // Shows a moment of the selected scene, anywhere in its whole length.
+    void place(double ms){
+        pause();frame=productionFrameIn(model,selectedScene,ms);held=productionSceneAt(model,frame)!=selectedScene;
+        {QSignalBlocker block(scrub);scrub->setValue(frame);}showPosition();queuePreview();
+    }
+    double momentShown()const{return productionTimeIn(model,selectedScene,frame);}
     void follow(){
-        if(const int at=productionSceneAt(model,frame);at!=selectedScene){endGesture();selectedScene=at;selectedLayer=0;sync();}
+        held=false;if(const int at=productionSceneAt(model,frame);at!=selectedScene){endGesture();selectedScene=at;selectedLayer=0;sync();}
     }
     // Before something that uses the selected scene: show that scene.
     void showSelected(){
-        pause();if(productionSceneAt(model,frame)!=selectedScene){frame=productionSceneFrame(model,selectedScene);sync();}
+        pause();if(!showsSelected()){frame=productionSceneFrame(model,selectedScene);sync();}
     }
     // What a window was opened for. Playback is paused first, so the selection
     // cannot move on behind the window. Use the result only if it still holds.
@@ -159,15 +172,17 @@ class Studio final:public QDialog {
         NativeProject art;QString error;if(!readNativeProject(file,art,error)){warn(error);return;}
         if(holds(at))appendLayer(art,QFileInfo(file).baseName());
     }
-    void selectScene(int i){endGesture();pause();selectedScene=i;selectedLayer=0;frame=productionSceneFrame(model,i);sync();}
+    void selectScene(int i){endGesture();pause();held=false;selectedScene=i;selectedLayer=0;frame=productionSceneFrame(model,i);sync();}
     static QString number(qsizetype n,const char *what){return QString("%1 %2%3").arg(n).arg(what,n==1?"":"s");}
     bool editing(QWidget *w)const{return w&&properties->isAncestorOf(w)&&(qobject_cast<QLineEdit*>(w)||qobject_cast<QAbstractSpinBox*>(w)||qobject_cast<QComboBox*>(w));}
     void showPosition(){
         // The scene that the strip highlights, which its commands act on.
         const int marked=playing?productionSceneAt(model,frame):selectedScene;
         sceneLeft->setEnabled(marked>0);sceneRight->setEnabled(marked+1<model.scenes.size());
-        const int at=productionSceneAt(model,frame);const double length=model.scenes[at].durationMs;
-        scenes->setPosition(at,qBound(0.,productionSceneTime(model,frame)/length,1.),playing);
+        const int at=held?selectedScene:productionSceneAt(model,frame);const double length=model.scenes[at].durationMs;
+        scenes->setPosition(at,qBound(0.,productionTimeIn(model,at,frame)/length,1.),playing);
+        const auto shown=productionPosition(model,frame);const bool here=shown.first==selectedScene||shown.second==selectedScene;
+        keyframes->showMoment(momentShown(),here,!playing&&here&&shown.second>=0?model.scenes[shown.first==selectedScene?shown.second:shown.first].name:QString());
         timeLabel->setText(QString("%1 / %2 s").arg(double(frame)/model.fps,0,'f',2).arg(double(productionFrameCount(model))/model.fps,0,'f',2));
         status->setText(QString("%1 · %2 in scene · frame %3 of %4").arg(number(model.scenes.size(),"scene"),number(scene().layers.size(),"layer")).arg(frame+1).arg(productionFrameCount(model)));
     }
@@ -175,7 +190,7 @@ class Studio final:public QDialog {
         // Finishes what is being typed: playback can end in another scene.
         if(editing(focusWidget()))play->setFocus(Qt::OtherFocusReason);
         if(frame>=scrub->maximum())frame=0;
-        playing=true;play->setText("Pause");playback={};origin=frame;elapsed.restart();timer.start(33);queuePreview();
+        held=false;playing=true;play->setText("Pause");playback={};origin=frame;elapsed.restart();timer.start(33);queuePreview();
     }
     void endGesture(){gesture=nullptr;}
     void checkpoint(const void *control){
@@ -189,12 +204,16 @@ class Studio final:public QDialog {
     // `control` groups quick changes of that control into one Undo step.
     void change(std::function<void()> fn,bool rebuild=false,bool refresh=true,const void *control=nullptr){
         if(syncing||exporting)return;
-        const auto id=scene().id;const bool here=productionSceneAt(model,frame)==selectedScene;const double time=productionSceneTime(model,frame);
+        const auto id=scene().id;const bool here=showsSelected(),whole=held;const double time=momentShown();
         checkpoint(control);fn();trimHistory();if(rebuild)scene().touch();
         // The preview stays at the same time in the same scene, wherever that
         // scene is now. Another scene is shown from its first full frame.
-        frame=here&&scene().id==id?productionFrameAt(model,selectedScene,time):productionSceneFrame(model,selectedScene);
+        returnTo(here&&scene().id==id,whole,time);
         if(refresh)sync();else queuePreview();
+    }
+    void returnTo(bool same,bool whole,double time){
+        frame=!same?productionSceneFrame(model,selectedScene):whole?productionFrameIn(model,selectedScene,time):productionFrameAt(model,selectedScene,time);
+        held=same&&whole&&productionSceneAt(model,frame)!=selectedScene;
     }
     void layerChange(std::function<void(ProductionLayer&)> fn,bool rebuild=false,const void *control=nullptr){
         auto *l=layer();if(!l||l->locked)return;
@@ -203,11 +222,11 @@ class Studio final:public QDialog {
     void history(bool backwards){
         auto &from=backwards?undoStack:redoStack;auto &to=backwards?redoStack:undoStack;
         if(from.isEmpty())return;++edits;endGesture();pause();
-        const auto id=scene().id;const bool here=productionSceneAt(model,frame)==selectedScene;const double time=productionSceneTime(model,frame);
+        const auto id=scene().id;const bool here=showsSelected(),whole=held;const double time=momentShown();
         to.append(model);model=from.takeLast();trimHistory();
         int at=0;while(at<model.scenes.size()&&model.scenes[at].id!=id)++at;
         const bool same=at<model.scenes.size();selectedScene=same?at:qBound(0,selectedScene,int(model.scenes.size())-1);
-        frame=same&&here?productionFrameAt(model,selectedScene,time):productionSceneFrame(model,selectedScene);sync();
+        returnTo(same&&here,whole,time);sync();
     }
     void queuePreview(){if(!exporting){refreshTimer.start(25);pictureTimer.start(400);}}
     void sync(){
@@ -239,7 +258,36 @@ class Studio final:public QDialog {
         const int values[]={t.x,t.y,t.z,t.width,t.height,t.depth,t.rx,t.ry,t.rz};for(int i=0;i<9;++i)transform[size_t(i)]->setValue(values[i]);
         undo->setEnabled(!undoStack.isEmpty());redo->setEnabled(!redoStack.isEmpty());
         scrub->setRange(0,std::max(0,productionFrameCount(model)-1));frame=qBound(0,frame,scrub->maximum());scrub->setValue(frame);
-        showTitle();syncing=false;showPosition();queuePreview();
+        showKeyframes();showTitle();syncing=false;showPosition();queuePreview();
+    }
+    // The animation that the Keyframes panel edits.
+    AnimationSettings *keyedAnimation(){return keyframes->ofScene()?&scene().environment.animation:layer()?&layer()->art.animation:nullptr;}
+    TimelineTargets timelineTargets(bool ofScene){
+        TimelineTargets targets;
+        if(ofScene)targets.allowed={TrackTarget::Artwork,TrackTarget::Camera,TrackTarget::Light};
+        else{const auto &art=layer()->art;auto options=art.geometry;options.quality=MeshQuality::Preview;
+            targets=makeTextMesh(art.text,art.font,options,false,MotionScope::Character).timelineTargets;
+            targets.allowed={TrackTarget::Artwork,TrackTarget::Lettering,TrackTarget::Support,TrackTarget::Character,TrackTarget::Word,TrackTarget::Line};
+        }
+        return targets;
+    }
+    void showKeyframes(){
+        KeyframePanel::View v;v.ofScene=keyframes->ofScene();const auto *l=layer();v.present=v.ofScene||l;v.locked=!v.ofScene&&l&&l->locked;
+        if(const auto *a=keyedAnimation())v.animation=*a;
+        v.id=QString("%1/%2").arg(scene().id.toString()).arg(v.ofScene?-1:selectedLayer);v.content=v.id+QString("/%1").arg(scene().revision);
+        v.title=v.ofScene?QString("Camera, lights and whole scene"):l?l->name:QString("No layer");v.scene=scene().name;
+        if(selectedScene+1<model.scenes.size())v.next=model.scenes[selectedScene+1].name;
+        v.fps=model.fps;v.length=scene().durationMs;v.tail=productionTail(model,selectedScene);if(v.next.isEmpty())v.tail=v.length;
+        v.targets=[this,ofScene=v.ofScene]{return timelineTargets(ofScene);};
+        keyframes->show(v);showKeySection();
+    }
+    void showKeySection(){
+        const bool any=keyframes->keySelected();if(any&&keySection->isHidden())properties->verticalScrollBar()->setValue(0);
+        keySection->setVisible(any);keySection->setTitle(keyframes->keyTitle());
+    }
+    void editKeyframes(const std::function<void(AnimationSettings&)> &fn,const void *control){
+        if(!keyedAnimation()||(!keyframes->ofScene()&&layer()->locked))return;
+        change([&]{fn(*keyedAnimation());},false,true,control);
     }
     void showTitle(){setWindowTitle("Production Studio — "+(!path.isEmpty()?QFileInfo(path).fileName():recoveredName.isEmpty()?QString("Untitled"):recoveredName+" (recovered)")+(dirty()?" *":""));}
     bool dirty()const{return unsaved||productionState(model)!=savedState;}
@@ -295,7 +343,7 @@ class Studio final:public QDialog {
         else if(!moving)settleTimer.stop();
         RasterOptions opt;opt.size=scaler.size(preview,moving);opt.meshQuality=int(MeshQuality::Preview);
         QElapsedTimer cost;cost.start();
-        QString error;const auto image=renderProductionFrame(model,frame,opt,render,error);
+        QString error;const auto image=renderProductionFrame(draft?*draft:model,frame,opt,render,error);
         if(image.isNull()){preview->setPixmap(QPixmap{});preview->setText(error.isEmpty()?"Preview unavailable":error);pause();}
         else{
             scaler.rendered(moving,cost.elapsed());PreviewScaler::show(preview,image);
@@ -308,7 +356,7 @@ class Studio final:public QDialog {
     void drawPicture(){
         const auto *front=QApplication::activeModalWidget();
         if(!isVisible())return;
-        if(playing||exporting||waiting||!saves.isEmpty()||refreshTimer.isActive()||settleTimer.isActive()||(front&&front!=this)){pictureTimer.start(500);return;}
+        if(playing||exporting||waiting||draft||!saves.isEmpty()||refreshTimer.isActive()||settleTimer.isActive()||(front&&front!=this)){pictureTimer.start(500);return;}
         const double scale=devicePixelRatioF();
         // The selected scene last, because its shapes then stay ready for use.
         QVector<int> order;for(int i=0;i<model.scenes.size();++i)if(i!=selectedScene)order.append(i);
@@ -467,12 +515,7 @@ class Studio final:public QDialog {
         const auto at=target();if(!sceneMotion&&(!layer()||layer()->locked))return;
         auto a=sceneMotion?scene().environment.animation:layer()->art.animation;
         if(timeline){
-            TimelineTargets targets;
-            if(sceneMotion)targets.allowed={TrackTarget::Artwork,TrackTarget::Camera,TrackTarget::Light};
-            else{const auto &art=layer()->art;auto options=art.geometry;options.quality=MeshQuality::Preview;
-                targets=makeTextMesh(art.text,art.font,options,false,MotionScope::Character).timelineTargets;
-                targets.allowed={TrackTarget::Artwork,TrackTarget::Lettering,TrackTarget::Support,TrackTarget::Character,TrackTarget::Word,TrackTarget::Line};
-            }
+            const auto targets=timelineTargets(sceneMotion);
             // An independent copy keeps preview non-destructive and retains its cache identity.
             if(!editProfessionalTimeline(this,a,targets,[&](const AnimationSettings &draft,int at,QSize size){
                 auto s=scene();if(sceneMotion)s.environment.animation=draft;else s.layers[selectedLayer].art.animation=draft;
@@ -555,6 +598,7 @@ public:
         auto *right=new QWidget;properties->setWidget(right);auto *rightLayout=new QVBoxLayout(right);rightLayout->setContentsMargins(2,0,4,0);rightLayout->setSpacing(4);
         const auto section=[&](const QString &id,const QString &heading,bool open){auto *s=new Section(id,heading,open);rightLayout->addWidget(s);return s;};
         const auto form=[](QWidget *w){auto *f=new QFormLayout(w);f->setContentsMargins(0,2,0,6);return f;};
+        keySection=section("Keyframe","Keyframe",true);
         layerSection=section("Layer","Layer",true);layerInspector=layerSection->contents();auto *of=form(layerInspector);
         layerName=new QLineEdit;layerName->setObjectName("layerName");layerName->setMaxLength(128);of->addRow("Name",layerName);
         auto *grid=new QGridLayout;grid->setHorizontalSpacing(4);grid->setVerticalSpacing(2);of->addRow(grid);
@@ -584,11 +628,6 @@ public:
         shadows=new QCheckBox("Cast shadows");reflection=new QCheckBox("Floor reflection");ao=new QCheckBox("Ambient occlusion");ef->addRow(shadows);ef->addRow(reflection);ef->addRow(ao);
         auto *pf=form(section("Production","Production",false)->contents());fps=spin(pf,"Frames per second",1,60);fps->setObjectName("productionFps");
         rightLayout->addStretch();split->setStretchFactor(0,0);split->setStretchFactor(1,1);split->setStretchFactor(2,0);
-        // Wide enough for every section, folded or not, next to the scroll bar.
-        int widest=0;for(const char *id:{"Layer","Scene","Camera","Effects","Production"}){auto *w=right->findChild<QWidget*>(QString("section%1Body").arg(id));w->ensurePolished();for(auto *c:w->findChildren<QWidget*>())c->ensurePolished();w->layout()->activate();widest=std::max(widest,w->layout()->minimumSize().width());}
-        properties->setMinimumWidth(widest+6+properties->verticalScrollBar()->sizeHint().width());
-        split->setSizes({182,1280,properties->minimumWidth()});
-
         auto *transport=new QHBoxLayout;root->addLayout(transport);button("Restart",transport,[&]{pause();frame=0;scrub->setValue(0);follow();queuePreview();},"productionRestart");
         play=button("Play",transport,[&]{if(playing)stop();else startPlaying();},"productionPlay");
         loop=new QCheckBox("Loop");loop->setChecked(true);transport->addWidget(loop);
@@ -598,6 +637,21 @@ public:
         auto *more=menu("⋯",transport,"productionMoreMenu","More playback options");more->setToolTipsVisible(true);
         command(more,"Playback report…","productionPlaybackReport",[&]{pause();frame=0;startPlaying();reportTimer.start(10000);})->setToolTip("Plays the production for 10 seconds, then shows how smoothly it ran. Press Pause to stop.");
 
+        // The keyframes of what is selected.
+        KeyframePanel::Host host;host.ready=[&]{showSelected();};host.edit=[&](const auto &fn,const void *control){editKeyframes(fn,control);};
+        host.draft=[&](const AnimationSettings *a){
+            if(!a||!keyedAnimation()){draft.reset();queuePreview();return;}
+            draft=model;auto &s=draft->scenes[selectedScene];(keyframes->ofScene()?s.environment:s.layers[selectedLayer].art).animation=*a;queuePreview();
+        };
+        host.place=[&](double ms){place(ms);};host.moment=[&]{return momentShown();};
+        host.guard=[&]{const auto at=target();const bool ofScene=keyframes->ofScene();return [this,at,ofScene]{return ofScene==keyframes->ofScene()&&holds(at);};};
+        host.timeline=[&]{motion(keyframes->ofScene(),true);};host.changed=[&]{showKeyframes();};host.warn=[&](const QString &text){warn(text);};
+        keyframes=new KeyframePanel(host,keySection->contents());root->addWidget(keyframes);
+
+        // Wide enough for every section, folded or not, next to the scroll bar.
+        int widest=0;for(const char *id:{"Keyframe","Layer","Scene","Camera","Effects","Production"}){auto *w=right->findChild<QWidget*>(QString("section%1Body").arg(id));w->ensurePolished();for(auto *c:w->findChildren<QWidget*>())c->ensurePolished();w->layout()->activate();widest=std::max(widest,w->layout()->minimumSize().width());}
+        properties->setMinimumWidth(widest+6+properties->verticalScrollBar()->sizeHint().width());
+        split->setSizes({182,1280,properties->minimumWidth()});
         // Scenes in order, with what comes between them.
         auto *stripRow=new QHBoxLayout;root->addLayout(stripRow);scenes=new SceneStrip;scenes->setObjectName("productionScenes");scenes->setAccessibleName("Scenes");stripRow->addWidget(scenes,1,Qt::AlignTop);
         button("+ Scene",stripRow,[&]{stop();newScene(false);},"addScene");
@@ -671,6 +725,7 @@ public:
         if(object==preview&&event->type()==QEvent::Resize)queuePreview();
         return QDialog::eventFilter(object,event);
     }
+    void resizeEvent(QResizeEvent *e)override{QDialog::resizeEvent(e);keyframes->fit(height());}
     void showEvent(QShowEvent *e)override{
         QDialog::showEvent(e);
         // Another monitor can have a different scaling.

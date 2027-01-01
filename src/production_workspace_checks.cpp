@@ -2,68 +2,6 @@
 #include "production_check_tools.h"
 
 using namespace StudioChecks;
-// Qt's own test library uses this to deliver keyboard shortcuts.
-extern Q_GUI_EXPORT bool qt_sendShortcutOverrideEvent(QObject *o,ulong timestamp,int k,Qt::KeyboardModifiers mods,const QString &text,bool autorep,ushort count);
-
-namespace {
-void key(QWidget *w,int k,Qt::KeyboardModifiers mods=Qt::NoModifier,const QString &text={}){
-    // Shortcuts need an active window. A bare test screen has no window manager
-    // to give one, and a closing dialog can take the activation away again.
-    check(until([&]{
-        if(!w->isActiveWindow())QApplication::setActiveWindow(w->window());
-        w->setFocus(Qt::OtherFocusReason);QApplication::processEvents();return QApplication::focusWidget()==w;
-    },5000),"no keyboard focus for "+w->objectName());
-    if(qt_sendShortcutOverrideEvent(w,0,k,mods,text,false,1))return;
-    auto *to=QApplication::focusWidget()?QApplication::focusWidget():w;
-    QKeyEvent down(QEvent::KeyPress,k,mods,text),up(QEvent::KeyRelease,k,mods,text);
-    QApplication::sendEvent(to,&down);QApplication::sendEvent(to,&up);
-}
-void mouse(QWidget *w,QEvent::Type type,QPoint at,Qt::MouseButton button,Qt::MouseButtons buttons){
-    QMouseEvent e(type,at,w->mapToGlobal(at),button,buttons,Qt::NoModifier);QApplication::sendEvent(w,&e);
-}
-void clickAt(QWidget *w,QPoint at){mouse(w,QEvent::MouseButtonPress,at,Qt::LeftButton,Qt::LeftButton);mouse(w,QEvent::MouseButtonRelease,at,Qt::LeftButton,Qt::NoButton);}
-// Drags row `from` to just before (or after) row `to`, in steps like a hand.
-void drag(QListWidget *list,int from,int to,bool after,bool escape=false){
-    const auto start=list->visualItemRect(list->item(from)).center(),box=list->visualItemRect(list->item(to)).center();
-    const auto r=list->visualItemRect(list->item(to));const bool across=list->flow()==QListView::LeftToRight;
-    const QPoint end=across?QPoint(after?r.right()-3:r.left()+3,box.y()):QPoint(box.x(),after?r.bottom()-3:r.top()+3);
-    auto *v=list->viewport();mouse(v,QEvent::MouseButtonPress,start,Qt::LeftButton,Qt::LeftButton);
-    for(int i=1;i<=10;++i)mouse(v,QEvent::MouseMove,start+(end-start)*i/10,Qt::NoButton,Qt::LeftButton);
-    if(escape){
-        // Losing the focus for a moment must not hand Escape to the window,
-        // which would offer to close.
-        QFocusEvent away(QEvent::FocusOut,Qt::ActiveWindowFocusReason);QApplication::sendEvent(list,&away);key(list,Qt::Key_Escape);
-    }
-    mouse(v,QEvent::MouseButtonRelease,end,Qt::LeftButton,Qt::NoButton);QApplication::processEvents();
-}
-QStringList names(QListWidget *l){QStringList n;for(int i=0;i<l->count();++i)n+=l->item(i)->data(Qt::UserRole).toString();return n;}
-QList<qint64> pictures(QListWidget *l){QList<qint64> n;for(int i=0;i<l->count();++i)n+=qvariant_cast<QPixmap>(l->item(i)->data(Qt::DecorationRole)).cacheKey();return n;}
-// Text that does not fit its control, and controls that overlap.
-QString layoutFault(QWidget *root){
-    QVector<QWidget*> shown;
-    for(auto *w:root->findChildren<QWidget*>()){
-        if(!w->isVisibleTo(root)||w->visibleRegion().isEmpty())continue;
-        const auto text=[&]{if(auto *b=qobject_cast<QAbstractButton*>(w))return b->text();if(auto *l=qobject_cast<QLabel*>(w))return l->text();if(auto *s=qobject_cast<QSpinBox*>(w))return s->text();if(auto *c=qobject_cast<QComboBox*>(w))return c->currentText();return QString();}();
-        if(text.isEmpty()||w->objectName()=="productionPreview"||w->objectName()=="qt_spinbox_lineedit")continue;
-        shown+=w;
-        if(w->visibleRegion().boundingRect().width()<w->width()-1)return QString("\"%1\" is cut off at the side").arg(text);
-        if(w->height()<w->minimumSizeHint().height()-1)return QString("\"%1\" is %2 high, needs %3").arg(text).arg(w->height()).arg(w->minimumSizeHint().height());
-        int needs=w->fontMetrics().horizontalAdvance(text),room=w->width();
-        if(auto *s=qobject_cast<QSpinBox*>(w)){
-            for(int v:{s->minimum(),s->maximum()})needs=std::max(needs,s->fontMetrics().horizontalAdvance(s->prefix()+QString::number(v)+s->suffix()));
-            room=s->findChild<QLineEdit*>()->contentsRect().width()-3;
-        }else if(!qobject_cast<QToolButton*>(w))needs=w->minimumSizeHint().width();
-        if(needs>room)return QString("\"%1\" needs %2 pixels, has %3").arg(text).arg(needs).arg(room);
-    }
-    for(int i=0;i<shown.size();++i)for(int j=0;j<i;++j){
-        auto *a=shown[i],*b=shown[j];if(a->isAncestorOf(b)||b->isAncestorOf(a))continue;
-        const QRect x(a->mapTo(root,QPoint()),a->size()),y(b->mapTo(root,QPoint()),b->size());
-        if((a->visibleRegion().translated(x.topLeft())&b->visibleRegion().translated(y.topLeft())).boundingRect().width()>1)return QString("controls overlap: %1 and %2").arg(a->objectName()+a->metaObject()->className(),b->objectName()+b->metaObject()->className());
-    }
-    return {};
-}
-}
-
 bool checkStudioWorkspace(const ProductionRecoveryHooks &hooks,const QString &folder){
     problem.clear();if(!QDir().mkpath(folder))return false;
     qApp->setAttribute(Qt::AA_DontUseNativeDialogs,true);

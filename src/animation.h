@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 // Append-only motion IDs: projects with the original five modes retain
 // their exact motion and timing. Playback state never becomes a project edit.
@@ -129,10 +130,27 @@ double trackEasing(TrackEase easing,double phase,int curveA=25,int curveB=75);
 TimelinePose evaluateTrack(const TimelineTrack &track,double time);
 TimelineKey timelineKeyAt(const TimelineTrack &track,int time);
 const TimelinePose *findTimelinePose(const AnimationSample &sample,TrackTarget target,int index=0);
+// The length really played, which is a whole number of frames.
+inline double timelineLength(const AnimationSettings &a){return animationIntervals(a)*1000./a.fps;}
+// The time, 0-1000, of an animation that started `ms` ago. After the end it is
+// 1000, or within the next repeat.
+double timelineTimeAt(const AnimationSettings &a,double ms);
+// Adds a key with the values the track has at that time, or finds the one that
+// is there. Returns its place, or -1 if the track is full.
+int insertTimelineKey(TimelineTrack &track,int time);
+// Keys keep their order and never share a time: limits for this key.
+std::pair<int,int> timelineKeyRange(const TimelineTrack &track,int key);
+// How well a ready-made motion can become keys. `result` always is a valid
+// timeline with the same length, frame rate and repeat. A layer gets a track
+// for the whole artwork, a scene one for the camera.
+enum class TimelineConversion { Exact, Close, Impossible };
+TimelineConversion timelineConversion(const AnimationSettings &a,bool scene,AnimationSettings &result);
 QMatrix4x4 timelineTransform(const TimelinePose &pose,QVector3D pivot={});
 QString timelineTrackName(TrackTarget target,int index=0,const TimelineTargets &names={});
 QStringList trackEasingNames();
 QJsonArray encodeTimelineTracks(const QVector<TimelineTrack> &tracks);
+// The same content in memory, to compare. Much quicker with many keys.
+QByteArray timelineTracksState(const QVector<TimelineTrack> &tracks);
 bool decodeTimelineTracks(const QJsonValue &json,QVector<TimelineTrack> &tracks,QString &error);
 QByteArray encodeTimelinePreset(const AnimationSettings &a);
 bool decodeTimelinePreset(const QByteArray &bytes,AnimationSettings &a,QString &error);

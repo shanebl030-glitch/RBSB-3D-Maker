@@ -1,4 +1,5 @@
 #include "animation.h"
+#include <array>
 #include <QJsonObject>
 #include <QJsonDocument>
 #include <QSet>
@@ -88,11 +89,22 @@ QString timelineTrackName(TrackTarget target,int index,const TimelineTargets &na
     default:return "Unknown track";
     }
 }
+// One list of numbers for the file and for the state, so they cannot differ.
+static std::array<int,13> keyNumbers(const TimelineKey &k){
+    const auto &p=k.pose;return {p.time,p.x,p.y,p.zoom,p.rx,p.ry,p.rz,p.opacity,int(k.easing),k.curveA,k.curveB,k.intensity,k.perspective};
+}
+QByteArray timelineTracksState(const QVector<TimelineTrack> &tracks){
+    QByteArray result;const auto add=[&](qint64 n){result+=QByteArray::number(n);result+=',';};add(tracks.size());
+    for(const auto &t:tracks){
+        add(int(t.target));add(t.index);add(t.enabled);add(t.keys.size());
+        for(const auto &k:t.keys){for(const int n:keyNumbers(k))add(n);add(k.colour.rgb()&0xffffff);}
+    }return result;
+}
 QJsonArray encodeTimelineTracks(const QVector<TimelineTrack> &tracks){
     QJsonArray result;
     for(const auto &t:tracks){
         QJsonArray keys;for(const auto &k:t.keys){
-            const auto &p=k.pose;keys.append(QJsonArray{p.time,p.x,p.y,p.zoom,p.rx,p.ry,p.rz,p.opacity,int(k.easing),k.curveA,k.curveB,k.intensity,k.perspective,k.colour.name()});
+            QJsonArray key;for(const int n:keyNumbers(k))key.append(n);key.append(k.colour.name());keys.append(key);
         }
         result.append(QJsonObject{{"target",int(t.target)},{"index",t.index},{"enabled",t.enabled},{"keys",keys}});
     }return result;
@@ -157,6 +169,47 @@ AnimationSettings timelineFromAnimation(const AnimationSettings &a){
     if(t.keys.isEmpty()){TimelineKey start,end;end.pose.time=1000;t.keys={start,end};}
     next.tracks={t};return next;
 }
+double timelineTimeAt(const AnimationSettings &a,double ms){
+    const double length=timelineLength(a);ms=std::max(0.,ms);
+    // A hair before the end of a repeat is its end: frame times are not exact.
+    if(a.loop){ms=std::fmod(ms,length);if(length-ms<1e-6)ms=0;}
+    return std::min(1000.,ms*1000./length);
+}
+int insertTimelineKey(TimelineTrack &track,int time){
+    int i=0;while(i<track.keys.size()&&track.keys[i].pose.time<time)++i;
+    if(i<track.keys.size()&&track.keys[i].pose.time==time)return i;
+    if(track.keys.size()>=64)return -1;
+    track.keys.insert(i,timelineKeyAt(track,time));return i;
+}
+std::pair<int,int> timelineKeyRange(const TimelineTrack &t,int key){
+    return {key>0?t.keys[key-1].pose.time+1:0,key+1<t.keys.size()?t.keys[key+1].pose.time-1:1000};
+}
+TimelineConversion timelineConversion(const AnimationSettings &a,bool scene,AnimationSettings &result){
+    result=timelineFromAnimation(a);if(a.mode==MotionMode::Timeline||a.mode==MotionMode::None)return TimelineConversion::Exact;
+    auto &main=result.tracks[0];TimelineTrack test;
+    const auto reset=[&]{TimelineKey first,last;last.pose.time=1000;main.keys={first,last};};
+    if(scene)main.target=TrackTarget::Camera; // what such a motion moves
+    if(animationScope(a)!=MotionScope::Artwork||(a.mode!=MotionMode::CustomKeys&&!insertTimelineMotion(test,a,0,1000))){reset();return TimelineConversion::Impossible;}
+    if(!scene)for(auto &k:main.keys){k.pose.x=qRound(k.pose.x*.9);k.pose.y=qRound(k.pose.y*.9);} // layers move in these steps
+    else if(std::any_of(main.keys.cbegin(),main.keys.cend(),[](const auto &k){return k.pose.opacity!=100;})){
+        // A camera cannot fade; the whole scene can.
+        TimelineTrack fade;for(auto &k:main.keys){TimelineKey f;f.pose.time=k.pose.time;f.pose.opacity=k.pose.opacity;f.easing=k.easing;k.pose.opacity=100;fade.keys.append(f);}
+        result.tracks.append(fade);
+    }
+    double worst=0;
+    for(int f=0;f<=animationIntervals(a);++f){
+        const auto from=animationSample(a,f),to=animationSample(result,f);float opacity=1;
+        if(scene){
+            if(const auto *whole=findTimelinePose(to,TrackTarget::Artwork))opacity=whole->opacity;
+            for(const float d:{from.x-to.x,from.y-to.y,from.scale-to.scale,from.perspective-to.perspective,(from.angles-to.angles).length()/57.3f})worst=std::max(worst,double(std::abs(d)));
+        }else{
+            const auto *pose=findTimelinePose(to,TrackTarget::Artwork);opacity=pose->opacity;
+            const auto x=groupAnimationTransform(from,{},.9f),y=timelineTransform(*pose);for(int i=0;i<16;++i)worst=std::max(worst,double(std::abs(x.constData()[i]-y.constData()[i])));
+        }
+        worst=std::max(worst,double(std::abs(from.opacity-opacity)));
+    }
+    return worst<.002?TimelineConversion::Exact:TimelineConversion::Close;
+}
 int timelineTest(){
     auto fail=[](const char *why){qCritical()<<"Timeline QA:" <<why;return 1;};
     AnimationSettings a;a.mode=MotionMode::Timeline;a.loop=false;
@@ -175,6 +228,35 @@ int timelineTest(){
     auto motion=animationPresets().first().settings;TimelineTrack sequence;
     if(!insertTimelineMotion(sequence,motion,0,400)||!insertTimelineMotion(sequence,motion,600,1000)||sequence.keys.size()!=34)return fail("sequenced motion insertion");
     auto frozen=evaluateTrack(sequence,500);if(!std::isfinite(frozen.angles.y()))return fail("sequence gap");
+    // Keys: adding, order and limits.
+    TimelineTrack edit=t;if(insertTimelineKey(edit,0)!=0||edit.keys.size()!=2||insertTimelineKey(edit,500)!=1||edit.keys.size()!=3||!(edit.keys[1].pose==timelineKeyAt(t,500).pose))return fail("insert a key");
+    if(timelineKeyRange(edit,0)!=std::pair(0,499)||timelineKeyRange(edit,1)!=std::pair(1,999)||timelineKeyRange(edit,2)!=std::pair(501,1000))return fail("key limits");
+    TimelineTrack full;for(int i=0;i<64;++i){TimelineKey q;q.pose.time=i*10;full.keys.append(q);}
+    if(insertTimelineKey(full,5)!=-1||full.keys.size()!=64||insertTimelineKey(full,630)!=63)return fail("full track");
+    // The time within an animation: shorter, longer, repeated, other frame rate.
+    AnimationSettings clip=a;clip.durationMs=2000;clip.fps=30;clip.loop=false;
+    if(timelineTimeAt(clip,0)!=0||timelineTimeAt(clip,500)!=250||timelineTimeAt(clip,2000)!=1000||timelineTimeAt(clip,9000)!=1000)return fail("time in an animation");
+    clip.loop=true;if(timelineTimeAt(clip,2000)!=0||timelineTimeAt(clip,4500)!=250)return fail("time in a repeat");
+    clip.fps=7;clip.durationMs=1050;if(timelineLength(clip)!=1000||std::abs(timelineTimeAt(clip,1250)-250)>1e-6)return fail("length in whole frames");
+    // Conversion says how close it is, and keeps length, rate and repeat.
+    const auto convert=[&](AnimationSettings from,bool scene,TimelineConversion want){
+        from.durationMs=1700;from.fps=23;AnimationSettings to;const auto got=timelineConversion(from,scene,to);
+        return got==want&&validAnimation(to)&&to.mode==MotionMode::Timeline&&to.durationMs==1700&&to.fps==23&&to.loop==from.loop;
+    };
+    AnimationSettings keys;keys.mode=MotionMode::CustomKeys;{MotionKey q,w;w.time=1000;w.x=50;w.opacity=20;keys.keys={q,w};}
+    AnimationSettings still;still.mode=MotionMode::RotateY;still.startAngle=still.endAngle=30;
+    AnimationSettings turn=still;turn.endAngle=360;AnimationSettings letters;letters.mode=MotionMode::Typewriter;letters.scope=MotionScope::Character;
+    AnimationSettings fade;fade.mode=MotionMode::FadeIn;AnimationSettings shine;shine.mode=MotionMode::Shimmer;AnimationSettings crawl;crawl.mode=MotionMode::PerspectiveCrawl;
+    for(const bool scene:{false,true})if(!convert(still,scene,TimelineConversion::Exact)||!convert(turn,scene,TimelineConversion::Close)||!convert(shine,scene,TimelineConversion::Impossible)||!convert(crawl,scene,TimelineConversion::Impossible)||!convert(letters,scene,TimelineConversion::Impossible))return fail(scene?"conversion for a scene":"conversion for a layer");
+    AnimationSettings faded;timelineConversion(fade,true,faded);if(faded.tracks.size()!=2||faded.tracks[1].target!=TrackTarget::Artwork||faded.tracks[1].keys.first().pose.opacity!=0)return fail("fading scene conversion");
+    for(const auto &preset:animationPresets())for(const bool scene:{false,true}){
+        AnimationSettings to;const auto kind=timelineConversion(preset.settings,scene,to);if(!validAnimation(to))return fail("preset conversion");
+        // "Close" must mean close: compare what is drawn.
+        if(kind!=TimelineConversion::Impossible&&!scene)for(int f=0;f<=animationIntervals(to);++f){
+            const auto x=animationSample(preset.settings,f),y=animationSample(to,f);const auto *pose=findTimelinePose(y,TrackTarget::Artwork);
+            if(!pose||std::abs(x.x*.9f-pose->x)>.35f||std::abs(x.y*.9f-pose->y)>.35f||std::abs(x.scale-pose->scale)>.25f)return fail(qPrintable("not close: "+preset.name));
+        }
+    }
     qInfo()<<"Timeline QA passed: independent target interpolation, curves, camera, light, motion insertion and portable presets.";
     return 0;
 }

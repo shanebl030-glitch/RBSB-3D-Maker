@@ -205,4 +205,6 @@ The owner approved 0.9.0-dev16.1, which corrects the memory limit of Undo and Re
 
 The owner approved the new workspace from a plan with mock-ups: larger preview, scene strip with pictures, layer list with an eye and a padlock, folding property sections, menus for less frequent commands, and a position that stays in place while editing. File format, rendering and export are unchanged, so dev16.1 remains a safe rollback.
 
-The owner approved 0.9.0-dev17.1, which corrects layer commands used during playback after the independent review of dev17. The rollback is dev16.1, not dev17. Keyframes inside the Studio (dev18) and moving objects on the preview (dev19) are proposals that each need approval.
+The owner approved 0.9.0-dev17.1, which corrects layer commands used during playback after the independent review of dev17. The rollback is dev16.1, not dev17.
+
+The owner accepted dev17.1 and approved 0.9.0-dev18, keyframes inside the Studio, after the independent review of its plan. File format, rendering and exports are unchanged, so dev17.1 remains a safe rollback. Keyframes inside the Studio (dev18) and moving objects on the preview (dev19) are proposals that each need approval.

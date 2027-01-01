@@ -7923,6 +7923,8 @@ int main(int argc,char **argv){
     recoveryCheck("--production-history-smoke",checkProductionHistory);
     recoveryCheck("--production-workspace-smoke",checkStudioWorkspace);
     recoveryCheck("--production-commands-smoke",checkStudioPlaybackCommands);
+    recoveryCheck("--production-keyframes-smoke",checkStudioKeyframes);
+    recoveryCheck("--production-keyframes-playback-smoke",checkStudioKeyframesMoving);
     recoveryCheck("--recovery-production-interrupt",runInterruptedSave);
     recoveryCheck("--recovery-production-interrupted",checkAfterInterruptedSave);
     recoveryCheck("--recovery-production-fixture",runProductionCrashFixture);

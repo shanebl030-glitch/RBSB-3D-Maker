@@ -4,6 +4,29 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev18 — keyframes inside Production Studio
+
+### Added
+- A **Keyframes** panel between the play controls and the scenes, for the
+  selected layer or for the scene, its camera and its lights. Click its title
+  to open or close it; it starts closed and the choice is remembered.
+- Times in seconds of the scene. Add, drag, type, step by one frame with
+  Alt+arrows, and delete keys while the whole production stays in view.
+- The values of the selected key are at the top of the properties.
+- Every change is an Undo step. One drag is one step, and Escape cancels it.
+- **Turn into keyframes…** for layers and scenes that use a ready-made motion.
+  It first says whether the result is the same, similar or not possible.
+
+### Unchanged
+- The Timeline window, the file format, rendering and exports.
+
+### Known limits
+- Key times are saved as 1/1000 of an animation. In one longer than about 33
+  seconds at 30 frames per second a key cannot be on every exact frame; the
+  time that is really saved is shown.
+- In a layer that has keyframes, changing the length of its scene does not
+  stretch them. Use **⋯ > Animation length…**.
+
 ## 0.9.0-dev17.1 — layer commands during playback
 
 Use this instead of dev17.

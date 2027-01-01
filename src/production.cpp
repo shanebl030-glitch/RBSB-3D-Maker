@@ -68,6 +68,11 @@ int productionFrameAt(const Production &p,int scene,double ms){
     const int first=sceneStart(p,scene),end=scene+1<p.scenes.size()?sceneStart(p,scene+1):productionFrameCount(p);
     return qBound(first,first+qRound(ms*p.fps/1000.),std::max(first,end-1));
 }
+double productionTimeIn(const Production &p,int scene,int frame){return (frame-sceneStart(p,scene))*1000./p.fps;}
+int productionFrameIn(const Production &p,int scene,double ms){
+    return sceneStart(p,scene)+qBound(0,int(std::lround(std::clamp(ms,0.,1e6)*p.fps/1000.)),intervals(p.scenes[scene].durationMs,p.fps)-1);
+}
+double productionTail(const Production &p,int scene){return (intervals(p.scenes[scene].durationMs,p.fps)-overlap(p,scene))*1000./p.fps;}
 int productionSceneFrame(const Production &p,int scene){return productionFrameAt(p,scene,overlap(p,scene-1)*1000./p.fps);}
 ProductionPosition productionPosition(const Production &p,int frame){
     ProductionPosition pos;if(p.scenes.isEmpty())return pos;
@@ -114,7 +119,11 @@ QJsonObject productionJson(const Production &p,const std::function<QJsonValue(co
 }
 QByteArray productionState(const Production &p){
     QString error;if(!validProduction(p,error))return {};
-    return QJsonDocument(productionJson(p,[](const NativeProject &art){return QJsonValue(QString::fromUtf8(nativeProjectState(art)));})).toJson(QJsonDocument::Compact);
+    // The artworks follow the other fields, each with its size in those fields.
+    // Put inside them as text, each would be converted and escaped once more.
+    QByteArray artworks;
+    const auto fields=QJsonDocument(productionJson(p,[&](const NativeProject &art){const auto state=nativeProjectState(art);artworks+=state;return QJsonValue(state.size());})).toJson(QJsonDocument::Compact);
+    return fields+artworks;
 }
 void productionAssets(const Production &p,const std::function<void(const void *,qint64)> &use){
     const auto texture=[&](const SurfaceTexture &t){if(!t.png.isEmpty())use(t.png.constData(),t.png.size()+t.image.sizeInBytes());};
@@ -241,6 +250,16 @@ int productionTest(){
             if(scene!=(at.second>=0?at.second:at.first)||scene<last||productionFrameAt(q,scene,productionSceneTime(q,k))!=k)return fail("scene of a frame");
             last=scene;
         }
+        // The whole length of every scene, with both of its transitions.
+        for(int i=0;i<4;++i){
+            int own=0;
+            for(int k=0;k<productionFrameCount(q);++k){
+                const auto at=productionPosition(q,k);if(at.first!=i&&at.second!=i)continue;++own;
+                const double ms=productionTimeIn(q,i,k);if(qRound(ms)!=(at.first==i?at.firstMs:at.secondMs)||productionFrameIn(q,i,ms)!=k)return fail("time within a whole scene");
+                if((ms>=productionTail(q,i)-1e-6)!=(at.first==i&&at.second>=0))return fail("start of the next transition");
+            }
+            if(own!=std::max(1,int(std::lround(q.scenes[i].durationMs*fps/1000.)))||productionFrameIn(q,i,-50)!=productionFrameIn(q,i,0)||productionFrameIn(q,i,1e6)!=productionFrameIn(q,i,0)+own-1)return fail("limits of a whole scene");
+        }
         for(int i=0;i<4;++i){const int k=productionSceneFrame(q,i);const auto at=productionPosition(q,k);if(productionSceneAt(q,k)!=i||(i==0&&k!=0)||(fps>=10&&i==3&&at.second>=0))return fail("first frame of a scene");}
     }
     {
@@ -267,6 +286,9 @@ int productionTest(){
         auto svg2=svg;if(!parseSvgShape("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><path d='M0 0L9 0L0 9Z'/></svg>","a",svg2,error))return fail("state fixture "+error);
         art.geometry.design.customShape=svg;
         using Edit=std::function<void(Production &)>;const auto first=[](Production &q)->ProductionLayer &{return q.scenes[0].layers[0];};
+        TimelineKey start,end;end.pose.time=900;TimelineTrack word;word.target=TrackTarget::Word;word.keys={end};TimelineTrack whole;whole.keys={start,end};start.pose.time=100;whole.keys[0]=start;
+        art.animation.mode=MotionMode::Timeline;art.animation.tracks={whole,word};
+        const auto tracks=[&](Production &q)->QVector<TimelineTrack> &{return first(q).art.animation.tracks;};const auto key=[&](Production &q)->TimelineKey &{return tracks(q)[0].keys[0];};
         const QVector<QPair<const char*,Edit>> edits{
             {"frame rate",[](auto &q){q.fps=11;}},{"scene name",[](auto &q){q.scenes[1].name="Other";}},{"duration",[](auto &q){q.scenes[0].durationMs+=100;}},
             {"transition",[](auto &q){q.scenes[0].transition=SceneTransition::SlideLeft;}},{"overlap",[](auto &q){q.scenes[0].transitionMs+=50;}},
@@ -279,10 +301,14 @@ int productionTest(){
             {"width",[&](auto &q){first(q).transform.width++;}},{"height",[&](auto &q){first(q).transform.height++;}},{"depth",[&](auto &q){first(q).transform.depth++;}},
             {"rotate x",[&](auto &q){first(q).transform.rx++;}},{"rotate y",[&](auto &q){first(q).transform.ry++;}},{"rotate z",[&](auto &q){first(q).transform.rz++;}},
             {"text",[&](auto &q){first(q).art.text+="!";}},{"font",[&](auto &q){first(q).art.font.setItalic(true);}},{"colour",[&](auto &q){first(q).art.look.front=Qt::magenta;}},
-            {"layer motion",[&](auto &q){first(q).art.animation.mode=MotionMode::RotateY;}},
+            {"layer motion",[&](auto &q){auto &a=first(q).art.animation;a.mode=MotionMode::RotateY;a.tracks.clear();}},
             {"image replaced",[&](auto &q){first(q).art.look.textures[0]=blue;}},{"images swapped",[&](auto &q){std::swap(first(q).art.look.textures[0],first(q).art.look.textures[1]);}},
             {"image setting",[&](auto &q){first(q).art.look.textures[0].scale++;}},{"image name",[&](auto &q){first(q).art.look.textures[0].name="other";}},{"background image",[&](auto &q){first(q).art.backdrop.image=blue;}},
-            {"lettering image",[&](auto &q){first(q).art.geometry.runs[0].part.textures[0].texture=blue;}},{"SVG",[&](auto &q){first(q).art.geometry.design.customShape=svg2;}}};
+            {"lettering image",[&](auto &q){first(q).art.geometry.runs[0].part.textures[0].texture=blue;}},{"SVG",[&](auto &q){first(q).art.geometry.design.customShape=svg2;}},
+            {"track target",[&](auto &q){tracks(q)[0].target=TrackTarget::Lettering;}},{"track part",[&](auto &q){tracks(q)[1].index++;}},{"track off",[&](auto &q){tracks(q)[0].enabled=false;}},{"track order",[&](auto &q){tracks(q).swapItemsAt(0,1);}},{"track removed",[&](auto &q){tracks(q).removeLast();}},
+            {"key removed",[&](auto &q){tracks(q)[0].keys.removeLast();}},{"key moved to the next track",[&](auto &q){auto &t=tracks(q);t[1].keys.prepend(t[0].keys.takeLast());}},{"keys of the scene",[&](auto &q){q.scenes[0].environment.animation=first(q).art.animation;}},
+            {"key time",[&](auto &q){key(q).pose.time++;}},{"key x",[&](auto &q){key(q).pose.x++;}},{"key y",[&](auto &q){key(q).pose.y++;}},{"key scale",[&](auto &q){key(q).pose.zoom++;}},{"key rotate x",[&](auto &q){key(q).pose.rx++;}},{"key rotate y",[&](auto &q){key(q).pose.ry++;}},{"key rotate z",[&](auto &q){key(q).pose.rz++;}},{"key opacity",[&](auto &q){key(q).pose.opacity--;}},
+            {"key easing",[&](auto &q){key(q).easing=TrackEase::Bounce;}},{"curve start",[&](auto &q){key(q).curveA++;}},{"curve end",[&](auto &q){key(q).curveB--;}},{"key intensity",[&](auto &q){key(q).intensity++;}},{"key perspective",[&](auto &q){key(q).perspective++;}},{"key colour",[&](auto &q){key(q).colour=QColor("#fffffe");}}};
         const auto file=encodeProduction(base),state=productionState(base);
         if(file.isEmpty()||state.isEmpty())return fail("state fixture");
         for(const auto &[name,edit]:edits){

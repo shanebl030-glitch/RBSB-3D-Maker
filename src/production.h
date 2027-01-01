@@ -46,6 +46,12 @@ int productionSceneAt(const Production &p,int frame);
 // to the frames that belong to the scene.
 double productionSceneTime(const Production &p,int frame);
 int productionFrameAt(const Production &p,int scene,double ms);
+// The same for the whole length of the scene, including the part where the
+// next scene already comes in and that productionSceneAt() gives to the next.
+double productionTimeIn(const Production &p,int scene,int frame);
+int productionFrameIn(const Production &p,int scene,double ms);
+// Where the next scene starts to come in, in the time of this scene.
+double productionTail(const Production &p,int scene);
 // The first frame that shows only this scene, after any transition into it.
 int productionSceneFrame(const Production &p,int scene);
 bool validProduction(const Production &p,QString &error);
