@@ -93,7 +93,10 @@ void ReorderList::mousePressEvent(QMouseEvent *e){
 }
 void ReorderList::mouseMoveEvent(QMouseEvent *e){
     // The base class would select every row the pointer crosses.
-    if(!(e->buttons()&Qt::LeftButton)){QListWidget::mouseMoveEvent(e);return;}
+    if(!(e->buttons()&Qt::LeftButton)){
+        if(from>=0)cancelDrag(); // the button was released over another window
+        QListWidget::mouseMoveEvent(e);return;
+    }
     const auto at=e->position().toPoint();
     if(from<0||(gap<0&&(at-start).manhattanLength()<QApplication::startDragDistance()))return;
     auto *bar=along()?horizontalScrollBar():verticalScrollBar();const int pos=along()?at.x():at.y(),end=along()?viewport()->width():viewport()->height();
@@ -110,7 +113,6 @@ void ReorderList::keyPressEvent(QKeyEvent *e){
     if(gap>=0&&e->key()==Qt::Key_Escape){cancelDrag();return;} // and keep the window open
     QListWidget::keyPressEvent(e);
 }
-void ReorderList::focusOutEvent(QFocusEvent *e){cancelDrag();QListWidget::focusOutEvent(e);}
 void ReorderList::paintEvent(QPaintEvent *e){
     QListWidget::paintEvent(e);if(gap<0||!count())return;
     const auto r=visualItemRect(item(std::min(gap,count()-1)));QPainter p(viewport());const auto colour=palette().color(QPalette::Text);

@@ -19,7 +19,6 @@ protected:
     void mouseReleaseEvent(QMouseEvent *e)override;
     void mouseDoubleClickEvent(QMouseEvent *e)override;
     void keyPressEvent(QKeyEvent *e)override;
-    void focusOutEvent(QFocusEvent *e)override;
     void paintEvent(QPaintEvent *e)override;
 private:
     int from=-1,gap=-1;QPoint start; // gap: the place between rows, from 0 to count()

@@ -29,7 +29,11 @@ void drag(QListWidget *list,int from,int to,bool after,bool escape=false){
     const QPoint end=across?QPoint(after?r.right()-3:r.left()+3,box.y()):QPoint(box.x(),after?r.bottom()-3:r.top()+3);
     auto *v=list->viewport();mouse(v,QEvent::MouseButtonPress,start,Qt::LeftButton,Qt::LeftButton);
     for(int i=1;i<=10;++i)mouse(v,QEvent::MouseMove,start+(end-start)*i/10,Qt::NoButton,Qt::LeftButton);
-    if(escape)key(list,Qt::Key_Escape);
+    if(escape){
+        // Losing the focus for a moment must not hand Escape to the window,
+        // which would offer to close.
+        QFocusEvent away(QEvent::FocusOut,Qt::ActiveWindowFocusReason);QApplication::sendEvent(list,&away);key(list,Qt::Key_Escape);
+    }
     mouse(v,QEvent::MouseButtonRelease,end,Qt::LeftButton,Qt::NoButton);QApplication::processEvents();
 }
 QStringList names(QListWidget *l){QStringList n;for(int i=0;i<l->count();++i)n+=l->item(i)->data(Qt::UserRole).toString();return n;}
@@ -124,7 +128,7 @@ bool checkStudioWorkspace(const ProductionRecoveryHooks &hooks,const QString &fo
         drag(layers,0,2,true);if(!check(names(layers)==QStringList({"One layer 2","One layer 3","One layer 1"})&&layers->currentRow()==2&&steps()==before+1,"drag a layer down: "+names(layers).join(", ")))return false;
         drag(layers,2,1,false);if(!check(names(layers)==QStringList({"One layer 2","One layer 1","One layer 3"})&&layers->currentRow()==1&&steps()==before+2,"drag a layer up: "+names(layers).join(", ")))return false;
         drag(layers,1,1,true);drag(layers,1,0,true);drag(layers,1,2,false);if(!check(steps()==before+2,"a drop in place added an Undo step"))return false;
-        drag(layers,1,0,false,true);if(!check(names(layers).value(1)=="One layer 1"&&steps()==before+2,"Escape did not cancel a drag"))return false;
+        if(!answers([&]{drag(layers,1,0,false,true);},{}))return false;if(!check(names(layers).value(1)=="One layer 1"&&steps()==before+2,"Escape did not cancel a drag"))return false;
         undo->click();undo->click();if(!check(names(layers)==QStringList({"One layer 1","One layer 2","One layer 3"}),"undo of two drags"))return false;
         if(!done("eye, padlock and dragging layers"))return false;
 
@@ -207,6 +211,8 @@ bool checkStudioWorkspace(const ProductionRecoveryHooks &hooks,const QString &fo
 
         // Eight scenes, twelve layers, both sizes: nothing cut off.
         if(!open(file8))return false;
+        wait(250); // the preview draws first; the pictures begin after 400 ms
+        if(!check(pictures(scenes).contains(0),"pictures were drawn too early to measure"))return false;
         const auto pause=longestPause([]{},[&]{return !drawn();});
         qInfo()<<"Studio workspace: longest pause while drawing 8 scene pictures"<<pause<<"ms";
         check(pause<(qEnvironmentVariable("RBSB_SPEED_ALLOWANCE","1").toDouble()>1?200:100),QString("drawing scene pictures paused the window for %1 ms").arg(pause));
