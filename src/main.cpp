@@ -15,6 +15,7 @@
 #include "model_export.h"
 #include "help_center.h"
 #include "recovery_store.h"
+#include "single_instance.h"
 #include "production_recovery.h"
 #include "production_recovery_checks.h"
 #include "recovery_dialog.h"
@@ -98,6 +99,7 @@
 #include <QSlider>
 #include <QLabel>
 #include <QPushButton>
+#include <unistd.h>
 #include <QTimer>
 #include <QEventLoop>
 #include <QImage>
@@ -2131,6 +2133,20 @@ static AdvancedProcessResult runBenchmarkProcess(const QProcessEnvironment &envi
     }
     return result;
 }
+
+// Knows whether any event handler is still running: an open dialog, or a long
+// task that keeps the window painted. Another file must not open inside one.
+class Application final : public QApplication {
+public:
+    using QApplication::QApplication;
+    static bool busy(){return depth>1;}
+    bool notify(QObject *receiver,QEvent *event) override {
+        struct Level{Level(){++depth;}~Level(){--depth;}} level;
+        return QApplication::notify(receiver,event);
+    }
+private:
+    static inline thread_local int depth=0;
+};
 
 class Window final : public QMainWindow {
 public:
@@ -4865,6 +4881,19 @@ public:
             }
         }
         if(QString why;!checkAnimationMenu(folder,why))return fail(why);
+        // This check keeps the window alive inside an event handler, as an
+        // export does. A file from a second launch must not open meanwhile.
+        {
+            const auto before=nativeProjectState(captureProject());const auto title=windowTitle();
+            const auto file=QDir(folder).filePath("second-launch.rbsb3d");auto other=captureProject();setProductionText(other,"SECOND LAUNCH");
+            QString error;if(!writeNativeProject(file,other,error))return fail("second launch fixture: "+error);
+            const bool accepted=launchesReady;launchesReady=true;bool plain=false,opened=false;
+            receiveLaunch({{},{},{},[&]{plain=true;},[]{return true;}});
+            receiveLaunch({file,{},{},[&]{opened=true;},[]{return true;}});
+            QElapsedTimer t;t.start();while(t.elapsed()<600)QApplication::processEvents(QEventLoop::AllEvents,10);
+            launches.clear();launchTimer->stop();launchesReady=accepted;QFile::remove(file);
+            if(!plain||opened||windowTitle()!=title||nativeProjectState(captureProject())!=before)return fail("second launch during a long task");
+        }
         if(!grab().save(QDir(folder).filePath("interface.png"))||!dock->grab().save(QDir(folder).filePath("properties.png")))return fail("capture");
         qInfo()<<"Interface QA passed: creator credit, version,"<<toolboxes.size()<<"complete headings and centred icons at scale"<<devicePixelRatioF();return true;
     }
@@ -6107,6 +6136,33 @@ protected:
 public:
     void offerRecovery(){showRecovery(true);}
 
+    // A second launch brings this window forward at once. Its file waits until
+    // no dialog, menu, drag or long task is in progress, then opens like
+    // File > Open, with the usual question about unsaved changes.
+    void receiveLaunch(LaunchRequest request){
+        activateForLaunch(this,request);
+        if(request.file.isEmpty()){request.done();return;}
+        launches.append(std::move(request));
+        if(!launchTimer){
+            launchTimer=new QTimer(this);launchTimer->setInterval(100);
+            connect(launchTimer,&QTimer::timeout,this,[this]{openNextLaunch();});
+        }
+        launchTimer->start();
+        statusBar()->showMessage("Waiting to open "+QFileInfo(launches.back().file).fileName(),5000);
+    }
+    void acceptLaunches(){launchesReady=true;}
+    void openNextLaunch(){
+        if(!launchesReady||Application::busy()||!isVisible()||QApplication::activeModalWidget()||QApplication::activePopupWidget()||QApplication::mouseButtons()!=Qt::NoButton)return;
+        const auto request=launches.takeFirst();
+        if(launches.isEmpty())launchTimer->stop();
+        if(!request.waiting())return;
+        // The project already open is not loaded again: that would only lose
+        // its unsaved changes and Undo history.
+        const auto canonical=QFileInfo(request.file).canonicalFilePath();
+        if(canonical.isEmpty()||projectPath.isEmpty()||canonical!=QFileInfo(projectPath).canonicalFilePath())openNative(request.file,true);
+        request.done();
+    }
+
     bool checkAdvancedGraphicsWorkspace(const QString &folder,bool full){
         auto fail=[](const QString &why){qCritical()<<"Advanced benchmark QA failed:"<<why;return false;};
         if(!view->ready||!QDir().mkpath(folder)||!findChild<QAction*>("advancedGraphicsBenchmarkAction"))return fail("initial workspace");
@@ -6682,6 +6738,9 @@ private:
     AnimationPanel *animationPanel=nullptr;
     QDockWidget *animationDock=nullptr;
     QString projectPath,importName;
+    QList<LaunchRequest> launches;
+    QTimer *launchTimer=nullptr;
+    bool launchesReady=false;
     QByteArray savedProjectState;
     bool importedUnsaved=false;
     NativeProject initialProject;
@@ -7757,6 +7816,17 @@ static int appIconTest(){
     qInfo()<<"Branded application icon: all nine native sizes, desktop identity and window inheritance passed";
     return 0;
 }
+static int reportNotResponding(int argc,char **argv){
+    {
+        QApplication app(argc,argv);QGuiApplication::setDesktopFileName("rbsb-3d-maker");QApplication::setWindowIcon(brandedAppIcon());
+        QMessageBox box(QMessageBox::Warning,"RBSB 3D Maker is not responding","RBSB 3D Maker is already open, but it is not answering.");
+        box.setInformativeText("It may still be starting or finishing a long task, so wait a moment and try again. If it stays frozen, end it with System Monitor and start it again. Unsaved work is then offered from its last recovery copy, when there is one.");
+        auto *again=box.addButton("Try again",QMessageBox::AcceptRole);box.addButton(QMessageBox::Close);box.setDefaultButton(again);box.exec();
+        if(box.clickedButton()!=again)return 5;
+    }
+    // Start over, so that graphics choices are made before Qt is loaded.
+    ::execv("/proc/self/exe",argv);return 5;
+}
 int main(int argc,char **argv){
     bool probe=false,testSession=false,advancedWorker=false,advancedSmoke=false;
     for(int i=1;i<argc;++i){
@@ -7765,10 +7835,14 @@ int main(int argc,char **argv){
         if(a=="--advanced-benchmark-worker"||a=="--advanced-benchmark-worker-smoke"){advancedWorker=true;advancedSmoke=a.endsWith("-smoke");}
         if(a.endsWith("-test")||a=="--smoke"||a.endsWith("-smoke")||a.startsWith("--recovery-"))testSession=true;
     }
+    SingleInstance instance;auto claim=SingleInstance::Claim::Unavailable;
+    if(QString file;SingleInstance::applies(argc,argv,file))claim=instance.claim(file);
+    if(claim==SingleInstance::Claim::Delivered)return 0;
+    if(claim==SingleInstance::Claim::NotResponding)return reportNotResponding(argc,argv);
     if(!probe&&!advancedWorker)prepareGraphicsLaunch(QString::fromLocal8Bit(argv[0]),testSession);
     QSurfaceFormat format;format.setVersion(3,3);format.setProfile(QSurfaceFormat::CoreProfile);
     format.setDepthBufferSize(24);format.setStencilBufferSize(8);format.setSamples(4);QSurfaceFormat::setDefaultFormat(format);
-    QApplication app(argc,argv);
+    Application app(argc,argv);
     if(probe)return graphicsProbe();
     if(advancedWorker)return runAdvancedWorker(advancedSmoke);
     QGuiApplication::setDesktopFileName("rbsb-3d-maker");
@@ -7801,6 +7875,7 @@ int main(int argc,char **argv){
     if(const int i=int(app.arguments().indexOf("--production-first-save"));i>=0)
         return ProductionRecovery::firstSaveTest(app.arguments().value(i+1),app.arguments().value(i+2),app.arguments().value(i+3),app.arguments().value(i+4));
     if(app.arguments().contains("--production-recovery-test"))return ProductionRecovery::selfTest();
+    if(app.arguments().contains("--single-instance-test"))return SingleInstance::selfTest();
     if(app.arguments().contains("--recovery-store-test"))return RecoveryStore::selfTest();
     const auto args=app.arguments();
     QTemporaryDir temporaryProtection;
@@ -7809,12 +7884,17 @@ int main(int argc,char **argv){
     for(const char *flag:{"--recovery-production-fixture","--recovery-production-after","--recovery-production-full"})if(args.contains(flag))protectionRoot=args.value(args.indexOf(flag)+1);
     if(args.contains("--recovery-crash-fixture"))protectionRoot=args.value(args.indexOf("--recovery-crash-fixture")+1);
     if(args.contains("--recovery-after-crash"))protectionRoot=args.value(args.indexOf("--recovery-after-crash")+1);
+    // Give up the place after the window has gone, but before Qt itself.
+    struct Place{SingleInstance &held;~Place(){held.stop();}} place{instance};
     Window w(protectionRoot);
+    if(claim==SingleInstance::Claim::Owner)instance.listen([&](LaunchRequest request){w.receiveLaunch(std::move(request));});
     if(args.contains("--open-project")){const int i=args.indexOf("--open-project");if(i+1>=args.size()||!w.openNative(args.at(i+1),false))return 4;}
     // Desktop/file-manager association invokes the binary with a single path.
     if(args.size()==2&&args.at(1).endsWith(".rbsb3d",Qt::CaseInsensitive)&&!w.openNative(args.at(1),true))return 4;
     w.show();
-    if(args.size()==1)QTimer::singleShot(650,&w,[&]{w.offerRecovery();});
+    // Files from other launches wait until the start-up recovery offer is over.
+    if(args.size()==1)QTimer::singleShot(650,&w,[&]{w.offerRecovery();w.acceptLaunches();});
+    else QTimer::singleShot(0,&w,[&]{w.acceptLaunches();});
     if(args.contains("--advanced-benchmark-smoke")){
         const int i=args.indexOf("--advanced-benchmark-smoke");
         QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAdvancedGraphicsWorkspace(args.value(i+1),args.contains("--full"))?0:38);});

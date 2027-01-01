@@ -4,6 +4,24 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev15 — one window at a time
+
+Project formats and the layout are unchanged.
+
+### Changed
+- Starting RBSB 3D Maker again brings the open window to the front instead of
+  opening a second one. Two projects can no longer be open side by side.
+- Double-clicking an `.rbsb3d` file opens it in that window, after the usual
+  question about unsaved changes. It waits while a dialog, Production Studio or
+  an export is in use. A project that is already open is not loaded again.
+- If the open copy does not answer for 20 seconds, a message explains why and
+  offers to try again.
+
+### Known limits
+- An older version left open during an update is not detected.
+- Not tested on a Wayland desktop, which may only mark the window in the
+  taskbar instead of bringing it to the front.
+
 ## 0.9.0-dev14.3 — safer first saves
 
 Project formats and the layout are unchanged.

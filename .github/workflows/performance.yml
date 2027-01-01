@@ -1,7 +1,7 @@
 name: Render performance candidate QA
 on:
   push:
-    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery]
+    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery, dev/dev15-single-window]
     paths:
       - src/main.cpp
       - src/graphics_preferences*

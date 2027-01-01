@@ -1,0 +1,42 @@
+name: Single window candidate QA
+on:
+  push:
+    branches: [dev/dev15-single-window]
+    paths:
+      - src/single_instance*
+      - src/window_activation.cpp
+      - src/main.cpp
+      - packaging/**
+      - tests/verify_single_instance.py
+      - CMakeLists.txt
+      - .github/workflows/single-window.yml
+permissions:
+  contents: read
+jobs:
+  single-window:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build, graphics and desktop test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core ffmpeg zlib1g-dev xdotool x11-utils metacity imagemagick libglib2.0-bin xdg-utils shared-mime-info
+      - name: Build and protocol checks
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          QT_QPA_PLATFORM=offscreen ./build/rbsb-3d-maker --single-instance-test
+      - name: Real launches, source build
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" python3 tests/verify_single_instance.py ./build/rbsb-3d-maker artifacts/source
+      - name: Real launches, installed package, menu entry and file type
+        run: |
+          (cd build && cpack -G DEB)
+          sudo apt-get install -y ./build/*.deb
+          xvfb-run -a -s "-screen 0 1600x1000x24" python3 tests/verify_single_instance.py "$(command -v rbsb-3d-maker)" artifacts/installed --installed
+      - name: Keep pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: single-window
+          path: artifacts

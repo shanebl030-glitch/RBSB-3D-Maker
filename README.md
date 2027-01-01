@@ -2,7 +2,7 @@
 
 **Created By Shane BlackbuRn**
 
-Current development version: 0.9.0-dev14.3. See [CHANGELOG.md](CHANGELOG.md).
+Current development version: 0.9.0-dev15. See [CHANGELOG.md](CHANGELOG.md).
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
@@ -374,3 +374,7 @@ MP4 and WebM exports convert and label their colours (BT.709 for HD, BT.601 for 
 ### Production Studio protection (0.9.0-dev14 development)
 
 Production Studio makes a background recovery copy every 30 seconds while there are unsaved changes and keeps the last three saved versions of each production. **File → Recovery & backups…** and the button in Production Studio list them. Copies are stored in `production-recovery` and `production-backups` beside the artwork copies, normally in `~/.local/share/rbsb-3d-maker`. The **Animation ▾** toolbar dropdown opens Animation Studio, Production Studio and animation export. Run `--production-recovery-test`, `--production-recovery-smoke FOLDER` and `tests/verify_production_recovery.sh BINARY FOLDER` for the related checks.
+
+### One window at a time (0.9.0-dev15 development)
+
+An ordinary launch, with or without an `.rbsb3d` file, uses the copy already open for the same user, desktop display and settings folders. The lock is released by the system when a process ends, so a crash leaves nothing to clean up. Requests go through a private socket in the user's runtime folder. Checks, the graphics probe and benchmark workers are exempt. If the runtime folder cannot be used, the application starts normally without this safeguard. It does not replace the save and backup locks. Run `--single-instance-test` and, with xdotool, x11-utils and a window manager, `python3 tests/verify_single_instance.py BINARY FOLDER`.
