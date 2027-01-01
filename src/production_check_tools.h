@@ -45,7 +45,10 @@ inline bool answers(const std::function<void()> &action,const QVector<Step> &ste
     timer.stop();
     return check(next==steps.size(),QString("only %1 of %2 windows appeared").arg(next).arg(steps.size()))&&problem.isEmpty();
 }
-inline bool press(QWidget *w,const char *name){auto *b=w->findChild<QPushButton*>(name);if(!b||!b->isEnabled())return false;b->click();return true;}
+inline bool press(QWidget *w,const char *name){
+    if(auto *a=w->findChild<QAction*>(name)){if(!a->isEnabled())return false;a->trigger();return true;} // in a menu
+    auto *b=w->findChild<QPushButton*>(name);if(!b||!b->isEnabled())return false;b->click();return true;
+}
 inline Step file(const QString &name){return [name](QDialog *d){
     auto *f=qobject_cast<QFileDialog*>(d);auto *e=f?f->findChild<QLineEdit*>("fileNameEdit"):nullptr;if(!e)return false;
     e->setText(name);return QMetaObject::invokeMethod(f,"accept",Qt::QueuedConnection);

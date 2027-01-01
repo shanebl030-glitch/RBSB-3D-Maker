@@ -4,6 +4,35 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev17 — new Production Studio workspace
+
+Project files, rendering and exports are unchanged.
+
+### Changed
+- The preview is about 27% wider and taller in the standard window.
+- Scenes are a strip along the bottom, with a picture, the length, the number of
+  layers and the transition to the next scene.
+- Each layer has an eye (visible) and a padlock (locked) in the list. Drag
+  layers and scenes to change their order; a drag is one Undo step.
+- Properties are in sections that fold away. The Studio remembers which are open.
+- New, Open, Save as and Recovery & backups are in the File menu. Adding a layer
+  is in + Add. Commands for the selected layer, the selected scene and playback
+  are in the ⋯ buttons; right-clicking a layer or scene opens the same menu.
+- Keys for the list in use: F2 rename, Ctrl+D copy, Delete, Alt+arrows move.
+- Editing, Undo and Redo keep the preview at the same moment instead of
+  returning to the start of the scene.
+- Selecting a scene shows its first moment after any transition into it. Moving
+  the position slider selects the scene shown there.
+- Play starts from the current position. Restart goes back to the beginning.
+- A scene command or click during playback acts on the highlighted scene.
+- Return in a name or number field no longer presses a button.
+
+### Known limits
+- Keyframes still open in their own window, and objects are moved with numbers,
+  not on the preview.
+- A window at the smallest size needs a screen of at least 2080 × 1320 pixels at
+  200% scaling.
+
 ## 0.9.0-dev16.1 — Undo memory limit
 
 ### Fixed

@@ -18,6 +18,9 @@ bool checkProductionSaving(const ProductionRecoveryHooks &hooks,const QString &f
 // The memory limit of Undo and Redo, with small images and a small limit, then
 // with full-size images and the real limit.
 bool checkProductionHistory(const ProductionRecoveryHooks &hooks,const QString &folder);
+// The Production Studio window: every function by mouse and keyboard, the
+// position while editing, scene pictures and the layout.
+bool checkStudioWorkspace(const ProductionRecoveryHooks &hooks,const QString &folder);
 bool runInterruptedSave(const ProductionRecoveryHooks &hooks,const QString &folder);
 bool checkAfterInterruptedSave(const ProductionRecoveryHooks &hooks,const QString &folder);
 // The fixture edits, waits for an automatic copy, writes `ready` and then

@@ -7921,6 +7921,7 @@ int main(int argc,char **argv){
     recoveryCheck("--production-speed-smoke",checkProductionSpeed);
     recoveryCheck("--production-save-smoke",checkProductionSaving);
     recoveryCheck("--production-history-smoke",checkProductionHistory);
+    recoveryCheck("--production-workspace-smoke",checkStudioWorkspace);
     recoveryCheck("--recovery-production-interrupt",runInterruptedSave);
     recoveryCheck("--recovery-production-interrupted",checkAfterInterruptedSave);
     recoveryCheck("--recovery-production-fixture",runProductionCrashFixture);

@@ -200,3 +200,7 @@ The owner renamed the application from RBSB 3D Maker to RBSB 3D Text Maker and a
 The owner approved fast editing, background saving, 100 grouped Undo steps with a memory limit, and a playback report, with the save rules agreed with the independent reviewer. File format, layout, rendering and export are unchanged, so dev15.1 remains a safe rollback. Later stages (workspace layout, built-in timeline, direct editing on the preview and the 1.0 candidate) are proposals that each need approval.
 
 The owner approved 0.9.0-dev16.1, which corrects the memory limit of Undo and Redo after the independent review of dev16. dev16 remains the rollback.
+
+## Approved 0.9.0-dev17 Production Studio workspace
+
+The owner approved the new workspace from a plan with mock-ups: larger preview, scene strip with pictures, layer list with an eye and a padlock, folding property sections, menus for less frequent commands, and a position that stays in place while editing. File format, rendering and export are unchanged, so dev16.1 remains a safe rollback. Keyframes inside the Studio (dev18) and moving objects on the preview (dev19) are proposals that each need approval.

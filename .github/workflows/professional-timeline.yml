@@ -1,7 +1,7 @@
 name: Professional timeline candidate QA
 on:
   push:
-    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery, dev/dev15-single-window, dev/dev15.1-rename, dev/dev16-studio-speed, dev/dev16.1-undo-memory]
+    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery, dev/dev15-single-window, dev/dev15.1-rename, dev/dev16-studio-speed, dev/dev16.1-undo-memory, dev/dev17-studio-workspace]
     paths:
       - src/**
       - CMakeLists.txt

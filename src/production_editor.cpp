@@ -11,6 +11,8 @@
 #include <QPointer>
 #include <QThread>
 #include <QEventLoop>
+#include <QCryptographicHash>
+#include "production_widgets.h"
 #include <QDebug>
 #include <array>
 #include <functional>
@@ -63,20 +65,25 @@ class Studio final:public QDialog {
     QString recoveredSource,recoveredName;
     bool unsaved=false; // recovered work has no saved file to compare with
     quint64 edits=0,protectedEdits=0;
-    QListWidget *scenes,*layers;
-    QLabel *preview,*status,*frameLabel;
+    SceneStrip *scenes;
+    LayerList *layers;
+    QLabel *preview,*status,*timeLabel;
     QSlider *scrub;
     QSpinBox *duration,*transitionDuration,*fps,*speed,*zoom;
     QComboBox *transition;
-    QCheckBox *visible,*locked,*loop,*shadows,*reflection,*ao;
+    QCheckBox *loop,*shadows,*reflection,*ao;
     QLineEdit *sceneName,*layerName;
     QWidget *layerInspector;
+    Section *layerSection,*sceneSection;
+    QScrollArea *properties;
+    QAction *visible,*locked,*layerRename,*layerCopy,*layerDelete,*layerUp,*layerDown,*layerSave,*sceneRename,*sceneCopy,*sceneDelete,*sceneLeft,*sceneRight;
     QPushButton *undo,*redo,*play,*exportButton;
-    QTimer timer,refreshTimer,settleTimer;
+    QTimer timer,refreshTimer,settleTimer,pictureTimer;
+    QHash<QByteArray,QPixmap> pictures; // by the content of the scene
     PreviewScaler scaler;
     QElapsedTimer elapsed;
     int selectedScene=0,selectedLayer=0,frame=0,origin=0;
-    bool syncing=false,playing=false,whole=false,exporting=false;
+    bool syncing=false,playing=false,exporting=false;
     std::array<QSpinBox*,9> transform{};
     std::array<QSpinBox*,3> camera{};
     ProductionScene &scene(){return model.scenes[selectedScene];}
@@ -84,14 +91,46 @@ class Studio final:public QDialog {
     QPushButton *button(const QString &title,QBoxLayout *layout,std::function<void()> fn,const QString &name={}){
         auto *b=new QPushButton(title);if(!name.isEmpty())b->setObjectName(name);layout->addWidget(b);connect(b,&QPushButton::clicked,this,std::move(fn));return b;
     }
+    // A button that opens a menu.
+    QMenu *menu(const QString &title,QBoxLayout *layout,const QString &name,const QString &help={}){
+        auto *b=new QPushButton(title);b->setObjectName(name);b->setToolTip(help);b->setAccessibleName(help.isEmpty()?title:help);layout->addWidget(b);
+        auto *m=new QMenu(b);b->setMenu(m);
+        if(title=="⋯"){b->setStyleSheet("QPushButton::menu-indicator { image: none; width: 0px; } QPushButton { min-width: 0px; padding: 4px 9px; }");b->setFixedWidth(b->fontMetrics().horizontalAdvance(title)+24);}
+        return m;
+    }
+    QAction *command(QMenu *m,const QString &title,const QString &name,std::function<void()> fn){
+        auto *a=m->addAction(title);a->setObjectName(name);connect(a,&QAction::triggered,this,std::move(fn));return a;
+    }
+    // A command of a list. Its keys work only while that list has the focus.
+    QAction *command(QMenu *m,QWidget *list,const QString &title,const QString &name,const QKeySequence &keys,std::function<void()> fn){
+        auto *a=command(m,title,name,std::move(fn));a->setShortcut(keys);a->setShortcutContext(Qt::WidgetShortcut);a->setShortcutVisibleInContextMenu(true);list->addAction(a);return a;
+    }
     QSpinBox *spin(QFormLayout *f,const QString &label,int lo,int hi,const QString &suffix={}){
         auto *b=new QSpinBox;b->setRange(lo,hi);b->setSuffix(suffix);b->setKeyboardTracking(false);f->addRow(label,b);return b;
     }
     void warn(const QString &error){QMessageBox::warning(this,"Production Studio",error);}
-    void pause(){reportTimer.stop();if(playing)settleTimer.start(120);playing=false;timer.stop();play->setText("Play");}
+    // Stops playback. The selected scene stays, so what follows (an edit, or a
+    // dialog for it) still concerns the scene whose properties are shown.
+    void pause(){reportTimer.stop();if(playing){settleTimer.start(120);pictureTimer.start(400);}playing=false;timer.stop();play->setText("Play");showPosition();}
+    // Stops playback and selects the scene that the preview shows.
+    void stop(){pause();follow();}
+    void follow(){
+        if(const int at=productionSceneAt(model,frame);at!=selectedScene){endGesture();selectedScene=at;selectedLayer=0;sync();}
+    }
+    // Before something that uses the selected scene: show that scene.
+    void showSelected(){
+        pause();if(productionSceneAt(model,frame)!=selectedScene){frame=productionSceneFrame(model,selectedScene);sync();}
+    }
+    void selectScene(int i){endGesture();pause();selectedScene=i;selectedLayer=0;frame=productionSceneFrame(model,i);sync();}
+    void showPosition(){
+        const int at=productionSceneAt(model,frame);const double length=model.scenes[at].durationMs;
+        scenes->setPosition(at,qBound(0.,productionSceneTime(model,frame)/length,1.),playing);
+        timeLabel->setText(QString("%1 / %2 s").arg(double(frame)/model.fps,0,'f',2).arg(double(productionFrameCount(model))/model.fps,0,'f',2));
+        status->setText(QString("%1 scenes · %2 layers in scene · frame %3 of %4").arg(model.scenes.size()).arg(scene().layers.size()).arg(frame+1).arg(productionFrameCount(model)));
+    }
     void startPlaying(){
-        if(!whole||frame>=scrub->maximum())frame=0;
-        whole=true;playing=true;play->setText("Pause");playback={};origin=frame;elapsed.restart();timer.start(33);queuePreview();
+        if(frame>=scrub->maximum())frame=0;
+        playing=true;play->setText("Pause");playback={};origin=frame;elapsed.restart();timer.start(33);queuePreview();
     }
     void endGesture(){gesture=nullptr;}
     void checkpoint(const void *control){
@@ -104,7 +143,13 @@ class Studio final:public QDialog {
     void trimHistory(){trimProductionHistory(undoStack,redoStack,model,HistorySteps,productionHistoryLimit);}
     // `control` groups quick changes of that control into one Undo step.
     void change(std::function<void()> fn,bool rebuild=false,bool refresh=true,const void *control=nullptr){
-        if(syncing||exporting)return;checkpoint(control);fn();trimHistory();if(rebuild)scene().touch();whole=false;if(refresh)sync();else queuePreview();
+        if(syncing||exporting)return;
+        const auto id=scene().id;const bool here=productionSceneAt(model,frame)==selectedScene;const double time=productionSceneTime(model,frame);
+        checkpoint(control);fn();trimHistory();if(rebuild)scene().touch();
+        // The preview stays at the same time in the same scene, wherever that
+        // scene is now. Another scene is shown from its first full frame.
+        frame=here&&scene().id==id?productionFrameAt(model,selectedScene,time):productionSceneFrame(model,selectedScene);
+        if(refresh)sync();else queuePreview();
     }
     void layerChange(std::function<void(ProductionLayer&)> fn,bool rebuild=false,const void *control=nullptr){
         auto *l=layer();if(!l||l->locked)return;
@@ -112,26 +157,44 @@ class Studio final:public QDialog {
     }
     void history(bool backwards){
         auto &from=backwards?undoStack:redoStack;auto &to=backwards?redoStack:undoStack;
-        if(from.isEmpty())return;++edits;endGesture();pause();to.append(model);model=from.takeLast();trimHistory();whole=false;sync();
+        if(from.isEmpty())return;++edits;endGesture();pause();
+        const auto id=scene().id;const bool here=productionSceneAt(model,frame)==selectedScene;const double time=productionSceneTime(model,frame);
+        to.append(model);model=from.takeLast();trimHistory();
+        int at=0;while(at<model.scenes.size()&&model.scenes[at].id!=id)++at;
+        const bool same=at<model.scenes.size();selectedScene=same?at:qBound(0,selectedScene,int(model.scenes.size())-1);
+        frame=same&&here?productionFrameAt(model,selectedScene,time):productionSceneFrame(model,selectedScene);sync();
     }
-    void queuePreview(){if(!exporting)refreshTimer.start(25);}
+    void queuePreview(){if(!exporting){refreshTimer.start(25);pictureTimer.start(400);}}
     void sync(){
         syncing=true;selectedScene=qBound(0,selectedScene,int(model.scenes.size())-1);
         auto &s=scene();selectedLayer=qBound(-1,selectedLayer,int(s.layers.size())-1);
-        scenes->clear();for(int i=0;i<model.scenes.size();++i)scenes->addItem(QString("%1. %2").arg(i+1).arg(model.scenes[i].name));
-        scenes->setCurrentRow(selectedScene);layers->clear();
-        for(const auto &l:s.layers)layers->addItem((l.visible?QString():QString("[Hidden] "))+(l.locked?QString("[Locked] "):QString())+l.name);
+        const auto rows=[](QListWidget *list,qsizetype n){while(list->count()>n)delete list->takeItem(list->count()-1);while(list->count()<n)list->addItem(QString());};
+        scenes->cancelDrag();layers->cancelDrag(); // the rows may now be others
+        rows(scenes,model.scenes.size());
+        for(int i=0;i<model.scenes.size();++i){
+            const auto &c=model.scenes[i];const bool last=i+1==model.scenes.size();QString next;const char *shortNames[]={"Cut","Crossfade","Black","Slide"};
+            const auto after=last?QString():transition->itemText(int(c.transition));
+            if(!last)next=QString(shortNames[int(c.transition)])+(c.transition==SceneTransition::Cut?QString():QString(" %1 s").arg(c.transitionMs/1000.,0,'g',3));
+            scenes->setScene(i,c.name,QString("%1 s · %2 %3").arg(c.durationMs/1000.,0,'g',4).arg(c.layers.size()).arg(c.layers.size()==1?"layer":"layers"),next,after,c.durationMs);
+        }
+        scenes->finish();scenes->setCurrentRow(selectedScene);scenes->scrollToItem(scenes->item(selectedScene));
+        rows(layers,s.layers.size());for(int i=0;i<s.layers.size();++i)layers->setLayer(i,s.layers[i].name,s.layers[i].visible,s.layers[i].locked);
         layers->setCurrentRow(selectedLayer);sceneName->setText(s.name);duration->setValue(s.durationMs);transition->setCurrentIndex(int(s.transition));transitionDuration->setValue(s.transitionMs);
         transitionDuration->setEnabled(s.transition!=SceneTransition::Cut&&selectedScene+1<model.scenes.size());
         fps->setValue(model.fps);zoom->setValue(qRound(s.environment.zoom*100));
         for(int i=0;i<3;++i)camera[size_t(i)]->setValue(qRound(s.environment.angles[i]));
         shadows->setChecked(s.environment.lighting.shadows.enabled);reflection->setChecked(s.environment.lighting.reflection.enabled);ao->setChecked(s.environment.lighting.occlusion.enabled);
-        const auto *l=layer();layerInspector->setEnabled(l&&!l->locked);visible->setEnabled(l);locked->setEnabled(l);visible->setChecked(l&&l->visible);locked->setChecked(l&&l->locked);
+        const auto *l=layer();const bool free=l&&!l->locked;layerInspector->setEnabled(free);
+        layerSection->setTitle(l?"Layer: "+l->name:QString("Layer"));sceneSection->setTitle("Scene: "+s.name);
+        visible->setEnabled(l);locked->setEnabled(l);visible->setChecked(l&&l->visible);locked->setChecked(l&&l->locked);
+        layerRename->setEnabled(free);layerDelete->setEnabled(free);layerSave->setEnabled(l);layerCopy->setEnabled(l&&s.layers.size()<ProductionMaxLayers);
+        layerUp->setEnabled(free&&selectedLayer>0);layerDown->setEnabled(free&&selectedLayer+1<s.layers.size());
+        sceneDelete->setEnabled(model.scenes.size()>1);sceneLeft->setEnabled(selectedScene>0);sceneRight->setEnabled(selectedScene+1<model.scenes.size());
         layerName->setText(l?l->name:QString());const auto t=l?l->transform:ObjectTransform{};
         const int values[]={t.x,t.y,t.z,t.width,t.height,t.depth,t.rx,t.ry,t.rz};for(int i=0;i<9;++i)transform[size_t(i)]->setValue(values[i]);
         undo->setEnabled(!undoStack.isEmpty());redo->setEnabled(!redoStack.isEmpty());
         scrub->setRange(0,std::max(0,productionFrameCount(model)-1));frame=qBound(0,frame,scrub->maximum());scrub->setValue(frame);
-        showTitle();syncing=false;queuePreview();
+        showTitle();syncing=false;showPosition();queuePreview();
     }
     void showTitle(){setWindowTitle("Production Studio — "+(!path.isEmpty()?QFileInfo(path).fileName():recoveredName.isEmpty()?QString("Untitled"):recoveredName+" (recovered)")+(dirty()?" *":""));}
     bool dirty()const{return unsaved||productionState(model)!=savedState;}
@@ -165,10 +228,10 @@ class Studio final:public QDialog {
     // Everything a replaced document resets: history, selection and recovery.
     void replaceModel(Production next,const QString &file){
         pause();model=std::move(next);path=file;savedState=productionState(model);unsaved=false;endGesture();recoveredSource.clear();recoveredName.clear();
-        undoStack.clear();redoStack.clear();selectedScene=selectedLayer=frame=0;whole=false;clearProtection();sync();
+        undoStack.clear();redoStack.clear();selectedScene=selectedLayer=frame=0;pictures.clear();clearProtection();sync();
     }
     void browseRecovery(){
-        pause();
+        stop();
         for(;;){
             QString warning,error;const auto entries=recovery.store().entries(true,&warning);
             if(entries.isEmpty()){showNoRecovery(this,recovery.store().directory(),warning);return;}
@@ -187,15 +250,49 @@ class Studio final:public QDialog {
         else if(!moving)settleTimer.stop();
         RasterOptions opt;opt.size=scaler.size(preview,moving);opt.meshQuality=int(MeshQuality::Preview);
         QElapsedTimer cost;cost.start();
-        QString error;const auto image=whole?renderProductionFrame(model,frame,opt,render,error):render(scene(),0,opt,error);
+        QString error;const auto image=renderProductionFrame(model,frame,opt,render,error);
         if(image.isNull()){preview->setPixmap(QPixmap{});preview->setText(error.isEmpty()?"Preview unavailable":error);pause();}
         else{
             scaler.rendered(moving,cost.elapsed());PreviewScaler::show(preview,image);
             if(playing&&moving)playback.frame(frame,double(cost.nsecsElapsed())/1e6,opt.size);
         }
-        const auto pos=productionPosition(model,frame);frameLabel->setText(whole?QString("Frame %1 / %2 · %3").arg(frame+1).arg(productionFrameCount(model)).arg(model.scenes[pos.first].name):QString("Editing %1 · Fast preview").arg(scene().name));
-        status->setText(QString("%1 scenes · %2 layers in scene · %3 s").arg(model.scenes.size()).arg(scene().layers.size()).arg(double(productionFrameCount(model))/model.fps,0,'f',2));
+        showPosition();
     }
+    // Draws one missing scene picture when nothing else needs the graphics
+    // card, then waits before the next.
+    void drawPicture(){
+        const auto *front=QApplication::activeModalWidget();
+        if(!isVisible())return;
+        if(playing||exporting||waiting||!saves.isEmpty()||refreshTimer.isActive()||settleTimer.isActive()||(front&&front!=this)){pictureTimer.start(500);return;}
+        const double scale=devicePixelRatioF();
+        // The selected scene last, because its shapes then stay ready for use.
+        QVector<int> order;for(int i=0;i<model.scenes.size();++i)if(i!=selectedScene)order.append(i);
+        order.append(selectedScene);
+        for(const int i:order){
+            Production one;one.fps=model.fps;one.scenes={model.scenes[i]};auto &s=one.scenes[0];
+            s.name="Scene";s.transition=SceneTransition::Cut;s.transitionMs=0;
+            for(auto &l:s.layers){l.name="Layer";l.locked=false;} // none of these can be seen
+            const auto key=QCryptographicHash::hash(productionState(one)+QByteArray::number(scale),QCryptographicHash::Sha256);
+            auto *item=scenes->item(i);
+            if(!pictures.contains(key)){
+                if(pictures.size()>=64)pictures.clear();
+                // Twice the size, then made smaller: smoother, and the renderer's least is 64 pixels.
+                const auto size=(QSizeF(SceneStrip::pictureSize())*scale).toSize();
+                RasterOptions o;o.size=size*2;o.meshQuality=int(MeshQuality::Preview);QString error;QPixmap picture;
+                const auto image=render(model.scenes[i],model.scenes[i].durationMs/2,o,error);
+                if(!image.isNull()){picture=QPixmap::fromImage(image.scaled(size,Qt::IgnoreAspectRatio,Qt::SmoothTransformation));picture.setDevicePixelRatio(scale);}
+                pictures.insert(key,picture);item->setData(Qt::DecorationRole,picture);pictureTimer.start(30);return;
+            }
+            const auto &known=pictures[key];
+            if(qvariant_cast<QPixmap>(item->data(Qt::DecorationRole)).cacheKey()!=known.cacheKey())item->setData(Qt::DecorationRole,known);
+        }
+    }
+    void moveScene(int from,int to){if(from!=to&&to>=0&&to<model.scenes.size())change([&]{model.scenes.move(from,to);selectedScene=to;});}
+    void moveLayer(int from,int to){
+        auto &l=scene().layers;if(from==to||from<0||from>=l.size()||to<0||to>=l.size()||l[from].locked)return;
+        change([&]{scene().layers.move(from,to);selectedLayer=to;},true);
+    }
+    void rename(Section *section,QLineEdit *name){section->open();QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);properties->ensureWidgetVisible(name);name->setFocus(Qt::OtherFocusReason);name->selectAll();}
     void appendLayer(NativeProject art,QString name,bool subtitle=false){
         if(scene().layers.size()>=ProductionMaxLayers){warn("A scene can contain up to 12 layers.");return;}
         change([&]{ProductionLayer l;l.art=std::move(art);l.name=name.left(128);if(subtitle&&!scene().layers.isEmpty()){l.transform.y=-55;l.transform.width=65;l.transform.height=65;}scene().layers.append(l);selectedLayer=int(scene().layers.size())-1;},true);
@@ -221,7 +318,7 @@ class Studio final:public QDialog {
     }
     // Saves in the background. True once the save is under way or not needed.
     bool save(bool choose=false){
-        pause();endGesture();QString file=saves.isEmpty()?path:saves.last().file;
+        stop();endGesture();QString file=saves.isEmpty()?path:saves.last().file;
         if(choose||file.isEmpty())file=QFileDialog::getSaveFileName(this,"Save production",suggestedFile(),"RBSB production (*.rbsbshow)");
         if(file.isEmpty())return false;if(!file.endsWith(".rbsbshow",Qt::CaseInsensitive))file+=".rbsbshow";
         const Save next{model,productionState(model),file};
@@ -284,7 +381,7 @@ class Studio final:public QDialog {
         }
     }
     bool discard(){
-        pause();if(!finishSaving())return false;
+        stop();if(!finishSaving())return false;
         if(!dirty())return true;
         switch(QMessageBox::question(this,"Unsaved production","Save changes to this production?",QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save)){
             case QMessageBox::Save:return save()&&finishSaving();case QMessageBox::Discard:return true;default:return false;
@@ -320,7 +417,7 @@ class Studio final:public QDialog {
         replaceModel(std::move(p),name);
     }
     void motion(bool sceneMotion,bool timeline){
-        pause();if(!sceneMotion&&(!layer()||layer()->locked))return;
+        showSelected();if(!sceneMotion&&(!layer()||layer()->locked))return;
         auto a=sceneMotion?scene().environment.animation:layer()->art.animation;
         if(timeline){
             TimelineTargets targets;
@@ -351,7 +448,7 @@ class Studio final:public QDialog {
         return writeAnimation(target,settings,options,[&](int i,QString &e){return renderProductionFrame(frozen,i,options.raster,render,e);},progress,error);
     }
     void exportMovie(){
-        pause();if(!finishSaving())return;
+        stop();if(!finishSaving())return;
         refreshTimer.stop();settleTimer.stop();AnimationExportDialog d(this,productionExportSettings(model));if(d.exec()!=Accepted)return;
         auto o=d.options();QString target;
         if(o.format==AnimationFormat::PNGSequence){
@@ -369,57 +466,112 @@ class Studio final:public QDialog {
 public:
     Studio(QWidget *parent,const NativeProject &source,const ProductionSceneRenderer &renderer,const QString &protectionRoot,const QString &graphicsName={}):QDialog(parent),model(newProduction(source)),initial(source),render(renderer),graphics(graphicsName),recovery(protectionRoot),recoveryTimer(this){
         setWindowTitle("Production Studio");setObjectName("productionStudio");resize(1280,820);setMinimumSize(1040,660);
-        auto *root=new QVBoxLayout(this);auto *bar=new QHBoxLayout;root->addLayout(bar);
-        button("New",bar,[&]{if(discard())replaceModel(newProduction(initial),{});},"productionNew");
-        button("Open…",bar,[&]{load();},"productionOpen");button("Save",bar,[&]{save();},"productionSave")->setShortcut(QKeySequence::Save);button("Save as…",bar,[&]{save(true);},"productionSaveAs");
-        undo=button("Undo",bar,[&]{history(true);});undo->setShortcut(QKeySequence::Undo);redo=button("Redo",bar,[&]{history(false);});redo->setShortcut(QKeySequence("Ctrl+Shift+Z"));auto *redoAlternate=new QShortcut(QKeySequence("Ctrl+Y"),this);connect(redoAlternate,&QShortcut::activated,this,[&]{history(false);});
-        button("Recovery && backups…",bar,[&]{browseRecovery();},"productionRecovery");
+        auto *root=new QVBoxLayout(this);root->setContentsMargins(6,6,6,6);root->setSpacing(6);auto *bar=new QHBoxLayout;root->addLayout(bar);
+        auto *fileMenu=menu("File",bar,"productionFileMenu");
+        command(fileMenu,"New","productionNew",[&]{if(discard())replaceModel(newProduction(initial),{});});
+        command(fileMenu,"Open…","productionOpen",[&]{load();});fileMenu->addSeparator();
+        command(fileMenu,"Save\tCtrl+S","productionSaveMenu",[&]{save();}); // the button owns the key
+        command(fileMenu,"Save as…","productionSaveAs",[&]{save(true);});fileMenu->addSeparator();
+        command(fileMenu,"Recovery && backups…","productionRecovery",[&]{browseRecovery();});
+        button("Save",bar,[&]{save();},"productionSave")->setShortcut(QKeySequence::Save);
+        undo=button("Undo",bar,[&]{history(true);},"productionUndo");undo->setShortcut(QKeySequence::Undo);redo=button("Redo",bar,[&]{history(false);},"productionRedo");redo->setShortcut(QKeySequence("Ctrl+Shift+Z"));auto *redoAlternate=new QShortcut(QKeySequence("Ctrl+Y"),this);connect(redoAlternate,&QShortcut::activated,this,[&]{history(false);});
         bar->addStretch();exportButton=button("Export production…",bar,[&]{exportMovie();},"exportProduction");
-        auto *split=new QSplitter;root->addWidget(split,1);
-        auto *left=new QWidget;left->setMinimumWidth(230);left->setMaximumWidth(300);auto *leftLayout=new QVBoxLayout(left);leftLayout->setContentsMargins(0,0,0,0);split->addWidget(left);
-        leftLayout->addWidget(new QLabel("Scenes"));scenes=new QListWidget;scenes->setObjectName("productionScenes");leftLayout->addWidget(scenes,1);
-        auto *sceneBar=new QHBoxLayout;leftLayout->addLayout(sceneBar);button("New",sceneBar,[&]{newScene(false);},"addScene");button("Copy",sceneBar,[&]{newScene(true);},"copyScene");button("Delete",sceneBar,[&]{if(model.scenes.size()>1)change([&]{model.scenes.removeAt(selectedScene);selectedScene=std::min(selectedScene,int(model.scenes.size())-1);selectedLayer=0;});},"deleteScene");
-        auto *sceneOrder=new QHBoxLayout;leftLayout->addLayout(sceneOrder);
-        for(int delta:{-1,1})button(delta<0?"Move up":"Move down",sceneOrder,[&,delta]{int at=selectedScene+delta;if(at>=0&&at<model.scenes.size())change([&]{model.scenes.swapItemsAt(selectedScene,at);selectedScene=at;});},delta<0?"sceneUp":"sceneDown");
-        leftLayout->addWidget(new QLabel("Object layers"));layers=new QListWidget;layers->setObjectName("productionLayers");leftLayout->addWidget(layers,2);
-        auto *addBar=new QHBoxLayout;leftLayout->addLayout(addBar);
-        button("+ Text",addBar,[&]{NativeProject a=initial;a.geometry.design=DesignSettings{};a.animation=AnimationSettings{};setProductionText(a,"New text");appendLayer(a,"Text",true);},"addText");
-        button("+ SVG",addBar,[&]{auto file=QFileDialog::getOpenFileName(this,"Import SVG layer",QDir::homePath(),"SVG artwork (*.svg)");if(file.isEmpty())return;SvgShape asset;QString error;if(!importSvgShape(file,asset,error)||!usableSvgShape(asset)){warn(error.isEmpty()?"The SVG cannot form a solid shape.":error);return;}NativeProject a=initial;setProductionText(a,{});a.geometry.design=DesignSettings{};a.geometry.design.mode=DesignMode::Board;a.geometry.design.customShape=asset;a.geometry.design.useCustomShape=true;a.animation=AnimationSettings{};appendLayer(a,QFileInfo(file).baseName());},"addSvg");
-        button("+ Artwork",leftLayout,[&]{auto file=QFileDialog::getOpenFileName(this,"Import artwork layer",QDir::homePath(),"RBSB artwork (*.rbsb3d)");if(file.isEmpty())return;NativeProject art;QString error;if(!readNativeProject(file,art,error)){warn(error);return;}appendLayer(art,QFileInfo(file).baseName());},"addArtwork");
-        button("Add current designer artwork",leftLayout,[&]{appendLayer(initial,"Designer artwork");});
-        auto *layerBar=new QHBoxLayout;leftLayout->addLayout(layerBar);
-        button("Copy",layerBar,[&]{if(layer()&&scene().layers.size()<ProductionMaxLayers)change([&]{auto l=*layer();l.name=(l.name+" copy").left(128);l.locked=false;scene().layers.insert(selectedLayer+1,l);++selectedLayer;},true);},"copyLayer");
-        button("Delete",layerBar,[&]{if(layer()&&!layer()->locked)change([&]{scene().layers.removeAt(selectedLayer);selectedLayer=std::min(selectedLayer,int(scene().layers.size())-1);},true);},"deleteLayer");
-        for(int delta:{-1,1})button(delta<0?"↑":"↓",layerBar,[&,delta]{int at=selectedLayer+delta;if(layer()&&!layer()->locked&&at>=0&&at<scene().layers.size())change([&]{scene().layers.swapItemsAt(selectedLayer,at);selectedLayer=at;},true);},delta<0?"layerUp":"layerDown");
-        visible=new QCheckBox("Visible");locked=new QCheckBox("Locked");leftLayout->addWidget(visible);leftLayout->addWidget(locked);
-        button("Save selected artwork…",leftLayout,[&]{saveLayer();});
-        auto *center=new QWidget;auto *centerLayout=new QVBoxLayout(center);split->addWidget(center);preview=new QLabel;preview->setObjectName("productionPreview");preview->setAlignment(Qt::AlignCenter);preview->setMinimumSize(400,225);preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);preview->setStyleSheet("background:#080a0d;color:#d8e5e9;border:1px solid #344554;");centerLayout->addWidget(preview,1);
-        frameLabel=new QLabel;centerLayout->addWidget(frameLabel);scrub=new QSlider(Qt::Horizontal);scrub->setObjectName("productionScrub");centerLayout->addWidget(scrub);
-        auto *transport=new QHBoxLayout;centerLayout->addLayout(transport);button("Restart",transport,[&]{pause();whole=true;frame=0;scrub->setValue(0);queuePreview();},"productionRestart");
-        play=button("Play",transport,[&]{if(playing)pause();else startPlaying();},"productionPlay");
-        loop=new QCheckBox("Loop");loop->setChecked(true);transport->addWidget(loop);transport->addStretch();
-        button("Playback report…",transport,[&]{pause();whole=false;startPlaying();reportTimer.start(10000);},"productionPlaybackReport")->setToolTip("Plays the production for 10 seconds, then shows how smoothly it ran. Press Pause to stop.");transport->addWidget(new QLabel("Speed"));speed=new QSpinBox;speed->setRange(25,200);speed->setValue(100);speed->setSingleStep(25);speed->setSuffix("%");transport->addWidget(speed);
-        auto *statusRow=new QHBoxLayout;centerLayout->addLayout(statusRow);status=new QLabel;statusRow->addWidget(status);statusRow->addStretch();
-        recoveryStatus=new QLabel;recoveryStatus->setObjectName("productionRecoveryStatus");statusRow->addWidget(recoveryStatus);
-        auto *scroller=new QScrollArea;scroller->setWidgetResizable(true);scroller->setMinimumWidth(340);scroller->setMaximumWidth(440);scroller->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);split->addWidget(scroller);auto *right=new QWidget;scroller->setWidget(right);auto *rightLayout=new QVBoxLayout(right);
-        auto *sceneGroup=new QGroupBox("Scene properties");rightLayout->addWidget(sceneGroup);auto *sf=new QFormLayout(sceneGroup);
-        sceneName=new QLineEdit;sceneName->setMaxLength(128);sf->addRow("Name",sceneName);duration=spin(sf,"Duration",250,60000," ms");duration->setSingleStep(250);
-        transition=new QComboBox;transition->addItems({"Cut","Crossfade","Fade through black","Slide left"});sf->addRow("Transition to next",transition);transitionDuration=spin(sf,"Overlap",0,30000," ms");transitionDuration->setSingleStep(250);
-        fps=spin(sf,"Production FPS",1,60);for(int i=0;i<3;++i)camera[size_t(i)]=spin(sf,QString("Camera %1").arg(QChar(ushort('X'+i))),-180,180,"°");zoom=spin(sf,"Stage zoom",30,400,"%");
-        shadows=new QCheckBox("Cast shadows");reflection=new QCheckBox("Floor reflection");ao=new QCheckBox("Ambient occlusion");sf->addRow(shadows);sf->addRow(reflection);sf->addRow(ao);
-        auto *sceneMotion=new QHBoxLayout;sf->addRow(sceneMotion);button("Motion…",sceneMotion,[&]{motion(true,false);},"sceneMotion");button("Timeline…",sceneMotion,[&]{motion(true,true);},"sceneTimeline");
-        auto *objectGroup=new QGroupBox("Selected layer");layerInspector=objectGroup;rightLayout->addWidget(objectGroup);auto *of=new QFormLayout(objectGroup);layerName=new QLineEdit;layerName->setMaxLength(128);of->addRow("Name",layerName);
-        const char *labels[]={"Position X","Position Y","Position Z","Width","Height","Depth","Rotate X","Rotate Y","Rotate Z"};
-        for(int i=0;i<9;++i){transform[size_t(i)]=spin(of,labels[i],i<3?-500:i<6?5:-720,i<3?500:i<6?400:720,i<6?"%":"°");transform[size_t(i)]->setObjectName(QString("objectTransform%1").arg(i));}
+        auto *split=new QSplitter;split->setChildrenCollapsible(false);root->addWidget(split,1);
+
+        // Layers of the selected scene.
+        auto *left=new QWidget;left->setMinimumWidth(182);left->setMaximumWidth(320);auto *leftLayout=new QVBoxLayout(left);leftLayout->setContentsMargins(0,0,0,0);split->addWidget(left);
+        auto *layerBar=new QHBoxLayout;leftLayout->addLayout(layerBar);auto *layerHeading=new QLabel("<b>Layers</b>");layerBar->addWidget(layerHeading);layerBar->addStretch();
+        layers=new LayerList;layers->setObjectName("productionLayers");layers->setAccessibleName("Layers in the selected scene");leftLayout->addWidget(layers,1);
+        auto *addMenu=menu("+ Add",layerBar,"productionAddMenu","Add a layer");
+        command(addMenu,"Text","addText",[&]{NativeProject a=initial;a.geometry.design=DesignSettings{};a.animation=AnimationSettings{};setProductionText(a,"New text");appendLayer(a,"Text",true);});
+        command(addMenu,"SVG…","addSvg",[&]{auto file=QFileDialog::getOpenFileName(this,"Import SVG layer",QDir::homePath(),"SVG artwork (*.svg)");if(file.isEmpty())return;SvgShape asset;QString error;if(!importSvgShape(file,asset,error)||!usableSvgShape(asset)){warn(error.isEmpty()?"The SVG cannot form a solid shape.":error);return;}NativeProject a=initial;setProductionText(a,{});a.geometry.design=DesignSettings{};a.geometry.design.mode=DesignMode::Board;a.geometry.design.customShape=asset;a.geometry.design.useCustomShape=true;a.animation=AnimationSettings{};appendLayer(a,QFileInfo(file).baseName());});
+        command(addMenu,"Artwork…","addArtwork",[&]{auto file=QFileDialog::getOpenFileName(this,"Import artwork layer",QDir::homePath(),"RBSB artwork (*.rbsb3d)");if(file.isEmpty())return;NativeProject art;QString error;if(!readNativeProject(file,art,error)){warn(error);return;}appendLayer(art,QFileInfo(file).baseName());});
+        command(addMenu,"Current designer artwork","addDesignerArtwork",[&]{appendLayer(initial,"Designer artwork");});
+        auto *layerMenu=menu("⋯",layerBar,"productionLayerMenu","Selected layer");
+        layerRename=command(layerMenu,layers,"Rename","renameLayer",Qt::Key_F2,[&]{rename(layerSection,layerName);});
+        layerCopy=command(layerMenu,layers,"Copy","copyLayer",Qt::CTRL|Qt::Key_D,[&]{if(layer()&&scene().layers.size()<ProductionMaxLayers)change([&]{auto l=*layer();l.name=(l.name+" copy").left(128);l.locked=false;scene().layers.insert(selectedLayer+1,l);++selectedLayer;},true);});
+        layerDelete=command(layerMenu,layers,"Delete","deleteLayer",QKeySequence::Delete,[&]{if(layer()&&!layer()->locked)change([&]{scene().layers.removeAt(selectedLayer);selectedLayer=std::min(selectedLayer,int(scene().layers.size())-1);},true);});layerMenu->addSeparator();
+        layerUp=command(layerMenu,layers,"Move up","layerUp",Qt::ALT|Qt::Key_Up,[&]{moveLayer(selectedLayer,selectedLayer-1);});
+        layerDown=command(layerMenu,layers,"Move down","layerDown",Qt::ALT|Qt::Key_Down,[&]{moveLayer(selectedLayer,selectedLayer+1);});layerMenu->addSeparator();
+        visible=command(layerMenu,"Visible","layerVisible",[]{});visible->setCheckable(true);locked=command(layerMenu,"Locked","layerLocked",[]{});locked->setCheckable(true);layerMenu->addSeparator();
+        layerSave=command(layerMenu,"Save artwork…","saveLayerArtwork",[&]{saveLayer();});
+        layers->setContextMenuPolicy(Qt::CustomContextMenu);connect(layers,&QWidget::customContextMenuRequested,this,[this,layerMenu](const QPoint &at){if(layers->itemAt(at))layerMenu->popup(layers->viewport()->mapToGlobal(at));});
+        layers->moved=[&](int from,int to){moveLayer(from,to);};
+        layers->toggleVisible=[&](int i){change([&]{auto &l=scene().layers[i];l.visible=!l.visible;});};
+        layers->toggleLocked=[&](int i){change([&]{auto &l=scene().layers[i];l.locked=!l.locked;});};
+
+        preview=new QLabel;preview->setObjectName("productionPreview");preview->setAlignment(Qt::AlignCenter);preview->setMinimumSize(400,225);preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);preview->setStyleSheet("background:#080a0d;color:#d8e5e9;border:1px solid #344554;");split->addWidget(preview);
+
+        // Properties, in sections that fold away.
+        properties=new QScrollArea;properties->setObjectName("productionProperties");properties->setWidgetResizable(true);properties->setFrameShape(QFrame::NoFrame);properties->setMaximumWidth(440);properties->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);split->addWidget(properties);
+        auto *right=new QWidget;properties->setWidget(right);auto *rightLayout=new QVBoxLayout(right);rightLayout->setContentsMargins(2,0,4,0);rightLayout->setSpacing(4);
+        const auto section=[&](const QString &id,const QString &heading,bool open){auto *s=new Section(id,heading,open);rightLayout->addWidget(s);return s;};
+        const auto form=[](QWidget *w){auto *f=new QFormLayout(w);f->setContentsMargins(0,2,0,6);return f;};
+        layerSection=section("Layer","Layer",true);layerInspector=layerSection->contents();auto *of=form(layerInspector);
+        layerName=new QLineEdit;layerName->setObjectName("layerName");layerName->setMaxLength(128);of->addRow("Name",layerName);
+        auto *grid=new QGridLayout;grid->setHorizontalSpacing(4);grid->setVerticalSpacing(2);of->addRow(grid);
+        const char *labels[]={"Position X","Position Y","Position Z","Width","Height","Depth","Rotate X","Rotate Y","Rotate Z"};const char *groups[]={"Position","Size","Rotate"};
+        for(int i=0;i<9;++i){
+            auto *b=new QSpinBox;b->setRange(i<3?-500:i<6?5:-720,i<3?500:i<6?400:720);b->setSuffix(i<6?"%":"°");b->setKeyboardTracking(false);
+            b->setObjectName(QString("objectTransform%1").arg(i));b->setAccessibleName(labels[i]);b->setToolTip(labels[i]);transform[size_t(i)]=b;
+            const int row=i/3*2,column=i%3+1;
+            if(!(i%3))grid->addWidget(new QLabel(groups[i/3]),row+1,0);
+            auto *heading=new QLabel(i/3==1?labels[i]:QString(labels[i]).right(1));heading->setForegroundRole(QPalette::PlaceholderText);grid->addWidget(heading,row,column);
+            grid->addWidget(b,row+1,column);grid->setColumnStretch(column,1);
+        }
         auto *textRow=new QHBoxLayout;of->addRow(textRow);
-        button("Text…",textRow,[&]{if(!layer()||layer()->locked)return;bool ok=false;auto t=QInputDialog::getMultiLineText(this,"Edit layer lettering","Text",layer()->art.text,&ok);if(ok&&t!=layer()->art.text){if(t.size()>2000){warn("Text is limited to 2000 characters.");return;}if(layer()->art.geometry.runs.size()>1&&QMessageBox::question(this,"Replace lettering","Changing text here resets rich text formatting. Continue?")!=QMessageBox::Yes)return;layerChange([&](auto &l){setProductionText(l.art,t);},true);}});
-        button("Font…",textRow,[&]{if(!layer()||layer()->locked)return;bool ok=false;auto f=QFontDialog::getFont(&ok,layer()->art.font,this);if(ok&&f!=layer()->art.font)layerChange([&](auto &l){l.art.font=f;for(auto &r:l.art.geometry.runs){r.family=f.family();r.bold=f.bold();r.italic=f.italic();}},true);});
-        auto *appearance=new QHBoxLayout;of->addRow(appearance);
-        button("Colour…",appearance,[&]{if(!layer()||layer()->locked)return;auto &a=layer()->art;auto c=QColorDialog::getColor(a.geometry.design.mode==DesignMode::Text?a.look.front:a.geometry.design.colour,this);if(c.isValid())layerChange([&](auto &l){if(l.art.geometry.design.mode==DesignMode::Text){l.art.look.front=c;for(auto &r:l.art.geometry.runs)r.part.colours[0]=QColor{};}else l.art.geometry.design.colour=c;},true);});
+        button("Text…",textRow,[&]{if(!layer()||layer()->locked)return;bool ok=false;auto t=QInputDialog::getMultiLineText(this,"Edit layer lettering","Text",layer()->art.text,&ok);if(ok&&t!=layer()->art.text){if(t.size()>2000){warn("Text is limited to 2000 characters.");return;}if(layer()->art.geometry.runs.size()>1&&QMessageBox::question(this,"Replace lettering","Changing text here resets rich text formatting. Continue?")!=QMessageBox::Yes)return;layerChange([&](auto &l){setProductionText(l.art,t);},true);}},"layerText");
+        button("Font…",textRow,[&]{if(!layer()||layer()->locked)return;bool ok=false;auto f=QFontDialog::getFont(&ok,layer()->art.font,this);if(ok&&f!=layer()->art.font)layerChange([&](auto &l){l.art.font=f;for(auto &r:l.art.geometry.runs){r.family=f.family();r.bold=f.bold();r.italic=f.italic();}},true);},"layerFont");
+        button("Colour…",textRow,[&]{if(!layer()||layer()->locked)return;auto &a=layer()->art;auto c=QColorDialog::getColor(a.geometry.design.mode==DesignMode::Text?a.look.front:a.geometry.design.colour,this);if(c.isValid())layerChange([&](auto &l){if(l.art.geometry.design.mode==DesignMode::Text){l.art.look.front=c;for(auto &r:l.art.geometry.runs)r.part.colours[0]=QColor{};}else l.art.geometry.design.colour=c;},true);},"layerColour");
         auto *layerMotion=new QHBoxLayout;of->addRow(layerMotion);button("Motion…",layerMotion,[&]{motion(false,false);},"layerMotion");button("Timeline…",layerMotion,[&]{motion(false,true);},"layerTimeline");
-        rightLayout->addStretch();split->setStretchFactor(0,0);split->setStretchFactor(1,1);split->setStretchFactor(2,0);split->setSizes({250,680,350});
-        connect(scenes,&QListWidget::currentRowChanged,this,[&](int i){if(syncing||i<0)return;pause();endGesture();selectedScene=i;selectedLayer=0;whole=false;sync();});
-        connect(layers,&QListWidget::currentRowChanged,this,[&](int i){if(syncing)return;pause();endGesture();selectedLayer=i;whole=false;sync();});
+
+        sceneSection=section("Scene","Scene",true);auto *sf=form(sceneSection->contents());
+        sceneName=new QLineEdit;sceneName->setObjectName("sceneName");sceneName->setMaxLength(128);sf->addRow("Name",sceneName);duration=spin(sf,"Length",250,60000," ms");duration->setObjectName("sceneDuration");duration->setSingleStep(250);
+        transition=new QComboBox;transition->setObjectName("sceneTransition");transition->addItems({"Cut","Crossfade","Fade through black","Slide left"});sf->addRow("To next scene",transition);transitionDuration=spin(sf,"Overlap",0,30000," ms");transitionDuration->setSingleStep(250);
+        auto *sceneMotion=new QHBoxLayout;sf->addRow(sceneMotion);button("Motion…",sceneMotion,[&]{motion(true,false);},"sceneMotion");button("Timeline…",sceneMotion,[&]{motion(true,true);},"sceneTimeline");
+        auto *cf=form(section("Camera","Camera",false)->contents());
+        for(int i=0;i<3;++i)camera[size_t(i)]=spin(cf,QString("Camera %1").arg(QChar(ushort('X'+i))),-180,180,"°");
+        zoom=spin(cf,"Stage zoom",30,400,"%");
+        auto *ef=form(section("Effects","Shadows and effects",false)->contents());
+        shadows=new QCheckBox("Cast shadows");reflection=new QCheckBox("Floor reflection");ao=new QCheckBox("Ambient occlusion");ef->addRow(shadows);ef->addRow(reflection);ef->addRow(ao);
+        auto *pf=form(section("Production","Production",false)->contents());fps=spin(pf,"Frames per second",1,60);fps->setObjectName("productionFps");
+        rightLayout->addStretch();split->setStretchFactor(0,0);split->setStretchFactor(1,1);split->setStretchFactor(2,0);
+        // Wide enough for every section, folded or not, next to the scroll bar.
+        int widest=0;for(const char *id:{"Layer","Scene","Camera","Effects","Production"}){auto *w=right->findChild<QWidget*>(QString("section%1Body").arg(id));w->ensurePolished();for(auto *c:w->findChildren<QWidget*>())c->ensurePolished();w->layout()->activate();widest=std::max(widest,w->layout()->minimumSize().width());}
+        properties->setMinimumWidth(widest+6+properties->verticalScrollBar()->sizeHint().width());
+        split->setSizes({182,1280,properties->minimumWidth()});
+
+        auto *transport=new QHBoxLayout;root->addLayout(transport);button("Restart",transport,[&]{pause();frame=0;scrub->setValue(0);follow();queuePreview();},"productionRestart");
+        play=button("Play",transport,[&]{if(playing)stop();else startPlaying();},"productionPlay");
+        loop=new QCheckBox("Loop");loop->setChecked(true);transport->addWidget(loop);
+        transport->addWidget(new QLabel("Speed"));speed=new QSpinBox;speed->setRange(25,200);speed->setValue(100);speed->setSingleStep(25);speed->setSuffix("%");speed->setAccessibleName("Playback speed");transport->addWidget(speed);
+        scrub=new QSlider(Qt::Horizontal);scrub->setObjectName("productionScrub");scrub->setAccessibleName("Position");transport->addWidget(scrub,1);
+        timeLabel=new QLabel;timeLabel->setObjectName("productionTime");transport->addWidget(timeLabel);
+        auto *more=menu("⋯",transport,"productionMoreMenu","More playback options");more->setToolTipsVisible(true);
+        command(more,"Playback report…","productionPlaybackReport",[&]{pause();frame=0;startPlaying();reportTimer.start(10000);})->setToolTip("Plays the production for 10 seconds, then shows how smoothly it ran. Press Pause to stop.");
+
+        // Scenes in order, with what comes between them.
+        auto *stripRow=new QHBoxLayout;root->addLayout(stripRow);scenes=new SceneStrip;scenes->setObjectName("productionScenes");scenes->setAccessibleName("Scenes");stripRow->addWidget(scenes,1,Qt::AlignTop);
+        button("+ Scene",stripRow,[&]{stop();newScene(false);},"addScene");
+        auto *sceneMenu=menu("⋯",stripRow,"productionSceneMenu","Selected scene");
+        sceneRename=command(sceneMenu,scenes,"Rename","renameScene",Qt::Key_F2,[&]{stop();rename(sceneSection,sceneName);});
+        sceneCopy=command(sceneMenu,scenes,"Copy","copyScene",Qt::CTRL|Qt::Key_D,[&]{stop();newScene(true);});
+        sceneDelete=command(sceneMenu,scenes,"Delete","deleteScene",QKeySequence::Delete,[&]{stop();if(model.scenes.size()>1)change([&]{model.scenes.removeAt(selectedScene);selectedScene=std::min(selectedScene,int(model.scenes.size())-1);selectedLayer=0;});});sceneMenu->addSeparator();
+        sceneLeft=command(sceneMenu,scenes,"Move left","sceneUp",Qt::ALT|Qt::Key_Left,[&]{stop();moveScene(selectedScene,selectedScene-1);});
+        sceneRight=command(sceneMenu,scenes,"Move right","sceneDown",Qt::ALT|Qt::Key_Right,[&]{stop();moveScene(selectedScene,selectedScene+1);});
+        // While playing, the strip highlights the scene shown, which need not be
+        // the selected one. Its commands and a click act on what is highlighted.
+        connect(sceneMenu,&QMenu::aboutToShow,this,[&]{stop();});
+        connect(scenes,&QListWidget::itemPressed,this,[&](QListWidgetItem *i){if(playing)selectScene(scenes->row(i));});
+        scenes->setContextMenuPolicy(Qt::CustomContextMenu);connect(scenes,&QWidget::customContextMenuRequested,this,[this,sceneMenu](const QPoint &at){if(scenes->itemAt(at))sceneMenu->popup(scenes->viewport()->mapToGlobal(at));});
+        scenes->moved=[&](int from,int to){moveScene(from,to);};
+        auto *statusRow=new QHBoxLayout;root->addLayout(statusRow);status=new QLabel;statusRow->addWidget(status);statusRow->addStretch();
+        recoveryStatus=new QLabel;recoveryStatus->setObjectName("productionRecoveryStatus");statusRow->addWidget(recoveryStatus);
+        // Return in a field must not press a button, and no button is special.
+        for(auto *b:findChildren<QPushButton*>())b->setAutoDefault(false);
+
+        connect(scenes,&QListWidget::currentRowChanged,this,[&](int i){if(!syncing&&i>=0)selectScene(i);});
+        connect(layers,&QListWidget::currentRowChanged,this,[&](int i){if(syncing)return;endGesture();showSelected();selectedLayer=i;sync();});
         connect(sceneName,&QLineEdit::editingFinished,this,[&]{auto n=sceneName->text().trimmed();if(!syncing&&!n.isEmpty()&&n!=scene().name)change([&]{scene().name=n;});});
         connect(layerName,&QLineEdit::editingFinished,this,[&]{auto n=layerName->text().trimmed();if(!syncing&&layer()&&!n.isEmpty()&&n!=layer()->name)layerChange([&](auto &l){l.name=n;});});
         connect(duration,&QSpinBox::valueChanged,this,[&](int v){if(syncing)return;int total=v;for(int i=0;i<model.scenes.size();++i)if(i!=selectedScene)total+=model.scenes[i].durationMs;if(total>ProductionMaxDurationMs){sync();warn("Combined scene duration is limited to 60 seconds.");return;}change([&]{scene().durationMs=v;},false,true,duration);});
@@ -431,19 +583,20 @@ public:
         connect(shadows,&QCheckBox::toggled,this,[&](bool b){change([&]{scene().environment.lighting.shadows.enabled=b;});});
         connect(reflection,&QCheckBox::toggled,this,[&](bool b){change([&]{scene().environment.lighting.reflection.enabled=b;});});
         connect(ao,&QCheckBox::toggled,this,[&](bool b){change([&]{scene().environment.lighting.occlusion.enabled=b;});});
-        connect(visible,&QCheckBox::toggled,this,[&](bool b){if(layer())change([&]{layer()->visible=b;});});
-        connect(locked,&QCheckBox::toggled,this,[&](bool b){if(layer())change([&]{layer()->locked=b;});});
+        connect(visible,&QAction::toggled,this,[&](bool b){if(layer())change([&]{layer()->visible=b;});});
+        connect(locked,&QAction::toggled,this,[&](bool b){if(layer())change([&]{layer()->locked=b;});});
         for(int i=0;i<9;++i)connect(transform[size_t(i)],&QSpinBox::valueChanged,this,[&,i](int v){layerChange([&](auto &l){auto &t=l.transform;int *fields[]={&t.x,&t.y,&t.z,&t.width,&t.height,&t.depth,&t.rx,&t.ry,&t.rz};*fields[i]=v;},false,transform[size_t(i)]);});
-        connect(scrub,&QSlider::valueChanged,this,[&](int v){if(syncing)return;frame=v;whole=true;if(playing){origin=frame;elapsed.restart();}queuePreview();});
+        connect(scrub,&QSlider::valueChanged,this,[&](int v){if(syncing)return;frame=v;if(playing){origin=frame;elapsed.restart();}else follow();showPosition();queuePreview();});
         connect(speed,&QSpinBox::valueChanged,this,[&]{if(playing){origin=frame;elapsed.restart();}});
         connect(&timer,&QTimer::timeout,this,[&]{const qint64 next=origin+elapsed.elapsed()*model.fps*speed->value()/100000;const int count=productionFrameCount(model);
-            if(next>=count&&!loop->isChecked()&&!reportTimer.isActive()){frame=count-1;pause();}else frame=int(next%count);
+            if(next>=count&&!loop->isChecked()&&!reportTimer.isActive()){frame=count-1;stop();}else frame=int(next%count);
             {QSignalBlocker block(scrub);scrub->setValue(frame);}display(playing);
         });
         refreshTimer.setSingleShot(true);connect(&refreshTimer,&QTimer::timeout,this,[&]{display(playing||scaler.draftFirst());});
         settleTimer.setSingleShot(true);connect(&settleTimer,&QTimer::timeout,this,[&]{if(!playing)display();});
+        pictureTimer.setSingleShot(true);connect(&pictureTimer,&QTimer::timeout,this,[&]{drawPicture();});
         failureTimer.setSingleShot(true);connect(&failureTimer,&QTimer::timeout,this,[&]{reportSaveFailure();});
-        reportTimer.setSingleShot(true);connect(&reportTimer,&QTimer::timeout,this,[&]{pause();showPlaybackReport();});
+        reportTimer.setSingleShot(true);connect(&reportTimer,&QTimer::timeout,this,[&]{stop();showPlaybackReport();});
         preview->installEventFilter(this);
         recoveryTimer.setObjectName("productionRecoveryTimer");connect(&recoveryTimer,&QTimer::timeout,this,[&]{protect();});recoveryTimer.start(30000);
         savedState=productionState(model);clearProtection();sync();
@@ -478,8 +631,11 @@ public:
         const auto at=[&](const QString &name){return QDir(folder).absoluteFilePath(name);};
         auto fail=[](const QString &what){qCritical()<<"CHECKLIST FAIL:"<<what;return false;};
         auto pass=[](const QString &what){qInfo()<<"CHECKLIST PASS:"<<what;};
-        auto click=[&](const char *name){auto *b=findChild<QPushButton*>(name);if(!b||!b->isEnabled())return false;b->click();return true;};
-        auto pauseRefresh=[&]{refreshTimer.stop();settleTimer.stop();};
+        auto click=[&](const char *name){
+            if(auto *a=findChild<QAction*>(name)){if(!a->isEnabled())return false;a->trigger();return true;} // in a menu
+            auto *b=findChild<QPushButton*>(name);if(!b||!b->isEnabled())return false;b->click();return true;
+        };
+        auto pauseRefresh=[&]{refreshTimer.stop();settleTimer.stop();pictureTimer.stop();};
         auto paint=[&](const ProductionScene &s,int ms=0){RasterOptions o;o.size={640,360};o.meshQuality=0;QString error;auto im=render(s,ms,o,error);if(!error.isEmpty())qWarning()<<error;return im;};
         auto layerBytes=[&](const ProductionLayer &l){Production p;auto s=newProductionScene(initial,"Isolation");s.layers.append(l);p.scenes.append(s);return encodeProduction(p);};
         auto modal=[&](const std::function<void()> &action,const QVector<std::function<bool(QDialog*)>> &handlers){
@@ -639,12 +795,12 @@ public:
             if(std::abs(shown.width()-want.width())>1||std::abs(shown.height()-want.height())>1||!qFuzzyCompare(shown.devicePixelRatio(),preview->devicePixelRatioF()))
                 return fail(QString("preview %1: %2x%3 pixels for a %4x%5 area").arg(when).arg(shown.width()).arg(shown.height()).arg(want.width()).arg(want.height()));
             RasterOptions native;native.size=shown.size();native.meshQuality=0;QString why;
-            const auto direct=whole?renderProductionFrame(model,frame,native,render,why):render(scene(),0,native,why);
+            const auto direct=renderProductionFrame(model,frame,native,render,why);
             if(direct.isNull()||shown.toImage().convertToFormat(QImage::Format_RGB32)!=direct.convertToFormat(QImage::Format_RGB32))return fail("preview was enlarged or differs from a direct render "+when);
             pass(QString("preview %1 is native: %2x%3").arg(when).arg(shown.width()).arg(shown.height()));return true;
         };
         const auto original=size();const auto beforePreview=encodeProduction(model);const int undoBefore=undoStack.size();
-        whole=true;scrub->setValue(5);if(!sharp("at the default size"))return false;
+        scrub->setValue(5);if(!sharp("at the default size"))return false;
         for(const auto &window:{QSize(1880,1000),QSize(1040,660),QSize(1500,900)}){resize(window);if(!sharp(QString("at window %1x%2").arg(window.width()).arg(window.height())))return false;}
         for(int k=0;k<40;++k){resize(1100+k*10,700+k*5);QApplication::processEvents();}
         if(!sharp("after 40 rapid resizes"))return false;

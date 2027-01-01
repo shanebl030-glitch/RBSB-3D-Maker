@@ -1,7 +1,7 @@
 name: Production Studio candidate QA
 on:
   push:
-    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery, dev/dev15-single-window, dev/dev15.1-rename, dev/dev16-studio-speed, dev/dev16.1-undo-memory]
+    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery, dev/dev15-single-window, dev/dev15.1-rename, dev/dev16-studio-speed, dev/dev16.1-undo-memory, dev/dev17-studio-workspace]
     paths:
       - src/**
       - CMakeLists.txt
@@ -34,6 +34,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --production-smoke artifacts/production
           for scale in 1 1.59; do QT_SCALE_FACTOR=$scale xvfb-run -a -s "-screen 0 2560x1600x24" ./build/rbsb-3d-maker --interface-smoke artifacts/interface-$scale; done
           QT_SCALE_FACTOR=1.59 xvfb-run -a -s "-screen 0 2560x1600x24" ./build/rbsb-3d-maker --production-smoke artifacts/production-159
+          for scale in 1.25 1.5 2; do RBSB_SPEED_ALLOWANCE=2 QT_SCALE_FACTOR=$scale xvfb-run -a -s "-screen 0 2560x1640x24" ./build/rbsb-3d-maker --production-workspace-smoke artifacts/workspace-$scale; done
           xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --timeline-smoke artifacts/timeline
           xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --animation-studio-smoke artifacts/studio
           xvfb-run -a -s "-screen 0 1920x1080x24" ./build/rbsb-3d-maker --animation-export-smoke artifacts/export

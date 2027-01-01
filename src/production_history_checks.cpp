@@ -62,7 +62,7 @@ bool checkProductionHistory(const ProductionRecoveryHooks &hooks,const QString &
         // Added images move to Redo when undone.
         productionHistoryLimit=2*one+one/2;
         if(!open(small))return false;
-        const auto add=[&]{for(const auto &a:artworks)if(!answers([&]{named(d,"+ Artwork")->click();},{file(a)}))return false;return true;};
+        const auto add=[&]{for(const auto &a:artworks)if(!answers([&]{press(d,"addArtwork");},{file(a)}))return false;return true;};
         if(!add()||!check(layers->count()==8,"artwork was not added"))return false;
         n=clicks(undo);if(!check(n==3&&layers->count()==5,QString("undo of added images: %1").arg(n)))return false;
         n=clicks(redo);if(!check(n==2&&layers->count()==7,QString("redo of added images: %1 steps, %2 layers").arg(n).arg(layers->count())))return false;

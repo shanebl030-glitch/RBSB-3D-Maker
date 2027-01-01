@@ -54,6 +54,21 @@ Production newProduction(const NativeProject &source){
 int productionFrameCount(const Production &p){
     int n=0;for(int i=0;i<p.scenes.size();++i)n+=intervals(p.scenes[i].durationMs,p.fps)-overlap(p,i);return n;
 }
+namespace {
+int sceneStart(const Production &p,int scene){
+    int n=0;for(int i=0;i<scene&&i<p.scenes.size();++i)n+=intervals(p.scenes[i].durationMs,p.fps)-overlap(p,i);return n;
+}
+}
+int productionSceneAt(const Production &p,int frame){
+    int i=int(p.scenes.size())-1;while(i>0&&sceneStart(p,i)>frame)--i;return std::max(0,i);
+}
+double productionSceneTime(const Production &p,int frame){return (frame-sceneStart(p,productionSceneAt(p,frame)))*1000./p.fps;}
+int productionFrameAt(const Production &p,int scene,double ms){
+    scene=qBound(0,scene,std::max(0,int(p.scenes.size())-1));
+    const int first=sceneStart(p,scene),end=scene+1<p.scenes.size()?sceneStart(p,scene+1):productionFrameCount(p);
+    return qBound(first,first+qRound(ms*p.fps/1000.),std::max(first,end-1));
+}
+int productionSceneFrame(const Production &p,int scene){return productionFrameAt(p,scene,overlap(p,scene-1)*1000./p.fps);}
 ProductionPosition productionPosition(const Production &p,int frame){
     ProductionPosition pos;if(p.scenes.isEmpty())return pos;
     frame=qBound(0,frame,std::max(0,productionFrameCount(p)-1));int start=0;
@@ -217,6 +232,17 @@ int productionTest(){
     auto b=newProductionScene(n,"Scene 2");b.durationMs=1000;b.layers.append(l);p.scenes.append(b);
     QString error;auto bytes=encodeProduction(p);Production restored;if(!validProduction(p,error)||!decodeProduction(bytes,restored,error)||encodeProduction(restored)!=bytes)return fail("portable nested artwork and transform");
     if(productionFrameCount(p)!=25||productionPosition(p,15).first!=0||productionPosition(p,15).second!=1||productionPosition(p,20).first!=1||productionPosition(p,20).firstMs!=500)return fail("overlap timing");
+    // Every frame belongs to one scene, and its time leads back to it.
+    for(const int fps:{1,10,24,60})for(int kind=0;kind<4;++kind){
+        Production q;q.fps=fps;
+        for(const int ms:{2000,250,1300,4000}){auto s=newProductionScene(n,"Scene");s.durationMs=ms;s.transition=SceneTransition(kind);s.transitionMs=700;q.scenes.append(s);}
+        for(int k=0,last=0;k<productionFrameCount(q);++k){
+            const auto at=productionPosition(q,k);const int scene=productionSceneAt(q,k);
+            if(scene!=(at.second>=0?at.second:at.first)||scene<last||productionFrameAt(q,scene,productionSceneTime(q,k))!=k)return fail("scene of a frame");
+            last=scene;
+        }
+        for(int i=0;i<4;++i){const int k=productionSceneFrame(q,i);const auto at=productionPosition(q,k);if(productionSceneAt(q,k)!=i||(i==0&&k!=0)||(fps>=10&&i==3&&at.second>=0))return fail("first frame of a scene");}
+    }
     const auto m=l.transform.matrix();const auto origin=m.map(QVector3D{});if((origin-QVector3D(.3f,-.5f,.8f)).length()>1e-5f)return fail("XYZ transform");
     QImage x(16,16,QImage::Format_ARGB32_Premultiplied),y=x;x.fill(Qt::red);y.fill(Qt::blue);
     auto half=transitionImage(x,y,.5,SceneTransition::Crossfade);

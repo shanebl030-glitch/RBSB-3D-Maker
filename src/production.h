@@ -40,6 +40,14 @@ Production newProduction(const NativeProject &source);
 ProductionScene newProductionScene(const NativeProject &source,const QString &name);
 int productionFrameCount(const Production &p);
 ProductionPosition productionPosition(const Production &p,int frame);
+// The scene a frame belongs to for editing: in a transition, the incoming one.
+int productionSceneAt(const Production &p,int frame);
+// A time within that scene, and the frame at such a time. The time is limited
+// to the frames that belong to the scene.
+double productionSceneTime(const Production &p,int frame);
+int productionFrameAt(const Production &p,int scene,double ms);
+// The first frame that shows only this scene, after any transition into it.
+int productionSceneFrame(const Production &p,int scene);
 bool validProduction(const Production &p,QString &error);
 QByteArray encodeProduction(const Production &p);
 // Everything encodeProduction() saves, with a fingerprint in place of each
