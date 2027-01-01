@@ -235,9 +235,9 @@ def busy():
     opened("legacy-v4")
     # Production Studio: the file waits until the studio is closed.
     focus(window)
-    subprocess.run(["xdotool", "mousemove", "--window", window, "1056", "38", "click", "1"], check=True)
-    time.sleep(.5)
-    key("Down", "Down", "Return")
+    # The fifth Animation menu entry; opening it with the keyboard picks the
+    # first, and this does not depend on fonts or the window size.
+    key("alt+a", "Down", "Down", "Down", "Down", "Return")
     until(lambda: windows("Production Studio"), "Production Studio")
     b = start(here / "legacy-v3.rbsb3d")
     gone(start(), "launch without a file does not wait")
