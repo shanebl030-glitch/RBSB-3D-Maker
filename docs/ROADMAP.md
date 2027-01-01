@@ -207,4 +207,6 @@ The owner approved the new workspace from a plan with mock-ups: larger preview, 
 
 The owner approved 0.9.0-dev17.1, which corrects layer commands used during playback after the independent review of dev17. The rollback is dev16.1, not dev17.
 
-The owner accepted dev17.1 and approved 0.9.0-dev18, keyframes inside the Studio, after the independent review of its plan. File format, rendering and exports are unchanged, so dev17.1 remains a safe rollback. Keyframes inside the Studio (dev18) and moving objects on the preview (dev19) are proposals that each need approval.
+The owner accepted dev17.1 and approved 0.9.0-dev18, keyframes inside the Studio, after the independent review of its plan. File format, rendering and exports are unchanged, so dev17.1 remains a safe rollback.
+
+Independent review of dev18 found that the preview of the Timeline window could use another layer, or none, if the production changed behind it. The owner approved 0.9.0-dev18.1, which corrects this and adds the missing checks. Keyframes inside the Studio (dev18) and moving objects on the preview (dev19) are proposals that each need approval.

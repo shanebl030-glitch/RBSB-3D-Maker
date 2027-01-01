@@ -80,7 +80,7 @@ KeyframePanel::KeyframePanel(const Host &h,QWidget *keyForm,QWidget *parent):QWi
         host.ready();moveKeyTo(to,time);
     });
     connect(colourButton,&QPushButton::clicked,this,[this]{
-        begin();if(!currentKey())return;const auto valid=host.guard();const auto c=QColorDialog::getColor(currentKey()->colour,this,"Light colour");
+        begin();if(!currentKey())return;const auto valid=guardKey();const auto c=QColorDialog::getColor(currentKey()->colour,this,"Light colour");
         if(c.isValid()&&valid())changeKey([c](auto &k){k.colour=c;},nullptr);
     });
 
@@ -196,6 +196,13 @@ void KeyframePanel::refreshKey(){
     syncing=false;canvas->update();
 }
 void KeyframePanel::begin(){host.ready();}
+std::function<bool()> KeyframePanel::guardKey(){
+    return [this,same=host.guard(),t=track,k=key]{
+        if(!same())return false; // has told why
+        if(t==track&&k==key)return true;
+        host.warn("Another keyframe was selected while this window was open. Nothing was changed; please try again.");return false;
+    };
+}
 void KeyframePanel::choose(int t,int k){track=t;key=k;refresh();canvas->showTrack(track);host.changed();}
 void KeyframePanel::edit(const std::function<void(AnimationSettings&)> &change,const void *control){
     if(!editable())return;
@@ -234,7 +241,7 @@ void KeyframePanel::newTrack(){
 }
 void KeyframePanel::insert(){
     begin();const auto *t=currentTrack();if(!t||!editable()||t->target==TrackTarget::Light)return;
-    const auto valid=host.guard();auto next=*t;const int at=track;int from=qRound(timelineTimeAt(shown,host.moment()));
+    const auto valid=guardKey();auto next=*t;const int at=track;int from=qRound(timelineTimeAt(shown,host.moment()));
     if(!chooseTimelineMotion(this,next,from,timelineLength(shown))||!valid())return;
     key=0;while(key+1<next.keys.size()&&next.keys[key].pose.time<from)++key;
     edit([&](auto &a){a.tracks[at]=next;});host.changed();

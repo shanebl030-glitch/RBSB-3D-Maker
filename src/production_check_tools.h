@@ -25,8 +25,8 @@ inline bool answers(const std::function<void()> &action,const QVector<Step> &ste
     int next=0;QPointer<QDialog> last;bool busy=false;QElapsedTimer age;age.start();QTimer timer;
     QObject::connect(&timer,&QTimer::timeout,&timer,[&]{
         auto *d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
-        // "Finishing save…" closes by itself and takes no answer.
-        if(busy||!d||d==base||!d->isVisible()||d->objectName()=="productionSaving")return;
+        // "Finishing save…" and progress close by themselves and take no answer.
+        if(busy||!d||d==base||!d->isVisible()||d->objectName()=="productionSaving"||qobject_cast<QProgressDialog*>(d))return;
         auto *box=qobject_cast<QMessageBox*>(d);
         if(!problem.isEmpty()){ // already failed: close everything and report
             // Queued: a timer cannot fire again inside its own handler, so a

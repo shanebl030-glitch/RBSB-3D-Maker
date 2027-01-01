@@ -4,6 +4,23 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev18.1 — Timeline preview keeps to its own layer
+
+### Fixed
+- The Timeline window of Production Studio previewed whatever was selected at
+  that moment. If its layer disappeared while the window was open, the app
+  closed unexpectedly. It now previews a copy made when it opens. dev17.1 and
+  dev18 have this fault. It was found in review and reproduced only by a test;
+  no way to cause it by hand is known, because the window blocks the Studio.
+- **Light colour** and **Insert motion** in the Keyframes panel change nothing
+  if another key or track was selected while their window was open.
+
+### Tests
+- The preview with its layer deleted, or an empty scene selected, behind it.
+- Exported frames of the same edits made in the panel and the Timeline window.
+
+File format, rendering, exports and layout are unchanged.
+
 ## 0.9.0-dev18 — keyframes inside Production Studio
 
 ### Added

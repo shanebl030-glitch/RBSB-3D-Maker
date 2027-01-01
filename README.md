@@ -2,7 +2,7 @@
 
 **Created By Shane BlackbuRn**
 
-Current development version: 0.9.0-dev18. See [CHANGELOG.md](CHANGELOG.md).
+Current development version: 0.9.0-dev18.1. See [CHANGELOG.md](CHANGELOG.md).
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
@@ -402,5 +402,7 @@ A command that opens a window calls `target()` first (0.9.0-dev17.1). It pauses 
 - **Times.** Keys are saved as 0–1000 of the animation's own length. The panel shows seconds of the scene: an animation starts with its scene, and `timelineLength()` is the length really played, in whole frames. Repeats are drawn paler and are the same keys. If an animation is longer than its scene the ruler goes on past the end, so all keys can be reached. Nothing changes a length, frame rate or repeat unless asked to.
 - **Transitions.** A frame in a transition belongs to the scene that comes in. The panel can also show the end of the selected scene, where the next one comes in, without selecting that one (`held` and `place()`). The slider and playback work as before.
 - **Dragging** changes a copy that only the preview uses. It becomes one Undo step when the key is dropped, and any other change cancels it.
+
+The Timeline window previews a copy of the scene made when it opens, and a window about one key checks that the same key is still selected (0.9.0-dev18.1).
 
 `--production-keyframes-smoke FOLDER` and `--production-keyframes-playback-smoke FOLDER` check all this in the real window.

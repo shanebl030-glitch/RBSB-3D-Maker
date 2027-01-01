@@ -136,17 +136,29 @@ static bool checkKeyframes(const ProductionRecoveryHooks &hooks,const QString &f
         if(!done("add, change, drag, keyboard, delete and limits"))return false;
 
         // Tracks and the menu, and the same keys entered in the Timeline window.
+        const auto exported=[&](const QString &name,QVector<QImage> &frames){
+            QDir(path(name)).removeRecursively();
+            if(!answers([&]{press(d,"exportProduction");},{[](QDialog *e){
+                    auto *format=e->findChild<QComboBox*>("animationExportFormat"),*size=e->findChild<QComboBox*>("animationExportResolution");if(!format||!size)return false;
+                    for(int i=0;i<format->count();++i)if(format->itemText(i).contains("PNG"))format->setCurrentIndex(i);
+                    size->setCurrentIndex(size->count()-1);e->findChild<QSpinBox*>("animationExportWidth")->setValue(320);e->findChild<QSpinBox*>("animationExportHeight")->setValue(180);
+                    auto *ok=e->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);if(!ok->isEnabled())return false;ok->click();return true;},
+                file(folder),[name](QDialog *q){auto *i=qobject_cast<QInputDialog*>(q);if(!i)return false;i->setTextValue(name);i->accept();return true;},answer(QMessageBox::Ok)}))return false;
+            QDir made(path(name));for(const auto &f:made.entryList({"*.png"},QDir::Files,QDir::Name))frames+=QImage(made.filePath(f));
+            made.removeRecursively();return check(!frames.isEmpty()&&!frames.contains(QImage()),"no exported frames");
+        };
+        auto both=p;for(auto &s:both.scenes){s.transition=SceneTransition::Crossfade;s.transitionMs=500;}
         Production results[2];QImage pictures[2];
         for(const bool ofScene:{false,true}){
             const auto second=ofScene?TrackTarget::Light:TrackTarget::Word;const int part=1;
-            if(!k.open(p))return false;k.choose(ofScene);press(d,"keyframesStart");
+            if(!k.open(both))return false;k.choose(ofScene);press(d,"keyframesStart");
             if(!answers([&]{press(d,"keyframesAddTrack");},{newTrack(second,part)}))return false;
             k.click(k.canvas->rulerAt(600));press(d,"keyframesAddKey");k.field<QSpinBox>("keyRotateY")->setValue(45);if(!ofScene)k.field<QSpinBox>("keyOpacity")->setValue(30);else{k.field<QSpinBox>("keyIntensity")->setValue(180);if(!answers([&]{press(d,"keyColour");},{[](QDialog *q){auto *c=qobject_cast<QColorDialog*>(q);if(!c)return false;c->setCurrentColor(QColor("#ff2200"));c->accept();return true;}}))return false;}
             k.field<QComboBox>("keyEase")->setCurrentIndex(int(TrackEase::Smooth));k.click(k.canvas->keyAt(0,1000));k.field<QSpinBox>("keyScale")->setValue(140);if(ofScene)k.field<QSpinBox>("keyPerspective")->setValue(20);
             k.scrub->setValue(13);results[0]=k.content();pictures[0]=k.picture();
-            if(!k.open(p))return false;
+            if(!k.open(both))return false;
             // The window makes a track for the whole scene; the panel one for the camera.
-            auto seed=p;if(ofScene){seed.scenes[0].environment.animation=timeline(2000,10,false,{track(TrackTarget::Camera,0,{at(0),at(1000)})});if(!k.open(seed))return false;}
+            auto seed=both;if(ofScene){seed.scenes[0].environment.animation=timeline(2000,10,false,{track(TrackTarget::Camera,0,{at(0),at(1000)})});if(!k.open(seed))return false;}
             if(!answers([&]{press(d,ofScene?"sceneTimeline":"layerTimeline");},{[&](QDialog *q){
                 const auto set=[&](const char *label,int v){for(auto *f:q->findChildren<QFormLayout*>())for(int i=0;i<f->rowCount();++i){auto *l=f->itemAt(i,QFormLayout::LabelRole);auto *w=f->itemAt(i,QFormLayout::FieldRole);if(l&&w&&qobject_cast<QLabel*>(l->widget())&&qobject_cast<QLabel*>(l->widget())->text()==label)if(auto *s=qobject_cast<QSpinBox*>(w->widget())){s->setValue(v);return;}}check(false,QString("no field ")+label);};
                 for(auto *s:q->findChildren<QDoubleSpinBox*>())s->setValue(2);
@@ -164,6 +176,11 @@ static bool checkKeyframes(const ProductionRecoveryHooks &hooks,const QString &f
             k.scrub->setValue(13);results[1]=k.content();pictures[1]=k.picture();
             if(!check(productionState(results[0])==productionState(results[1]),QString("the panel and the Timeline window differ: %1 / %2").arg(text(ofScene?results[0].scenes[0].environment.animation:results[0].scenes[0].layers[0].art.animation),text(ofScene?results[1].scenes[0].environment.animation:results[1].scenes[0].layers[0].art.animation)))||
                !check(!pictures[0].isNull()&&pictures[0]==pictures[1],"the same keys are drawn differently"))return false;
+            // The exported frames as well, through the real export window.
+            QVector<QImage> frames[2];
+            for(int i=0;i<2;++i)if(!k.open(results[i])||!exported(QString("frames-%1").arg(i),frames[i]))return false;
+            if(!check(frames[0].size()==35&&frames[0]==frames[1],QString("exported frames differ: %1 and %2").arg(frames[0].size()).arg(frames[1].size())))return false;
+            if(!check(frames[0].first()!=frames[0][12]&&frames[0][16]!=frames[0][12],"exported frames do not move"))return false;
         }
         k.choose(false);if(!k.open(results[0]))return false;k.choose(true);
         k.click(k.canvas->eyeAt(1)+QPoint(60,0));k.click(k.canvas->eyeAt(1));if(!check(!k.content().scenes[0].environment.animation.tracks[1].enabled&&!k.field<QAction>("keyframesTrackOn")->isChecked(),"the eye did not turn the track off"))return false;
@@ -306,6 +323,46 @@ static bool checkKeyframes(const ProductionRecoveryHooks &hooks,const QString &f
             k.up(0,700);
         }
         if(!done("a change behind a window or a drag"))return false;
+
+        // The preview of the Timeline window goes on showing what it was opened
+        // for, also when that is deleted or another scene is selected behind it.
+        {
+            auto q=production(10,{1000,1000},1);q.scenes[1].layers.clear();auto without=q;without.scenes[0].layers.clear();
+            for(const bool ofScene:{false,true}){
+                QImage undisturbed;
+                for(const int behind:{0,1,2})for(const bool accept:{false,true}){
+                    const auto what=QString("%1 Timeline, %2, %3").arg(ofScene?"scene":"layer",behind==0?"nothing behind it":behind==1?"its only layer deleted":"an empty scene selected",accept?"accepted":"cancelled");
+                    if(!k.open(q))return false;QImage shown;
+                    QVector<Step> steps{[&](QDialog *w){
+                        wait(300);if(behind==1)press(d,"deleteLayer");if(behind==2)k.scenes->setCurrentRow(1);
+                        w->findChild<QSpinBox*>("timelineKeyOpacity")->setValue(60);wait(900);shown=w->findChild<QLabel*>("timelinePreview")->pixmap().toImage();
+                        if(accept)return press(w,"timelineApply");w->reject();return true;}};
+                    if(accept&&behind)steps+=answer(QMessageBox::Ok);
+                    if(!answers([&]{press(d,ofScene?"sceneTimeline":"layerTimeline");},steps))return false;
+                    if(undisturbed.isNull())undisturbed=shown;
+                    if(!check(!shown.isNull()&&shown==undisturbed,what+": the preview shows something else"))return false;
+                    const auto now=k.content();if(!check((productionState(now)==productionState(behind==1?without:q))==(behind||!accept),what+": wrong result"))return false;
+                }
+            }
+        }
+        if(!done("the preview of the Timeline window keeps to its own scene and layer"))return false;
+        // Another key or track selected behind a window is not used instead.
+        {
+            auto q=production(10,{1000},1);const auto keys=timeline(1000,10,false,{track(TrackTarget::Light,0,{at(0),at(500),at(1000)}),track(TrackTarget::Camera,0,{at(0)})});q.scenes[0].environment.animation=keys;
+            const Step red=[](QDialog *x){auto *v=qobject_cast<QColorDialog*>(x);if(!v)return false;v->setCurrentColor(QColor("#ff2200"));v->accept();return true;};
+            for(const bool other:{false,true}){
+                if(!k.open(q))return false;k.choose(true);k.click(k.canvas->keyAt(0,500));
+                QVector<Step> steps{[&](QDialog *x){if(other)k.canvas->select(0,2);return red(x);}};if(other)steps+=answer(QMessageBox::Ok);
+                if(!answers([&]{press(d,"keyColour");},steps))return false;
+                auto want=keys;if(!other)want.tracks[0].keys[1].colour=QColor("#ff2200");
+                if(!check(k.content().scenes[0].environment.animation==want,QString("light colour, %1").arg(other?"another key selected":"the same key")))return false;
+            }
+            if(!k.open(q))return false;k.choose(true);k.canvas->select(1,0);
+            if(!answers([&]{press(d,"keyframesInsertMotion");},{[&](QDialog *x){k.canvas->select(0,0);x->accept();return true;},answer(QMessageBox::Ok)}))return false;
+            if(!check(k.content().scenes[0].environment.animation==keys,"insert motion with another track selected"))return false;
+            k.choose(false);
+        }
+        if(!done("another key or track selected behind a window"))return false;
 
         // A locked layer is shown, not changed.
         {

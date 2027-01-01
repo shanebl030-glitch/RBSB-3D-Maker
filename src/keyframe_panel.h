@@ -68,6 +68,8 @@ private:
     void moveKeyTo(int time,const void *control);
     void nudge(int frames);
     void begin();
+    // For a window about the selected key: whether that key is still selected.
+    std::function<bool()> guardKey();
     void addKeyHere();
     void deleteKey();
     void newTrack();

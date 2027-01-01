@@ -516,9 +516,11 @@ class Studio final:public QDialog {
         auto a=sceneMotion?scene().environment.animation:layer()->art.animation;
         if(timeline){
             const auto targets=timelineTargets(sceneMotion);
-            // An independent copy keeps preview non-destructive and retains its cache identity.
-            if(!editProfessionalTimeline(this,a,targets,[&](const AnimationSettings &draft,int at,QSize size){
-                auto s=scene();if(sceneMotion)s.environment.animation=draft;else s.layers[selectedLayer].art.animation=draft;
+            // The preview draws a copy made now, and never what is selected later.
+            // The copy keeps the scene's identity, so cached meshes are used.
+            const auto opened=scene();const int index=selectedLayer;
+            if(!editProfessionalTimeline(this,a,targets,[this,opened,index,sceneMotion](const AnimationSettings &draft,int at,QSize size){
+                auto s=opened;(sceneMotion?s.environment:s.layers[index].art).animation=draft;
                 RasterOptions o;o.size=size;o.meshQuality=0;QString error;return render(s,qRound(at*1000./draft.fps),o,error);
             }))return;
         }else{
