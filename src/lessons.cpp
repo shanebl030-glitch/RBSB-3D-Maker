@@ -1,4 +1,6 @@
 #include "lessons.h"
+#include "learning_centre.h"
+#include <QLabel>
 #include "practice.h"
 #include <QDebug>
 #include <QFile>
@@ -338,6 +340,19 @@ int lessonTest(){
     LessonProgress::recordFinished(id,true);p=LessonProgress::of(id);if(!p.finished||!p.withHelp||p.step!=-1)return fail("finished with help");
     LessonProgress::recordFinished(id,false);LessonProgress::recordFinished(id,true);if(LessonProgress::of(id).withHelp)return fail("finished without help forgotten");
     for(const auto &bad:{QVariant("x"),QVariant(-5),QVariant(count),QVariant(99)}){store().setValue("learning/"+id+"/step",bad);if(LessonProgress::of(id).step!=-1)return fail("damaged progress used");}
+    // The Learning Centre shows it, also when it is opened for the first time
+    // after a new start, and while it is open.
+    {
+        store().remove("learning/"+id);Practice::Session session;
+        const auto state=[&](LearningCentre &c){return c.findChild<QLabel*>("lessonState-"+id)->text();};
+        LearningCentre open(nullptr,&session,[]{});if(state(open).contains("✓"))return fail("a tick before the lesson");
+        for(const bool help:{true,false}){
+            LessonProgress::recordFinished(id,help);emit session.changed();LearningCentre later(nullptr,&session,[]{});
+            const QString wanted=help?"✓ Completed with help":"✓ Completed";
+            if(state(open)!=wanted||state(later)!=wanted||!later.findChild<QLabel*>("learningCount")->text().startsWith("1 of"))return fail("no tick in the Learning Centre: "+state(later));
+        }
+        LessonProgress::recordStep(id,2,false);LearningCentre again(nullptr,&session,[]{});if(!state(again).startsWith("✓ Completed"))return fail("the tick is lost when the lesson is repeated");
+    }
     LessonProgress::setOffered();if(!LessonProgress::offered())return fail("offer not remembered");
     if(!LessonProgress::automatic())return fail("lessons do not go on by themselves at first");
     for(const bool on:{false,true}){LessonProgress::setAutomatic(on);if(LessonProgress::automatic()!=on)return fail("going on by itself not remembered");}

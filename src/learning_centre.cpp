@@ -36,15 +36,15 @@ void LearningCentre::refresh(){
     int finished=0;const bool busy=session->running();
     for(const auto &r:rows){
         const auto *l=findLesson(r.id);const auto p=LessonProgress::of(r.id);finished+=p.finished;
-        QString text=p.finished?(p.withHelp?"Finished with help":"✓ Finished"):QString();
+        QString text=p.finished?(p.withHelp?"✓ Completed with help":"✓ Completed"):QString();
         if(p.step>=0)text+=(text.isEmpty()?"":" · ")+QString("Step %1 of %2").arg(p.step+1).arg(l->steps.size());
         if(text.isEmpty())text=QString("About %1 min").arg(l->minutes);
-        r.state->setText(text);
+        r.state->setText(text);auto f=r.state->font();f.setBold(p.finished);r.state->setFont(f);
         const bool here=busy&&session->lesson()==r.id;r.start->setText(here?"Open now":p.step>=0?"Continue":p.finished?"Again":"Start");r.start->setEnabled(!busy);
         r.start->setAccessibleName(r.start->text()+": "+l->title);
     }
     message->setText(!session->problem().isEmpty()?session->problem():busy?"The practice window is open. Your own work stays as it is.":QString());stop->setVisible(busy);
-    count->setText(QString("%1 of %2 finished").arg(finished).arg(rows.size()));
+    count->setText(QString("%1 of %2 completed").arg(finished).arg(rows.size()));
 }
 
 LessonOffer::LessonOffer(QWidget *parent,std::function<void()> start,std::function<void()> all):QFrame(parent){

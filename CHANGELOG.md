@@ -4,6 +4,22 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev19.3 — A clear end to every lesson
+
+### Fixed
+- The last step has **Finish** instead of Next, and the card then says
+  **Tutorial completed**. Like the other steps it also gets there by itself,
+  3 seconds after the result is right, unless you choose Stay here or have
+  switched that off.
+- Completion is saved as soon as the last action is right. Before, closing the
+  window at that point lost it.
+- The Learning Centre shows **✓ Completed**, also for lessons done with help.
+
+### Added
+- **Return to Learning Centre** and **Start next tutorial** at the end.
+
+Found in the owner's laptop test. Progress from earlier versions is kept.
+
 ## 0.9.0-dev19.2 — No step is skipped
 
 ### Fixed

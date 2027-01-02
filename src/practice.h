@@ -49,7 +49,7 @@ int cleanUp();
 
 // What the practice window tells. Anything else it prints is ignored.
 struct Message {
-    enum Kind { Ready, Step, Finished, Next, Failed, Automatic } kind;
+    enum Kind { Ready, Step, Finished, Next, Failed, Automatic, Centre } kind;
     QString lesson,text;int step=0;bool assisted=false,on=false;
 };
 constexpr int MaxLine=4096;
@@ -71,12 +71,13 @@ public:
     qint64 processId()const{return process?process->processId():0;}
     QString folder()const{return place?place->path():QString();}
 signals:
+    void returned(); // the learner asked for the Learning Centre
     void changed(); // started, ready, ended, or progress
 private:
     void read();
     void end(const QString &why);
     std::unique_ptr<Folder> place;
     QProcess *process=nullptr;
-    QTimer limit;QByteArray pending;QString current,error,next;bool ready=false,light=false;
+    QTimer limit;QByteArray pending;QString current,error,next;bool ready=false,light=false,centre=false;
 };
 }

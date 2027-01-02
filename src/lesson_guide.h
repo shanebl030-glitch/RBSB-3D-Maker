@@ -50,11 +50,12 @@ public:
     ~LessonGuide()override;
     std::function<void()> leave;                   // closes the practice window
     std::function<void(const QString &lesson)> go; // another lesson instead
+    std::function<void()> centre;                  // the same, and shows the Learning Centre
 private:
     friend class LessonChecks;
     const Lesson lesson;LessonSurface surface;NativeProject plain;
     LessonState start;LessonMemory seen;
-    int step=0;bool assisted=false,done=false,finished=false,working=false,placed=false,focused=false;
+    int step=0;bool assisted=false,done=false,finished=false,recorded=false,working=false,placed=false,focused=false;
     // Going on by itself: only when an action in this visit finished the step
     // (earned), and after a while without any input.
     bool automatic=true,acted=false,earned=false,helped=false,held=false;QElapsedTimer quiet,shown;
@@ -65,6 +66,8 @@ private:
     void enter(int step,bool rebuild);
     bool usable(const LessonState &s)const;
     void next();
+    bool last()const{return step+1==lesson.steps.size();}
+    void complete();     // told once, as soon as the last result is right
     bool satisfied();    // the result is right at this moment
     bool goesOn()const;  // this step will end by itself
     bool occupied()const; // but not now: something is held, open or elsewhere

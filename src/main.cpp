@@ -3107,6 +3107,10 @@ public:
             if(practice.problem().isEmpty()||(learning&&learning->isVisible()))return;
             auto *over=QApplication::activeModalWidget();showLearning(over&&over->objectName()=="productionStudio"?over:this); // says what went wrong
         });
+        connect(&practice,&Practice::Session::returned,this,[this]{
+            auto *over=QApplication::activeModalWidget(); // another open window is left alone
+            if(!over||over->objectName()=="productionStudio")showLearning(over?over:this);
+        });
         setProjectIdentity(QString(),false);
         // The document contains more than text: drag gestures, colour and
         // material controls also count as modifications. Compare the canonical
@@ -6172,6 +6176,7 @@ public:
             guide=std::make_unique<LessonGuide>(lesson,std::move(s),step,assisted,automatic);
             guide->leave=[this]{QTimer::singleShot(0,this,[]{QCoreApplication::exit(0);});};
             guide->go=[this](const QString &next){Practice::send({Practice::Message::Next,next,{},0,false});guide->leave();};
+            guide->centre=[this,&lesson]{Practice::send({Practice::Message::Centre,lesson.id,{},0,false});guide->leave();};
             Practice::send({Practice::Message::Ready,lesson.id,{},0,false});
             if(lessonStarted)lessonStarted(*guide);
         };

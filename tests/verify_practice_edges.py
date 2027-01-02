@@ -26,7 +26,7 @@ def begin(v, lesson, step):
 
 
 def run(part, v):
-    {"playback": playback, "undone": undone, "ready": ready}[part](v)
+    {"playback": playback, "undone": undone, "ready": ready, "ending": ending}[part](v)
     if part == "undone":
         typing(v)
 
@@ -115,3 +115,131 @@ def typing(v):
     v.words("LO")
     stays(v, 1, "words that come later", 4)
     end()
+
+
+def ending(v):
+    """The last step of every lesson: when it counts, what it says, and what
+    is remembered after a new start."""
+    settings = v.home / ".config/RBSB/RBSB 3D Maker.ini"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("[learning]\n" + "".join(f"{name}\\step={step}\n{name}\\assisted=false\n" for name, step in
+                                               (("first-text", 6), ("first-production", 7), ("first-keyframes", 8))) + "offered=true\n")
+
+    def completed(lesson):
+        return f"{lesson}\\finished=true" in settings.read_text()
+
+    def go_on(number, lesson):
+        v.open_centre(window)
+        v.key(*["Tab"] * (number + 1), "space")  # past Help articles
+        v.until(lambda: v.child(app) and v.report().get("lesson") == lesson and v.report()["card"], f"{lesson} opens", 60)
+        return v.settled(v.report())
+
+    def play(seconds=None):
+        for _ in range(3):
+            r = v.settled(v.report())
+            if r["name"] == "productionPlay":
+                break
+            v.click(r["target"])  # Restart
+        v.click(r["target"])
+        if seconds:
+            time.sleep(seconds)
+            v.key("space")
+
+    def picture(name):
+        time.sleep(.5)
+        v.subprocess.run(["import", "-window", "root", str(v.pictures / f"ending-{name}.png")], check=False)
+
+    def back_to_centre(how):
+        how()
+        v.until(lambda: not v.child(app) and not v.sessions(), "the practice window closes")
+        v.until(lambda: "Learning Centre" in v.x("getactivewindow", "getwindowname"), "the Learning Centre is in front")
+
+    # Keyframes, by itself.
+    app, window = v.main_window()
+    r = go_on(3, "first-keyframes")
+    practice = v.windows("Practice — ")[-1]
+    v.x("windowactivate", "--sync", v.windows("Learning Centre")[0])
+    v.key("Escape")
+    v.until(lambda: not v.windows("Learning Centre"), "the Learning Centre is closed meanwhile")
+    v.x("windowactivate", "--sync", practice)
+    r = v.settled(v.report())
+    v.check(r["button"] == "Finish", "Finish instead of Next")
+    v.click(r["next"])
+    stays(v, 8, "Finish before the result")
+    play(.8)
+    stays(v, 8, "playback that was stopped early")
+    v.check(not completed("first-keyframes"), "not completed yet")
+    play()
+    v.until(lambda: v.report()["done"], "the result", 20)
+    v.until(lambda: completed("first-keyframes"), "completion is saved at once", 2)
+    picture("keyframes-done")
+    v.until(lambda: v.report()["finished"], "finishes by itself", 8)
+    v.check(v.report()["title"] == "✓ Tutorial completed" and not v.report()["next"], "confirmation, and no tutorial after the last one")
+    picture("keyframes-completed")
+    back_to_centre(lambda: v.click(v.report()["close"]))
+    picture("centre")
+    print("Keyframes: completed by itself, back in the Learning Centre", flush=True)
+
+    # The same from the Studio of the main window, which blocks the rest.
+    v.key("Escape")
+    v.x("windowactivate", "--sync", window)
+    v.key("alt+a")
+    v.key("Down", "Down", "Down", "Down", "Return")
+    studio = v.until(lambda: v.windows("Production Studio"), "the Studio")[0]
+    v.x("windowactivate", "--sync", studio)
+    time.sleep(1)
+    v.click_in(studio, 1107, 17)  # Learn
+    v.until(lambda: v.windows("Learning Centre"), "Learn")
+    time.sleep(.5)
+    v.key("Tab", "Tab", "space")
+    v.until(lambda: v.report().get("lesson") == "first-text" and v.report()["card"], "first-text opens", 60)
+    v.act_mouse(at(v, 6))
+    v.until(lambda: v.report()["finished"], "finishes by itself", 12)
+    v.check(completed("first-text"), "first-text is completed")
+    picture("text-completed")
+    back_to_centre(lambda: v.key("alt+l"))
+    print("First text: started from the Studio, and back there", flush=True)
+    v.key("Escape")
+    v.x("windowactivate", "--sync", studio)
+    v.key("Escape")
+    v.quit_app(app, window)
+
+    # By hand, after a new start; then the next tutorial.
+    settings.write_text(settings.read_text().replace("offered=true", "offered=true\nautomatic=false"))
+    app, window = v.main_window()
+    r = go_on(2, "first-production")
+    play()
+    v.until(lambda: v.report()["done"], "the result", 30)
+    stays(v, 7, "the last step, by hand", 5)
+    v.click(v.report()["next"])
+    v.until(lambda: v.report()["finished"], "Finish")
+    v.check(v.report()["button"] == "Start next tutorial", "the next tutorial is offered")
+    picture("production-completed")
+    time.sleep(1.5)
+    v.click(v.report()["next"])
+    v.until(lambda: v.report().get("lesson") == "first-keyframes" and v.report()["card"], "the next tutorial", 60)
+    v.quit_app(app, window)
+
+    # Closed at the last moment: the result was right, so it counts.
+    settings.write_text("[learning]\nfirst-text\\step=6\nfirst-text\\assisted=false\noffered=true\n")
+    app, window = v.main_window()
+    go_on(1, "first-text")
+    v.key("alt+F4")
+    v.until(lambda: not v.child(app), "closed before the result")
+    v.check(not completed("first-text"), "nothing done, nothing completed")
+    v.quit_app(app, window)  # the Learning Centre would keep its focus
+    app, window = v.main_window()
+    go_on(1, "first-text")
+    v.act_mouse(at(v, 6))
+    v.until(lambda: v.report()["done"], "the result")
+    v.key("alt+F4")
+    v.until(lambda: not v.child(app), "closed after the result")
+    v.check(completed("first-text"), "completed, although the window was closed")
+    v.quit_app(app, window)
+    app, window = v.main_window()
+    v.open_centre(window)
+    picture("centre-after-restart")
+    v.check(completed("first-text"), "still completed after a new start")
+    print("Closed at the end: completed, also after a new start", flush=True)
+    v.key("Escape")
+    v.quit_app(app, window)

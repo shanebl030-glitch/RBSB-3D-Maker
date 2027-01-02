@@ -2,7 +2,7 @@ name: Professional timeline candidate QA
 on:
   workflow_dispatch:
   push:
-    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery, dev/dev15-single-window, dev/dev15.1-rename, dev/dev16-studio-speed, dev/dev16.1-undo-memory, dev/dev17-studio-workspace, dev/dev17.1-playback-commands, dev/dev18-studio-keyframes, dev/dev18.1-timeline-preview, dev/dev19-learning-centre, dev/dev19.1-lesson-pace, dev/dev19.2-lesson-stop]
+    branches: [dev/animation-foundation, dev/dev13-fixes, dev/dev14-production-recovery, dev/dev15-single-window, dev/dev15.1-rename, dev/dev16-studio-speed, dev/dev16.1-undo-memory, dev/dev17-studio-workspace, dev/dev17.1-playback-commands, dev/dev18-studio-keyframes, dev/dev18.1-timeline-preview, dev/dev19-learning-centre, dev/dev19.1-lesson-pace, dev/dev19.2-lesson-stop, dev/dev19.3-lesson-ending]
     paths:
       - src/**
       - CMakeLists.txt

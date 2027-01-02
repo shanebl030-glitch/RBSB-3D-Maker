@@ -218,3 +218,5 @@ The owner accepted dev18.1 and approved stage 1 of the plan in `docs/learning-ce
 The first laptop test of dev19 found the lessons useful, but choosing Next after every finished step tiresome. The owner agreed to 0.9.0-dev19.1, in which a finished step goes to the next one by itself, with a way to stay and a setting to switch it off. This accepts neither dev19 as a whole nor stage 2.
 
 Independent review of dev19.1 found a step that ended before its instruction was complete, and a doubt about quick presses of Next. 0.9.0-dev19.2 corrects both within the same agreed scope.
+
+The owner's laptop test found the keyframes lesson good but its end unclear. The owner approved 0.9.0-dev19.3, which gives every lesson a Finish button, a confirmation and a lasting tick. Stage 2 is not part of it.

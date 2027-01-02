@@ -27,7 +27,8 @@ public:
             const bool free=g.now().rule=="always";
             if(!check(shown()==at,"the example is not what this step begins with")||!check(g.done==free&&g.card->next->isEnabled()==free,"Next is on before anything was done")||
                !check(g.target&&g.outline->isVisible()&&g.place.width()>5,"no control is marked")||!clear("at the start"))break;
-            check(g.card->back->isEnabled()==(i>0),"Back");
+            check(g.card->back->isEnabled()==(i>0),"Back");check(g.card->next->text().remove('&')==(i+1==count?"Finish":"Next"),"the name of the button");
+            check(!g.recorded,"completed before the last step is done");
             if(i>0){g.card->back->click();wait(60);check(g.step==i-1&&shown()==content(l,lessonStart(l,i-1,g.plain)),"Back does not show how the step before began");g.enter(i,true);wait(60);}
             if(!free){
                 g.card->doIt->click();check(g.working&&!g.card->next->isEnabled(),"it does not say first what it is doing");
@@ -47,7 +48,8 @@ public:
             if(i+1<count){g.card->next->click();wait(60);check(g.step==i+1&&!g.done==(g.now().rule!="always"),"Next");}
         }
         if(problem.isEmpty()){
-            g.card->next->click();wait(100);check(g.finished&&!g.outline->isVisible()&&g.card->close->isVisible(),"no end");clear("at the end");if(!folder.path().isEmpty())g.surface.window->grab().save(folder.filePath(l.id+"-finish.png"));
+            check(g.recorded,"completion is told when the last result is right");
+            g.card->next->click();wait(100);check(g.card->title->text().contains("Tutorial completed")&&g.card->explore->isVisible(),"no confirmation");check(g.finished&&!g.outline->isVisible()&&g.card->close->isVisible(),"no end");clear("at the end");if(!folder.path().isEmpty())g.surface.window->grab().save(folder.filePath(l.id+"-finish.png"));
             check(g.card->next->isVisible()==(l.id!=lessons().last().id),"Next lesson");
             for(auto *a:g.card->menu->actions())if(a->objectName()=="lessonRestart")a->trigger();wait(60);check(g.step==0&&!g.assisted&&shown()==content(l,lessonStart(l,0,g.plain)),"Restart");
         }

@@ -175,6 +175,7 @@ std::optional<Message> readMessage(const QByteArray &line,const QString &running
     if(kind=="ready")m.kind=Message::Ready;
     else if(kind=="failed"){m.kind=Message::Failed;m.text=o.value("text").toString().left(300);}
     else if(kind=="next"){m.kind=Message::Next;m.lesson=o.value("lesson").toString();return findLesson(m.lesson)?std::optional<Message>(m):std::nullopt;}
+    else if(kind=="centre")m.kind=Message::Centre;
     else if(kind=="automatic"){if(!o.value("on").isBool())return {};m.kind=Message::Automatic;m.on=o.value("on").toBool();}
     else if(kind=="step"||kind=="finished"){
         if(o.value("lesson").toString()!=running||!o.value("assisted").isBool())return {};
@@ -188,7 +189,7 @@ std::optional<Message> readMessage(const QByteArray &line,const QString &running
     return m;
 }
 void send(const Message &m){
-    const char *names[]={"ready","step","finished","next","failed","automatic"};
+    const char *names[]={"ready","step","finished","next","failed","automatic","centre"};
     QJsonObject o{{"practice",names[m.kind]}};
     if(m.kind==Message::Step||m.kind==Message::Finished){o["lesson"]=m.lesson;o["assisted"]=m.assisted;}
     if(m.kind==Message::Next)o["lesson"]=m.lesson;
@@ -205,7 +206,7 @@ Session::Session(QObject *parent):QObject(parent){
 Session::~Session(){blockSignals(true);next.clear();end({});}
 bool Session::start(const QString &lesson,int step,bool assisted,bool lightInterface){
     if(active()||running())return false;
-    error.clear();next.clear();pending.clear();ready=false;light=lightInterface;
+    error.clear();next.clear();pending.clear();ready=centre=false;light=lightInterface;
     const auto *l=findLesson(lesson);if(!l||step<0||step>=l->steps.size()){error="This lesson is not available.";emit changed();return false;}
     place=Folder::create(error);if(!place){emit changed();return false;}
     current=lesson;process=new QProcess(this);
@@ -226,7 +227,7 @@ bool Session::start(const QString &lesson,int step,bool assisted,bool lightInter
     });
     limit.start(60000);process->start();emit changed();return process!=nullptr;
 }
-void Session::stop(){next.clear();end({});}
+void Session::stop(){next.clear();centre=false;end({});}
 void Session::read(){
     if(!process)return;
     pending+=process->readAllStandardOutput();qsizetype newline;
@@ -236,6 +237,7 @@ void Session::read(){
         if(m->kind==Message::Ready){ready=true;limit.stop();}
         else if(m->kind==Message::Failed)error=m->text.isEmpty()?QString("The practice window could not start."):m->text;
         else if(m->kind==Message::Next)next=m->lesson;
+        else if(m->kind==Message::Centre)centre=true;
         else if(m->kind==Message::Step)LessonProgress::recordStep(current,m->step,m->assisted);
         else if(m->kind==Message::Automatic)LessonProgress::setAutomatic(m->on);
         else LessonProgress::recordFinished(current,m->assisted);
@@ -254,7 +256,7 @@ void Session::end(const QString &why){
     p->deleteLater();place.reset();error=why;
     const auto following=std::exchange(next,{});
     if(why.isEmpty()&&!following.isEmpty()&&start(following,0,false,light))return;
-    emit changed();
+    const bool back=std::exchange(centre,false)&&why.isEmpty();emit changed();if(back)emit returned();
 }
 
 int selfTest(){
