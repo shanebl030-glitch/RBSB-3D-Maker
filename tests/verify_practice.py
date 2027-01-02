@@ -267,7 +267,13 @@ def act_keys(r):
 
 def settled(r):
     """The report of a step once its window stands still."""
-    time.sleep(.3)
+    last = None
+    for _ in range(20):
+        time.sleep(.3)
+        now = report()
+        if now and (now["card"], now["target"]) == last:
+            return now
+        last = (now.get("card"), now.get("target"))
     return report()
 
 
@@ -278,6 +284,7 @@ def play(lesson, act, mouse):
         r = until(lambda: report() if report().get("card") or report().get("finished") else None, "the card")
         if r["finished"]:
             break
+        r = settled(r)
         step = r["step"]
         check(step == count, f"{lesson}: step {step} instead of {count}")
         if r["id"] != "look":
@@ -408,7 +415,7 @@ def play_part(mouse):
 
 
 if __name__ == "__main__":
-    manager = subprocess.Popen([wm], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    manager = subprocess.Popen(wm.split(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1.5)
     try:
         environment()
