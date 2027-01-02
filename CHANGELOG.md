@@ -4,6 +4,36 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev19 — Learning Centre, first three lessons
+
+### Added
+- **Help → Learning Centre**, and **Learn** in Production Studio: guided lessons
+  in which you do every step yourself. Your first 3D text, your first
+  production, and your first keyframes.
+- Each lesson opens a separate practice window. Your own work stays open and
+  unchanged, and practice work is deleted when the window closes. This is the
+  one exception to a single open window.
+- A card says what to do and why, and an orange line marks the control. **Next**
+  comes on when the step is really done, in any way, and goes off after Undo.
+  **Back**, **Do it for me**, Restart, and Continue later are always possible.
+- Lessons can be done with the keyboard alone. **F7** goes to the marked
+  control and **F6** to the card. Both keys work only in the practice window.
+- One offer of the first lesson at the first start. It never returns.
+
+### Tests
+- Every lesson played with the real mouse and with the keyboard only.
+- The user's files, settings and Undo before and after a finished, a cancelled
+  and a killed lesson.
+- Each run of the keyframe checks now has a file of its own.
+
+### Known limits
+- Fonts installed only for your own user, and some input methods, may be
+  missing in the practice window.
+- Saving, opening and exporting your own files is switched off there.
+
+File format, rendering and exports are unchanged. Lesson progress is stored in
+the settings file under names that dev18.1 ignores.
+
 ## 0.9.0-dev18.1 — Timeline preview keeps to its own layer
 
 ### Fixed

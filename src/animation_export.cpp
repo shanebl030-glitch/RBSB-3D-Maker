@@ -1,4 +1,5 @@
 #include "animation_export.h"
+#include "practice.h"
 #include <QComboBox>
 #include <QSpinBox>
 #include <QCheckBox>
@@ -67,6 +68,7 @@ bool writeAnimation(const QString &target,const AnimationSettings &a,const Anima
                     const AnimationFrameRenderer &renderer,const AnimationExportProgress &progress,QString &error){
     error.clear();
     if(!validAnimationExport(a,o,error)||target.isEmpty()||!renderer){if(error.isEmpty())error="Invalid animation destination.";return false;}
+    if(!Practice::mayWrite(target,error))return false;
     const QFileInfo destination(target);const auto parent=destination.absolutePath();
     const bool sequence=o.format==AnimationFormat::PNGSequence;
     if(!sequence&&destination.suffix().toLower()!=animationExtension(o.format)){error="Use the selected animation format extension.";return false;}

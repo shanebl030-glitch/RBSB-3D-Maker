@@ -1,4 +1,5 @@
 #include "background.h"
+#include "practice.h"
 #include <QBuffer>
 #include <QColorSpace>
 #include <QCryptographicHash>
@@ -16,7 +17,8 @@ void assign(SurfaceTexture &out,const QImage &im,const QByteArray &png,const QSt
 QByteArray encode(const QImage &im){QByteArray b;QBuffer buf(&b);buf.open(QIODevice::WriteOnly);if(!im.save(&buf,"PNG"))return {};return b;}
 }
 bool importBackgroundImage(const QString &path,SurfaceTexture &out,QString &error){
-    error.clear();QFile f(path);if(!f.open(QIODevice::ReadOnly)){error=f.errorString();return false;}
+    error.clear();if(!Practice::mayRead(path,error))return false;
+    QFile f(path);if(!f.open(QIODevice::ReadOnly)){error=f.errorString();return false;}
     if(f.size()<=0||f.size()>64ll*1024*1024){error="Choose a raster image no larger than 64 MiB.";return false;}
     QImageReader reader(&f);reader.setAutoTransform(true);const auto fmt=reader.format().toLower();
     if(fmt!="png"&&fmt!="jpg"&&fmt!="jpeg"&&fmt!="bmp"&&fmt!="webp"&&fmt!="tif"&&fmt!="tiff"){error="Choose PNG, JPEG, BMP, WebP or TIFF.";return false;}

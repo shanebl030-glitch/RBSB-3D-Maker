@@ -1,0 +1,44 @@
+name: Learning Centre candidate QA
+on:
+  push:
+    branches: [dev/dev19-learning-centre]
+permissions:
+  contents: read
+jobs:
+  lessons:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build, graphics and desktop test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6opengl6-dev qt6-image-formats-plugins libglu1-mesa-dev libpolyclipping-dev libgl1-mesa-dri xvfb xauth fonts-dejavu-core ffmpeg zlib1g-dev xdotool x11-utils metacity imagemagick strace libglib2.0-bin xdg-utils shared-mime-info
+      - name: Build and rules of every step
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          QT_QPA_PLATFORM=offscreen ./build/rbsb-3d-maker --practice-test
+          QT_QPA_PLATFORM=offscreen ./build/rbsb-3d-maker --lesson-test
+      - name: Every step and every place, at five scalings, dark and light
+        run: |
+          export LIBGL_ALWAYS_SOFTWARE=1
+          bash tests/verify_lesson_places.sh ./build/rbsb-3d-maker artifacts/places "1 1.25 1.5 1.59 2"
+      - name: Lessons with the real mouse and keyboard, source build
+        run: |
+          for part in mouse keyboard safety files trouble; do
+            xvfb-run -a -s "-screen 0 1600x1000x24" python3 tests/verify_practice.py ./build/rbsb-3d-maker artifacts/source $part
+          done
+      - name: The same with the installed package
+        run: |
+          (cd build && cpack -G DEB)
+          sudo apt-get install -y ./build/*.deb
+          for part in mouse keyboard safety files trouble; do
+            xvfb-run -a -s "-screen 0 1600x1000x24" python3 tests/verify_practice.py "$(command -v rbsb-3d-maker)" artifacts/installed $part
+          done
+      - name: Keep pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: learning-centre
+          path: artifacts

@@ -1,4 +1,5 @@
 #include "textures.h"
+#include "practice.h"
 #include <QBuffer>
 #include <QFile>
 #include <QFileInfo>
@@ -66,7 +67,8 @@ bool makeSurfaceTexture(const QImage &input,const QString &name,SurfaceTexture &
     assign(texture,im,png,name);return true;
 }
 bool importSurfaceTexture(const QString &path,SurfaceTexture &texture,QString &error){
-    error.clear();QFile file(path);
+    error.clear();if(!Practice::mayRead(path,error))return false;
+    QFile file(path);
     if(!file.open(QIODevice::ReadOnly)){error=file.errorString();return false;}
     if(file.size()<=0||file.size()>MaxImportBytes){error="Texture files must be 32 MiB or smaller.";return false;}
     QImageReader reader(&file);

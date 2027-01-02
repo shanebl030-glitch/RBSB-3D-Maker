@@ -14,6 +14,10 @@
 #include "animation_export.h"
 #include "model_export.h"
 #include "help_center.h"
+#include "lessons.h"
+#include "practice.h"
+#include "lesson_guide.h"
+#include "learning_centre.h"
 #include "recovery_store.h"
 #include "single_instance.h"
 #include "production_recovery.h"
@@ -2149,6 +2153,7 @@ private:
     static inline thread_local int depth=0;
 };
 
+static const QString noGraphics="The practice window could not start its 3D graphics. Your own work is not affected.";
 class Window final : public QMainWindow {
 public:
     Viewport *view;
@@ -2159,16 +2164,17 @@ public:
         setDockNestingEnabled(false);
         setAnimated(false);
         setTabPosition(Qt::LeftDockWidgetArea|Qt::RightDockWidgetArea,QTabWidget::North);
-        view=new Viewport;setCentralWidget(view);
+        view=new Viewport;view->setObjectName("canvas");setCentralWidget(view);
         view->background=QColor("#080a0d");
 
         auto *file=menuBar()->addMenu("&File");
         auto *newAction=file->addAction(style()->standardIcon(QStyle::SP_FileIcon),"New project");
         newAction->setShortcut(QKeySequence::New);
-        connect(newAction,&QAction::triggered,this,[this]{if(maybeSaveChanges())startNewProject();});
+        connect(newAction,&QAction::triggered,this,[this]{if(!Practice::refused("New")&&maybeSaveChanges())startNewProject();});
         auto *open=file->addAction(style()->standardIcon(QStyle::SP_DialogOpenButton),"Open project…");
         open->setShortcut(QKeySequence::Open);
         connect(open,&QAction::triggered,this,[this]{
+            if(Practice::refused("Opening a project"))return;
             const auto path=QFileDialog::getOpenFileName(this,"Open RBSB project",projectPath,
                 "RBSB 3D Text Maker projects (*.rbsb3d)");
             if(!path.isEmpty())openNative(path,true);
@@ -2180,7 +2186,7 @@ public:
         connect(saveAs,&QAction::triggered,this,[this]{saveProject(true);});
         auto *recoveryNow=file->addAction("Create recovery copy now");
         recoveryNow->setObjectName("recoveryNowAction");
-        connect(recoveryNow,&QAction::triggered,this,[this]{autoRecovery(true);});
+        connect(recoveryNow,&QAction::triggered,this,[this]{if(!Practice::refused("Recovery"))autoRecovery(true);});
         auto *recoveryCentre=file->addAction("Recovery && backups…");
         recoveryCentre->setObjectName("recoveryCentreAction");
         connect(recoveryCentre,&QAction::triggered,this,[this]{showRecovery(false);});
@@ -2235,6 +2241,8 @@ public:
         auto *helpAction=help->addAction("Help Centre…");
         helpAction->setObjectName("helpCentreAction");helpAction->setShortcut(QKeySequence("F1"));
         connect(helpAction,&QAction::triggered,this,[this]{showHelp();});
+        auto *learningAction=help->addAction("Learning Centre…");learningAction->setObjectName("learningCentreAction");
+        connect(learningAction,&QAction::triggered,this,[this]{showLearning(this);});
         auto *shortcuts=help->addAction("Keyboard shortcuts");
         connect(shortcuts,&QAction::triggered,this,[this]{showHelp("shortcuts");});
         auto *printing=help->addAction("3D models and printing");
@@ -2258,7 +2266,7 @@ public:
         addToolBarBreak(Qt::TopToolBarArea);
         typebar=new QToolBar("Typography");typebar->setObjectName("typographyToolbar");typebar->setMovable(false);
         addToolBar(Qt::TopToolBarArea,typebar);
-        fonts=new QFontComboBox;fonts->setMinimumWidth(170);fonts->setMaximumWidth(230);fonts->setCurrentFont(view->font);fonts->setToolTip("Font family");
+        fonts=new QFontComboBox;fonts->setObjectName("fontFamily");fonts->setMinimumWidth(170);fonts->setMaximumWidth(230);fonts->setCurrentFont(view->font);fonts->setToolTip("Font family");
         typebar->addWidget(fonts);
         bold=new QToolButton;bold->setText("B");bold->setCheckable(true);bold->setChecked(true);bold->setToolTip("Bold");bold->setAccessibleName("Bold");
         QFont bf=bold->font();bf.setBold(true);bold->setFont(bf);typebar->addWidget(bold);
@@ -2319,6 +2327,7 @@ public:
         const QStringList names{"Text","Extrude","Bevel","Colour","View","Lighting","Selection","Materials","Textures","Design","Shadows","Reflection","Occlusion","Background"};
         for(int i=0;i<names.size();++i){
             auto *a=rail->addAction(toolIcon(i),names[i]);a->setCheckable(true);group->addAction(a);quick.push_back(a);
+            if(auto *b=rail->widgetForAction(a))b->setObjectName("tool"+names[i]);
             a->setToolTip(names[i]+" properties");connect(a,&QAction::triggered,this,[this,i]{selectInspector(i);});
         }
 
@@ -2336,7 +2345,7 @@ public:
             connect(s,&QSlider::valueChanged,readout,[=](int n){readout->setText(format(n));});return s;
         };
         auto *textPanel=page(0,"Text editing");
-        edit=new QTextEdit;edit->setAcceptRichText(false);edit->setPlaceholderText("Enter text");edit->setMinimumHeight(150);
+        edit=new QTextEdit;edit->setObjectName("artworkText");edit->setAccessibleName("Artwork text");edit->setAcceptRichText(false);edit->setPlaceholderText("Enter text");edit->setMinimumHeight(150);
         // A single artwork history replaces QTextDocument's separate undo stack.
         edit->setUndoRedoEnabled(false);
         edit->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -2388,6 +2397,7 @@ public:
         meshPanel->addWidget(depthScope);
         auto *geo=new QFormLayout;meshPanel->addLayout(geo);depth=slider(geo,"Depth",1,100,22,0,&depthReadout);
         depthReadout->setMinimumWidth(depthReadout->fontMetrics().horizontalAdvance("Mixed")+4);
+        depth->setObjectName("extrusionDepth");depth->setAccessibleName("Depth");
         depth->setToolTip("Lettering: highlighted text or the artwork default. Panel / Frame: independent panel depth.");
         inheritDepth=new QPushButton("Inherit artwork depth");meshPanel->addWidget(inheritDepth);meshPanel->addStretch();
         connect(depth,&QSlider::valueChanged,this,[this](int v){editExtrusionDepth(v);});
@@ -2397,9 +2407,10 @@ public:
         connect(inheritDepth,&QPushButton::clicked,this,[this]{if(!panelTarget())setPartProperty(PART_DEPTH,-1);});
         refreshExtrusionControl();
         auto *bevelPanel=page(2,"Bevel profile");
-        profiles=new QComboBox;profiles->addItems(bevelProfiles());profiles->setCurrentIndex(2);
+        profiles=new QComboBox;profiles->setObjectName("bevelProfile");profiles->setAccessibleName("Bevel shape");profiles->addItems(bevelProfiles());profiles->setCurrentIndex(2);
         bevelPanel->addWidget(profiles);
         auto *bfm=new QFormLayout;bevelPanel->addLayout(bfm);bevel=slider(bfm,"Width",0,MaxBevelWidth,35,1,&bevelReadout);
+        bevel->setObjectName("bevelWidth");bevel->setAccessibleName("Bevel width");
         bevel->setToolTip("Bevel width: 0.0–36.0. Thin contours are protected automatically.");
         view->geometry.profile=2;view->geometry.bevelWidth=.035f;
         effective=new QLabel;effective->setWordWrap(true);effective->setAlignment(Qt::AlignTop|Qt::AlignLeft);
@@ -2448,7 +2459,7 @@ public:
         finishForm->addRow("Apply to",colourScope);
         colourScopeLabel=new QLabel;colourScopeLabel->setWordWrap(true);colourScopeLabel->setTextFormat(Qt::PlainText);
         colourPanel->addWidget(colourScopeLabel);
-        colourInspector=new ColourInspector;colourPanel->addWidget(colourInspector,1);
+        colourInspector=new ColourInspector;colourInspector->setObjectName("surfaceColours");colourPanel->addWidget(colourInspector,1);
         connect(colourScope,&QComboBox::currentIndexChanged,this,[this]{syncColourControls();});
         syncColours();
         connect(colourInspector,&ColourInspector::colourEdited,this,[this](int target,const QColor &c){
@@ -2472,7 +2483,7 @@ public:
             bar->setToolTip("Rotate without changing camera scale.");
             number->setToolTip("Enter the exact angle in degrees.");
         };
-        angleControl("Tilt X",&view->rx,x,angleX);angleControl("Turn Y",&view->ry,y,angleY);angleControl("Roll Z",&view->rz,z,angleZ);
+        angleControl("Tilt X",&view->rx,x,angleX);angleControl("Turn Y",&view->ry,y,angleY);angleY->setObjectName("turnY");angleControl("Roll Z",&view->rz,z,angleZ);
         zoom=slider(transforms,"Zoom %",30,400,100);
         connect(zoom,&QSlider::valueChanged,this,[this](int v){if(!viewSync){view->zoom=v/100.f;view->update();}});
         auto *positionForm=new QFormLayout;viewPanel->addLayout(positionForm);
@@ -2691,6 +2702,7 @@ public:
             if(!textureSync)mutateTexture([on](SurfaceTexture &t){t.tint=on;},true);
         });
         connect(textureImportButton,&QPushButton::clicked,this,[this]{
+            if(Practice::refused("Importing a texture"))return;
             const auto path=QFileDialog::getOpenFileName(this,"Import raster texture",{},"Images (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)");
             if(!path.isEmpty()&&!loadTextureFile(path))QMessageBox::warning(this,"Texture import",textureError);
         });
@@ -2729,6 +2741,7 @@ public:
         svgRemove=new QPushButton("Remove custom SVG");designForm->addRow("",svgRemove);
         svgName=new QLabel;svgName->setTextFormat(Qt::PlainText);svgName->setWordWrap(true);designForm->addRow(svgName);
         connect(svgImport,&QPushButton::clicked,this,[this]{
+            if(Practice::refused("Importing SVG artwork"))return;
             const auto path=QFileDialog::getOpenFileName(this,"Import filled SVG shape",QDir::homePath(),"SVG vector artwork (*.svg)");
             if(!path.isEmpty()&&!loadSvgFile(path))QMessageBox::warning(this,"SVG shape import",svgError);
         });
@@ -3002,6 +3015,7 @@ public:
         connect(bgSecondary,&QPushButton::clicked,this,[chooseBg]{chooseBg(true);});
         connect(bgPreset,&QComboBox::activated,this,[this](int i){if(i>0){applyBackgroundPreset(i);bgPreset->setCurrentIndex(0);}});
         connect(bgLoad,&QPushButton::clicked,this,[this]{
+            if(Practice::refused("Loading a picture"))return;
             const auto path=QFileDialog::getOpenFileName(this,"Load background image",QDir::homePath(),"Raster images (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)");
             if(!path.isEmpty()&&!loadBackgroundFile(path))QMessageBox::warning(this,"Background import",bgError);
         });
@@ -3089,6 +3103,10 @@ public:
         QTimer::singleShot(600,this,[this]{refreshGraphicsStatus();if(!view->ready)statusBar()->showMessage("Graphics initialization failed: "+view->failure);});
         connect(view,&Viewport::geometryChanged,this,[this]{refreshGraphicsStatus();});
         initialProject=captureProject();
+        connect(&practice,&Practice::Session::changed,this,[this]{
+            if(practice.problem().isEmpty()||(learning&&learning->isVisible()))return;
+            auto *over=QApplication::activeModalWidget();showLearning(over&&over->objectName()=="productionStudio"?over:this); // says what went wrong
+        });
         setProjectIdentity(QString(),false);
         // The document contains more than text: drag gestures, colour and
         // material controls also count as modifications. Compare the canonical
@@ -6134,10 +6152,34 @@ protected:
         return QMainWindow::eventFilter(target,event);
     }
     void closeEvent(QCloseEvent *event)override{
-        if(maybeSaveChanges()){clearRecovery();QMainWindow::closeEvent(event);}else event->ignore();
+        if(maybeSaveChanges()){clearRecovery();practice.stop();QMainWindow::closeEvent(event);}else event->ignore();
     }
 public:
     void offerRecovery(){showRecovery(true);}
+    // Once, and only when nothing else needs the user.
+    void offerLesson(){
+        if(LessonProgress::offered()||!projectPath.isEmpty()||hasUnsavedChanges()||!launches.isEmpty()||QApplication::activeModalWidget())return;
+        QString warning;const RecoveryStore productions(recovery.directory(),productionProtection());
+        if(!recovery.entries(false,&warning).isEmpty()||!productions.entries(false,&warning).isEmpty())return;
+        LessonProgress::setOffered();
+        offer=new LessonOffer(view,[this]{practice.start("first-text",0,false,palette().color(QPalette::Window).lightness()>=128);},[this]{showLearning(this);});
+    }
+    // The practice window: nothing but a lesson.
+    bool startPractice(const Lesson &lesson,int step,bool assisted){
+        if(!view->ready){Practice::send({Practice::Message::Failed,lesson.id,noGraphics,0,false});return false;}
+        const auto teach=[this,&lesson,step,assisted](LessonSurface s){
+            s.help=[this,w=s.window](const QString &topic){helpOver(w,topic);};
+            guide=std::make_unique<LessonGuide>(lesson,std::move(s),step,assisted);
+            guide->leave=[this]{QTimer::singleShot(0,this,[]{QCoreApplication::exit(0);});};
+            guide->go=[this](const QString &next){Practice::send({Practice::Message::Next,next,{},0,false});guide->leave();};
+            Practice::send({Practice::Message::Ready,lesson.id,{},0,false});
+            if(lessonStarted)lessonStarted(*guide);
+        };
+        if(!lesson.studio){teach(lessonSurface());return true;}
+        QTimer::singleShot(0,this,[this,teach]{openProduction(nullptr,teach);guide.reset();QCoreApplication::exit(0);}); // closing the Studio leaves the lesson
+        return true;
+    }
+    std::function<void(LessonGuide&)> lessonStarted; // for checks
 
     // A second launch brings this window forward at once. Its file waits until
     // no dialog, menu, drag or long task is in progress, then opens like
@@ -6510,6 +6552,7 @@ private:
         return true;
     }
     void showRecovery(bool startup){
+        if(Practice::refused("Recovery"))return;
         const RecoveryStore productions(recovery.directory(),productionProtection());
         bool productionsOnly=false;
         for(;;){
@@ -6537,13 +6580,54 @@ private:
             if(confirmRecoveryDiscard(this)&&!(entry.production?productions:recovery).remove(entry,claim,error))QMessageBox::warning(this,"Discard failed",error);
         }
     }
-    void openProduction(const RecoveryEntry *recovered=nullptr){
+    // Lessons run in a practice window, which is another process.
+    Practice::Session practice;
+    QPointer<LearningCentre> learning;
+    QPointer<LessonOffer> offer;
+    std::unique_ptr<LessonGuide> guide;
+    int lessonUndos=0,lessonRedos=0;
+    void showLearning(QWidget *over){
+        if(Practice::refused("Another lesson"))return;
+        delete offer.data();
+        // Inside the Studio it must belong to the Studio, which blocks the rest.
+        if(learning&&learning->parentWidget()!=over)delete learning;
+        if(!learning)learning=new LearningCentre(over,&practice,[this,over]{if(over==this)showHelp();else helpOver(over,{});});
+        learning->show();learning->raise();learning->activateWindow();
+    }
+    void helpOver(QWidget *over,const QString &topic){
+        auto *h=over->findChild<HelpCenter*>(QString(),Qt::FindDirectChildrenOnly);if(!h)h=new HelpCenter(over);
+        if(!topic.isEmpty())h->openTopic(topic);
+        h->show();h->raise();h->activateWindow();
+    }
+    LessonSurface lessonSurface(){
+        LessonSurface s;s.window=this;
+        s.state=[this]{LessonState now;now.art=captureProject();now.undos=lessonUndos;now.redos=lessonRedos;return now;};
+        s.load=[this](const LessonState &before,const LessonState &now){
+            applyNativeState(before.art);setProjectIdentity(QString(),false);resetHistory();
+            if(!before.sameArt(now)){applyNativeState(now.art);checkpointHistory();}
+            selectInspector(0);
+        };
+        s.act=[this](const QString &action){if(action=="undo")stepHistory(-1);else if(action=="redo")stepHistory(1);};
+        s.find=[this](const QString &name)->std::pair<QWidget*,QRect>{
+            if(name.startsWith("menu:")){for(auto *a:menuBar()->actions())if(a->text().remove('&')==name.mid(5))return {menuBar(),menuBar()->actionGeometry(a)};return {};}
+            if(name.startsWith("page:")){ // the heading of one part of Properties
+                const auto title=toolbox->itemText(name.mid(5).toInt());
+                for(auto *b:toolbox->findChildren<QAbstractButton*>(QString(),Qt::FindDirectChildrenOnly))if(b->text()==title)return {b,b->rect()};
+                return {};
+            }
+            auto *w=findChild<QWidget*>(name);if(!w)return {};
+            return {w,w==view?w->rect().adjusted(w->width()/4,w->height()/4,-w->width()/4,-w->height()/4):w->rect()};
+        };
+        s.busy=QStringList{"propertiesDock","canvas","toolRail"};return s;
+    }
+    void openProduction(const RecoveryEntry *recovered=nullptr,const std::function<void(const LessonSurface&)> &lesson={}){
         if(!view->ready){QMessageBox::warning(this,"Production Studio","Graphics engine is not ready.");return;}
         animationPanel->pause();
-        openProductionEditor(this,captureProject(),[this](const auto &s,int ms,const auto &o,QString &error){return view->renderProductionScene(s,ms,o,error);},recovery.directory(),recovered,view->graphicsSummary());
+        openProductionEditor(this,captureProject(),[this](const auto &s,int ms,const auto &o,QString &error){return view->renderProductionScene(s,ms,o,error);},recovery.directory(),recovered,view->graphicsSummary(),[this](QWidget *studio){showLearning(studio);},lesson);
         view->releaseProduction();
     }
     void showGraphicsPreference(){
+        if(Practice::refused("The graphics preference"))return;
         QDialog dialog(this);dialog.setObjectName("graphicsPreferenceDialog");
         dialog.setWindowTitle("Graphics preference");dialog.resize(590,340);
         auto *layout=new QVBoxLayout(&dialog);
@@ -6630,6 +6714,7 @@ private:
             .arg(r.warmMs>0&&r.frames>1?QString::number(1000.*(r.frames-1)/r.warmMs,'f',2):"N/A");
     }
     void showGraphicsBenchmark(){
+        if(Practice::refused("The graphics benchmark"))return;
         QProgressDialog progress("Rendering the standard graphics test…","Cancel",0,8,this);
         progress.setWindowTitle("Graphics benchmark");progress.setWindowModality(Qt::WindowModal);
         progress.setMinimumDuration(0);progress.setAutoClose(false);progress.setAutoReset(false);progress.show();
@@ -6646,6 +6731,7 @@ private:
     }
 
     void showAdvancedGraphicsBenchmark(){
+        if(Practice::refused("The graphics benchmark"))return;
         if(animationPanel&&animationPanel->playing()){
             QMessageBox::information(this,"Advanced graphics benchmark","Pause animation playback before benchmarking for a comparable result.");return;
         }
@@ -6835,7 +6921,7 @@ private:
         auto c=edit->textCursor();const int end=std::max(0,edit->document()->characterCount()-1);
         c.setPosition(std::clamp(entry.anchor,0,end));c.setPosition(std::clamp(entry.position,0,end),QTextCursor::KeepAnchor);
         edit->setTextCursor(c);refreshStyleControls();refreshPartControls();syncColourControls();syncTextureControls();syncCanvasCursor();
-        historyApplying=false;refreshHistoryActions();updateDirtyIndicator();
+        historyApplying=false;refreshHistoryActions();updateDirtyIndicator();++(direction<0?lessonUndos:lessonRedos);
         statusBar()->showMessage(direction<0?"Undo artwork edit":"Redo artwork edit",1600);
     }
     NativeProject captureProject()const{
@@ -6853,7 +6939,7 @@ private:
         projectPath=path;importedUnsaved=imported;importName=name;recoveredSource=source;
         savedProjectState=nativeProjectState(captureProject());
         const QString display=path.isEmpty()?(name.isEmpty()?"Untitled":name+(recovered?" (recovered)":" (imported)")):QFileInfo(path).fileName();
-        setWindowTitle("RBSB 3D Text Maker • Development " RBSB_VERSION " — "+display+"[*]");
+        setWindowTitle(Practice::active()?Practice::title({})+"[*]":"RBSB 3D Text Maker • Development " RBSB_VERSION " — "+display+"[*]");
         setWindowModified(imported);
     }
     void applyNativeState(const NativeProject &p){
@@ -6907,7 +6993,9 @@ private:
         statusBar()->showMessage("Saved "+QFileInfo(path).fileName(),5000);return true;
     }
     bool saveProject(bool saveAs){
+        if(saveAs&&Practice::refused("Save as"))return false;
         if(!saveAs&&!projectPath.isEmpty())return saveNativeTo(projectPath,true);
+        if(Practice::active())return saveNativeTo(Practice::workFile("Artwork.rbsb3d"),true);
         QFileDialog dialog(this,"Save editable project",projectPath.isEmpty()?QDir::homePath():QFileInfo(projectPath).absolutePath(),
                            "RBSB 3D Text Maker projects (*.rbsb3d)");
         dialog.setAcceptMode(QFileDialog::AcceptSave);dialog.setFileMode(QFileDialog::AnyFile);dialog.setDefaultSuffix("rbsb3d");
@@ -6922,7 +7010,7 @@ private:
         return answer==QMessageBox::Discard;
     }
     bool maybeSaveChanges(){
-        if(!hasUnsavedChanges())return true;
+        if(Practice::active()||!hasUnsavedChanges())return true; // practice is never kept
         return resolveUnsavedChoice(QMessageBox::warning(this,"Unsaved project",
             "Save changes to the current artwork before continuing?",
             QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save));
@@ -7224,8 +7312,8 @@ private:
         QFileDialog save(this,"Save 3D model",QDir::homePath(),modelFilter(options.format));
         save.setAcceptMode(QFileDialog::AcceptSave);save.setFileMode(QFileDialog::AnyFile);
         save.setDefaultSuffix(modelExtension(options.format));save.selectFile("RBSB-model."+modelExtension(options.format));
-        if(save.exec()!=QDialog::Accepted||save.selectedFiles().isEmpty())return;
-        const auto path=save.selectedFiles().first();QString sidecar;
+        if(!Practice::active()&&(save.exec()!=QDialog::Accepted||save.selectedFiles().isEmpty()))return;
+        const auto path=Practice::active()?Practice::workFile("RBSB-model."+modelExtension(options.format)):save.selectedFiles().first();QString sidecar;
         QProgressDialog progress("Writing model…","Cancel",0,0,this);
         progress.setWindowTitle("Export 3D model");progress.setWindowModality(Qt::ApplicationModal);progress.setMinimumDuration(0);progress.show();
         bool ok=false;
@@ -7263,7 +7351,7 @@ private:
         AnimationExportDialog dialog(this,settings);if(dialog.exec()!=QDialog::Accepted)return;
         const auto options=dialog.options();QString path;
         if(options.format==AnimationFormat::PNGSequence){
-            const auto parent=QFileDialog::getExistingDirectory(this,"Choose a parent folder for the PNG sequence",QDir::homePath());
+            const auto parent=Practice::active()?QDir::currentPath():QFileDialog::getExistingDirectory(this,"Choose a parent folder for the PNG sequence",QDir::homePath());
             if(parent.isEmpty())return;
             bool accepted=false;
             const auto name=QInputDialog::getText(this,"PNG sequence","New folder name:",QLineEdit::Normal,"RBSB-frames",&accepted).trimmed();
@@ -7276,8 +7364,8 @@ private:
             QFileDialog save(this,"Save animation",QDir::homePath(),animationFormatFilter(options.format));
             save.setAcceptMode(QFileDialog::AcceptSave);save.setFileMode(QFileDialog::AnyFile);
             save.setDefaultSuffix(animationExtension(options.format));save.selectFile("RBSB-animation."+animationExtension(options.format));
-            if(save.exec()!=QDialog::Accepted||save.selectedFiles().isEmpty())return;
-            path=save.selectedFiles().first();
+            if(!Practice::active()&&(save.exec()!=QDialog::Accepted||save.selectedFiles().isEmpty()))return;
+            path=Practice::active()?Practice::workFile("RBSB-animation."+animationExtension(options.format)):save.selectedFiles().first();
         }
         QString error;const int count=animationExportFrames(settings);
         QProgressDialog progress("Rendering animation…","Cancel",0,count,this);
@@ -7310,8 +7398,8 @@ private:
         QFileDialog save(this,"Save rendered image",QDir::homePath(),f->filter());
         save.setAcceptMode(QFileDialog::AcceptSave);save.setFileMode(QFileDialog::AnyFile);
         save.setDefaultSuffix(f->extension);save.selectFile("RBSB-artwork."+f->extension);
-        if(save.exec()!=QDialog::Accepted||save.selectedFiles().isEmpty())return;
-        const QString path=save.selectedFiles().first();
+        if(!Practice::active()&&(save.exec()!=QDialog::Accepted||save.selectedFiles().isEmpty()))return;
+        const QString path=Practice::active()?Practice::workFile("RBSB-artwork."+f->extension):save.selectedFiles().first();
         QApplication::setOverrideCursor(Qt::WaitCursor);
         auto rendered=view->renderExport(options);
         QString error=rendered.error;
@@ -7830,13 +7918,30 @@ static int reportNotResponding(int argc,char **argv){
     // Start over, so that graphics choices are made before Qt is loaded.
     ::execv("/proc/self/exe",argv);return 5;
 }
+static int runPractice(QApplication &app){
+    const auto args=app.arguments();const auto *lesson=findLesson(args.value(3));bool number=false;const int step=args.value(4).toInt(&number);
+    if(!lesson||!number||step<0||step>=lesson->steps.size())return 3;
+    Practice::setTitle(lesson->title);app.setStyle(QStyleFactory::create("Fusion"));Window::applyTheme(args.contains("light"));
+    // Qt closes the program when a window finds no 3D graphics, so try them first.
+    {QOpenGLContext trial;trial.setFormat(QSurfaceFormat::defaultFormat());
+        if(!trial.create()){Practice::send({Practice::Message::Failed,lesson->id,noGraphics,0,false});return 3;}}
+    Window w;w.show();int result=0;
+    if(const int i=int(args.indexOf("--lesson-walk"));i>0)w.lessonStarted=[&,i](LessonGuide &g){QTimer::singleShot(200,&app,[&,i]{result=checkLesson(g,args.value(i+1),args.value(i+2))?0:45;app.exit(result);});};
+    QTimer::singleShot(650,&w,[&]{if(!w.startPractice(*lesson,step,args.contains("assisted")))app.exit(3);});
+    const int ended=app.exec();return result?result:ended; // closing the Studio ends with 0
+}
 int main(int argc,char **argv){
+    // Before anything reads settings or writes a file.
+    if(argc>1&&qstrcmp(argv[1],"--practice")==0){
+        QString error;if(argc<5||!Practice::enter(QString::fromLocal8Bit(argv[2]),error)){std::fprintf(stderr,"%s\n",argc<5?"--practice needs a folder, a lesson and a step.":qPrintable(error));return 3;}
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs); // a lesson can only explain the program's own windows
+    }
     bool probe=false,testSession=false,advancedWorker=false,advancedSmoke=false;
     for(int i=1;i<argc;++i){
         const QString a=QString::fromLocal8Bit(argv[i]);
         if(a=="--graphics-probe")probe=true;
         if(a=="--advanced-benchmark-worker"||a=="--advanced-benchmark-worker-smoke"){advancedWorker=true;advancedSmoke=a.endsWith("-smoke");}
-        if(a.endsWith("-test")||a=="--smoke"||a.endsWith("-smoke")||a.startsWith("--recovery-"))testSession=true;
+        if(a=="--practice"||a.endsWith("-test")||a=="--smoke"||a.endsWith("-smoke")||a.startsWith("--recovery-"))testSession=true;
     }
     SingleInstance instance;auto claim=SingleInstance::Claim::Unavailable;
     if(QString file;SingleInstance::applies(argc,argv,file))claim=instance.claim(file);
@@ -7850,6 +7955,7 @@ int main(int argc,char **argv){
     if(advancedWorker)return runAdvancedWorker(advancedSmoke);
     QGuiApplication::setDesktopFileName("rbsb-3d-maker");
     QApplication::setWindowIcon(brandedAppIcon());
+    if(Practice::active())return runPractice(app);
     if(app.arguments().contains("--app-icon-test"))return appIconTest();
     if(app.arguments().contains("--graphics-benchmark-test"))return graphicsBenchmarkTest();
     if(app.arguments().contains("--graphics-policy-test"))return graphicsPolicyTest();
@@ -7879,6 +7985,8 @@ int main(int argc,char **argv){
         return ProductionRecovery::firstSaveTest(app.arguments().value(i+1),app.arguments().value(i+2),app.arguments().value(i+3),app.arguments().value(i+4));
     if(app.arguments().contains("--production-recovery-test"))return ProductionRecovery::selfTest();
     if(app.arguments().contains("--single-instance-test"))return SingleInstance::selfTest();
+    if(app.arguments().contains("--practice-test"))return Practice::selfTest();
+    if(app.arguments().contains("--lesson-test"))return lessonTest();
     if(app.arguments().contains("--recovery-store-test"))return RecoveryStore::selfTest();
     const auto args=app.arguments();
     QTemporaryDir temporaryProtection;
@@ -7896,7 +8004,8 @@ int main(int argc,char **argv){
     if(args.size()==2&&args.at(1).endsWith(".rbsb3d",Qt::CaseInsensitive)&&!w.openNative(args.at(1),true))return 4;
     w.show();
     // Files from other launches wait until the start-up recovery offer is over.
-    if(args.size()==1)QTimer::singleShot(650,&w,[&]{w.offerRecovery();w.acceptLaunches();});
+    if(args.size()==1)QTimer::singleShot(650,&w,[&]{w.offerRecovery();w.acceptLaunches();w.offerLesson();});
+    if(claim==SingleInstance::Claim::Owner)QTimer::singleShot(3000,&w,[]{Practice::cleanUp();});
     else QTimer::singleShot(0,&w,[&]{w.acceptLaunches();});
     if(args.contains("--advanced-benchmark-smoke")){
         const int i=args.indexOf("--advanced-benchmark-smoke");

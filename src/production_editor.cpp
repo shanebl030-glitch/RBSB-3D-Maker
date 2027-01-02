@@ -1,4 +1,6 @@
 #include "production_editor.h"
+#include "lesson_guide.h"
+#include "practice.h"
 #include "timeline_editor.h"
 #include "preview_scaler.h"
 #include "production_recovery.h"
@@ -86,6 +88,7 @@ class Studio final:public QDialog {
     QElapsedTimer elapsed;
     int selectedScene=0,selectedLayer=0,frame=0,origin=0;
     bool syncing=false,playing=false,exporting=false;
+    int plays=0,undos=0,redos=0; // for lessons
     // The Keyframes panel can show the end of the selected scene, where the
     // next one already comes in. That frame otherwise belongs to the next.
     bool held=false;
@@ -161,6 +164,7 @@ class Studio final:public QDialog {
         layerChange([&](auto &l){if(l.art.geometry.design.mode==DesignMode::Text){l.art.look.front=c;for(auto &r:l.art.geometry.runs)r.part.colours[0]=QColor{};}else l.art.geometry.design.colour=c;},true);
     }
     void importSvg(){
+        if(Practice::refused("Importing SVG artwork"))return;
         const auto at=target();const auto file=QFileDialog::getOpenFileName(this,"Import SVG layer",QDir::homePath(),"SVG artwork (*.svg)");if(file.isEmpty())return;
         SvgShape asset;QString error;if(!importSvgShape(file,asset,error)||!usableSvgShape(asset)){warn(error.isEmpty()?"The SVG cannot form a solid shape.":error);return;}
         if(!holds(at))return;
@@ -168,6 +172,7 @@ class Studio final:public QDialog {
         appendLayer(a,QFileInfo(file).baseName());
     }
     void importArtwork(){
+        if(Practice::refused("Importing artwork"))return;
         const auto at=target();const auto file=QFileDialog::getOpenFileName(this,"Import artwork layer",QDir::homePath(),"RBSB artwork (*.rbsb3d)");if(file.isEmpty())return;
         NativeProject art;QString error;if(!readNativeProject(file,art,error)){warn(error);return;}
         if(holds(at))appendLayer(art,QFileInfo(file).baseName());
@@ -190,7 +195,7 @@ class Studio final:public QDialog {
         // Finishes what is being typed: playback can end in another scene.
         if(editing(focusWidget()))play->setFocus(Qt::OtherFocusReason);
         if(frame>=scrub->maximum())frame=0;
-        held=false;playing=true;play->setText("Pause");playback={};origin=frame;elapsed.restart();timer.start(33);queuePreview();
+        ++plays;held=false;playing=true;play->setText("Pause");playback={};origin=frame;elapsed.restart();timer.start(33);queuePreview();
     }
     void endGesture(){gesture=nullptr;}
     void checkpoint(const void *control){
@@ -221,7 +226,7 @@ class Studio final:public QDialog {
     }
     void history(bool backwards){
         auto &from=backwards?undoStack:redoStack;auto &to=backwards?redoStack:undoStack;
-        if(from.isEmpty())return;++edits;endGesture();pause();
+        if(from.isEmpty())return;++edits;++(backwards?undos:redos);endGesture();pause();
         const auto id=scene().id;const bool here=showsSelected(),whole=held;const double time=momentShown();
         to.append(model);model=from.takeLast();trimHistory();
         int at=0;while(at<model.scenes.size()&&model.scenes[at].id!=id)++at;
@@ -289,7 +294,7 @@ class Studio final:public QDialog {
         if(!keyedAnimation()||(!keyframes->ofScene()&&layer()->locked))return;
         change([&]{fn(*keyedAnimation());},false,true,control);
     }
-    void showTitle(){setWindowTitle("Production Studio — "+(!path.isEmpty()?QFileInfo(path).fileName():recoveredName.isEmpty()?QString("Untitled"):recoveredName+" (recovered)")+(dirty()?" *":""));}
+    void showTitle(){setWindowTitle(Practice::title("Production Studio — "+(!path.isEmpty()?QFileInfo(path).fileName():recoveredName.isEmpty()?QString("Untitled"):recoveredName+" (recovered)")+(dirty()?" *":"")));}
     bool dirty()const{return unsaved||productionState(model)!=savedState;}
     QString protectionName()const{return !path.isEmpty()?QFileInfo(path).completeBaseName():recoveredName.isEmpty()?QString("Untitled"):recoveredName;}
     QString protectionSource()const{return path.isEmpty()?recoveredSource:path;}
@@ -324,6 +329,7 @@ class Studio final:public QDialog {
         undoStack.clear();redoStack.clear();selectedScene=selectedLayer=frame=0;pictures.clear();clearProtection();sync();
     }
     void browseRecovery(){
+        if(Practice::refused("Recovery"))return;
         stop();
         for(;;){
             QString warning,error;const auto entries=recovery.store().entries(true,&warning);
@@ -402,7 +408,7 @@ class Studio final:public QDialog {
     void saveLayer(){
         showSelected();if(!layer())return;
         const auto art=layer()->art; // what was chosen, whatever happens meanwhile
-        auto target=QFileDialog::getSaveFileName(this,"Save editable artwork",QDir::home().filePath("Layer.rbsb3d"),"RBSB artwork (*.rbsb3d)");if(target.isEmpty())return;
+        auto target=Practice::active()?Practice::workFile("Layer.rbsb3d"):QFileDialog::getSaveFileName(this,"Save editable artwork",QDir::home().filePath("Layer.rbsb3d"),"RBSB artwork (*.rbsb3d)");if(target.isEmpty())return;
         if(!target.endsWith(".rbsb3d",Qt::CaseInsensitive))target+=".rbsb3d";QString error;if(!writeNativeProject(target,art,error))warn(error);
     }
     QString suggestedFile()const{
@@ -414,7 +420,8 @@ class Studio final:public QDialog {
     // Saves in the background. True once the save is under way or not needed.
     bool save(bool choose=false){
         stop();endGesture();QString file=saves.isEmpty()?path:saves.last().file;
-        if(choose||file.isEmpty())file=QFileDialog::getSaveFileName(this,"Save production",suggestedFile(),"RBSB production (*.rbsbshow)");
+        if(Practice::active()){if(file.isEmpty())file=Practice::workFile("Production.rbsbshow");}
+        else if(choose||file.isEmpty())file=QFileDialog::getSaveFileName(this,"Save production",suggestedFile(),"RBSB production (*.rbsbshow)");
         if(file.isEmpty())return false;if(!file.endsWith(".rbsbshow",Qt::CaseInsensitive))file+=".rbsbshow";
         const Save next{model,productionState(model),file};
         if(!saves.isEmpty()&&saves.last().file==file){
@@ -477,7 +484,7 @@ class Studio final:public QDialog {
     }
     bool discard(){
         stop();if(!finishSaving())return false;
-        if(!dirty())return true;
+        if(Practice::active()||!dirty())return true; // practice is never kept
         switch(QMessageBox::question(this,"Unsaved production","Save changes to this production?",QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save)){
             case QMessageBox::Save:return save()&&finishSaving();case QMessageBox::Discard:return true;default:return false;
         }
@@ -507,6 +514,7 @@ class Studio final:public QDialog {
         connect(buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);d.exec();
     }
     void load(){
+        if(Practice::refused("Opening a production"))return;
         if(!discard())return;const auto name=QFileDialog::getOpenFileName(this,"Open production",path,"RBSB production (*.rbsbshow)");if(name.isEmpty())return;
         Production p;QString error;if(!loadProduction(name,p,error)){warn(error);return;}
         replaceModel(std::move(p),name);
@@ -545,30 +553,63 @@ class Studio final:public QDialog {
         refreshTimer.stop();settleTimer.stop();AnimationExportDialog d(this,productionExportSettings(model));if(d.exec()!=Accepted)return;
         auto o=d.options();QString target;
         if(o.format==AnimationFormat::PNGSequence){
-            auto folder=QFileDialog::getExistingDirectory(this,"Choose parent folder",QDir::homePath());if(folder.isEmpty())return;
+            auto folder=Practice::active()?QDir::currentPath():QFileDialog::getExistingDirectory(this,"Choose parent folder",QDir::homePath());if(folder.isEmpty())return;
             bool ok=false;auto name=QInputDialog::getText(this,"PNG sequence","New folder name:",QLineEdit::Normal,"RBSB-production-frames",&ok).trimmed();
             if(!ok)return;if(name.isEmpty()||name=="."||name==".."||name.contains('/')||name.contains('\\')){warn("Enter a simple new folder name.");return;}target=QDir(folder).filePath(name);
         }else{
             QFileDialog d(this,"Save production animation",QDir::homePath(),animationFormatFilter(o.format));d.setAcceptMode(QFileDialog::AcceptSave);d.setDefaultSuffix(animationExtension(o.format));
-            d.selectFile("RBSB-production."+animationExtension(o.format));if(d.exec()!=Accepted)return;target=d.selectedFiles().value(0);
+            d.selectFile("RBSB-production."+animationExtension(o.format));if(!Practice::active()&&d.exec()!=Accepted)return;target=Practice::active()?Practice::workFile("RBSB-production."+animationExtension(o.format)):d.selectedFiles().value(0);
         }
         exporting=true;QProgressDialog progress("Rendering production…","Cancel",0,productionFrameCount(model),this);progress.setWindowModality(Qt::ApplicationModal);progress.setMinimumDuration(0);progress.setAutoClose(false);progress.show();
         QString error;const bool ok=exportTo(target,o,error,[&](int i,int n,const QString &message){progress.setLabelText(QString("%1\n%2 / %3").arg(message).arg(i).arg(n));progress.setValue(i);QApplication::processEvents();return !progress.wasCanceled();});
         progress.close();exporting=false;if(!ok&&error!="Export cancelled.")warn(error);else if(ok)QMessageBox::information(this,"Export complete","Production exported successfully.");queuePreview();
     }
 public:
+    std::function<void(QWidget*)> learn;
+    LessonSurface lessonSurface(){
+        LessonSurface s;s.window=this;
+        s.state=[this]{
+            LessonState now;now.art=initial;now.production=model;now.scene=selectedScene;now.layer=selectedLayer;now.track=keyframes->selectedTrack();now.key=keyframes->selectedKey();
+            now.panel=keyframes->opened();now.ofScene=keyframes->ofScene();now.playing=playing;now.shownScene=held?selectedScene:productionSceneAt(model,frame);
+            now.moment=held?momentShown():productionTimeIn(model,now.shownScene,frame);now.plays=plays;now.undos=undos;now.redos=redos;return now;
+        };
+        s.load=[this](const LessonState &before,const LessonState &now){
+            replaceModel(before.production,{});
+            if(productionState(before.production)!=productionState(now.production))change([&]{model=now.production;});
+            selectedScene=now.scene;selectedLayer=now.layer;endGesture();sync();keyframes->showLesson(now.panel,now.key);
+            if(now.moment>0)place(now.moment);else{pause();held=false;frame=productionSceneFrame(model,selectedScene);if(!selectedScene)frame=0;sync();}
+        };
+        s.act=[this](const QString &action){
+            if(action=="undo")history(true);
+            else if(action=="redo")history(false);
+            else if(action=="stop")pause();
+            else if(action=="play"){pause();frame=0;held=false;startPlaying();}
+        };
+        s.find=[this](const QString &name)->std::pair<QWidget*,QRect>{
+            const int n=name.section(':',1).toInt();
+            if(name.startsWith("key:"))return {keyframes->opened()?keyframes->keys():nullptr,keyframes->keyArea(n)};
+            if(name.startsWith("ruler:"))return {keyframes->opened()?keyframes->keys():nullptr,keyframes->momentArea(n)};
+            QListWidget *list=name.startsWith("scene:")?static_cast<QListWidget*>(scenes):name.startsWith("layer:")?static_cast<QListWidget*>(layers):nullptr;
+            if(list){auto *item=list->item(name=="layer:new"?list->count()-1:n);return {item?list->viewport():nullptr,item?list->visualItemRect(item):QRect()};}
+            auto *w=findChild<QWidget*>(name);if(!w)return {};
+            // The middle of the picture is enough to point at.
+            return {w,w==preview?w->rect().adjusted(w->width()/4,w->height()/4,-w->width()/4,-w->height()/4):w->rect()};
+        };
+        s.busy=QStringList{"productionProperties","productionPreview","keyframesPanel","productionScenes"};return s;
+    }
     Studio(QWidget *parent,const NativeProject &source,const ProductionSceneRenderer &renderer,const QString &protectionRoot,const QString &graphicsName={}):QDialog(parent),model(newProduction(source)),initial(source),render(renderer),graphics(graphicsName),recovery(protectionRoot),recoveryTimer(this){
         setWindowTitle("Production Studio");setObjectName("productionStudio");resize(1280,820);setMinimumSize(1040,660);
         auto *root=new QVBoxLayout(this);root->setContentsMargins(6,6,6,6);root->setSpacing(6);auto *bar=new QHBoxLayout;root->addLayout(bar);
         auto *fileMenu=menu("File",bar,"productionFileMenu");
-        command(fileMenu,"New","productionNew",[&]{if(discard())replaceModel(newProduction(initial),{});});
+        command(fileMenu,"New","productionNew",[&]{if(!Practice::refused("New")&&discard())replaceModel(newProduction(initial),{});});
         command(fileMenu,"Open…","productionOpen",[&]{load();});fileMenu->addSeparator();
         command(fileMenu,"Save\tCtrl+S","productionSaveMenu",[&]{save();}); // the button owns the key
-        command(fileMenu,"Save as…","productionSaveAs",[&]{save(true);});fileMenu->addSeparator();
+        command(fileMenu,"Save as…","productionSaveAs",[&]{if(!Practice::refused("Save as"))save(true);});fileMenu->addSeparator();
         command(fileMenu,"Recovery && backups…","productionRecovery",[&]{browseRecovery();});
         button("Save",bar,[&]{save();},"productionSave")->setShortcut(QKeySequence::Save);
         undo=button("Undo",bar,[&]{history(true);},"productionUndo");undo->setShortcut(QKeySequence::Undo);redo=button("Redo",bar,[&]{history(false);},"productionRedo");redo->setShortcut(QKeySequence("Ctrl+Shift+Z"));auto *redoAlternate=new QShortcut(QKeySequence("Ctrl+Y"),this);connect(redoAlternate,&QShortcut::activated,this,[&]{history(false);});
-        bar->addStretch();exportButton=button("Export production…",bar,[&]{exportMovie();},"exportProduction");
+        bar->addStretch();button("Learn",bar,[&]{if(!Practice::refused("Another lesson")&&learn)learn(this);},"productionLearn")->setToolTip("Guided lessons in a separate practice window");
+        exportButton=button("Export production…",bar,[&]{exportMovie();},"exportProduction");
         auto *split=new QSplitter;split->setChildrenCollapsible(false);root->addWidget(split,1);
 
         // Layers of the selected scene.
@@ -733,7 +774,8 @@ public:
         // Another monitor can have a different scaling.
         if(windowHandle())connect(windowHandle(),&QWindow::screenChanged,this,&Studio::queuePreview,Qt::UniqueConnection);
     }
-    void reject()override{if(!exporting&&discard()){clearProtection();QDialog::reject();}}
+    // Escape is easily pressed once too often: it does not end a lesson.
+    void reject()override{if(!Practice::active()&&!exporting&&discard()){clearProtection();QDialog::reject();}}
     void closeEvent(QCloseEvent *e)override{if(exporting||!discard()){e->ignore();return;}clearProtection();e->accept();QDialog::reject();}
     bool selfTest(const QString &folder){
         // Extended checklist: drives the actual controls and dialogs.
@@ -953,8 +995,10 @@ public:
 };
 }
 void openProductionEditor(QWidget *parent,const NativeProject &source,const ProductionSceneRenderer &renderer,
-                          const QString &protectionRoot,const RecoveryEntry *recovered,const QString &graphics){
-    Studio d(parent,source,renderer,protectionRoot,graphics);
+                          const QString &protectionRoot,const RecoveryEntry *recovered,const QString &graphics,
+                          const std::function<void(QWidget*)> &learn,const std::function<void(const LessonSurface&)> &lesson){
+    Studio d(parent,source,renderer,protectionRoot,graphics);d.learn=learn;
+    if(lesson)QTimer::singleShot(0,&d,[&]{lesson(d.lessonSurface());});
     if(!recovered||d.restore(*recovered))d.exec();
 }
 int productionEditorTest(QWidget *parent,const NativeProject &source,const ProductionSceneRenderer &renderer,const QString &folder){

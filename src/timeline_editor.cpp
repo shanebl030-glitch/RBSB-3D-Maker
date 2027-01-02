@@ -1,4 +1,5 @@
 #include "timeline_editor.h"
+#include "practice.h"
 #include "preview_scaler.h"
 #include "timeline_canvas.h"
 #include <QDialog>
@@ -81,12 +82,14 @@ bool chooseTimelineMotion(QWidget *parent,TimelineTrack &track,int &pos,double l
 }
 static QString presetFolder(){const auto dir=QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath("Animation Presets");QDir().mkpath(dir);return dir;}
 void saveTimelinePreset(QWidget *parent,const AnimationSettings &draft){
+    if(Practice::refused("Saving a preset"))return;
     auto path=QFileDialog::getSaveFileName(parent,"Save animation preset",QDir(presetFolder()).filePath("My animation.rbsbanim"),"RBSB animation preset (*.rbsbanim)");
     if(path.isEmpty())return;if(!path.endsWith(".rbsbanim",Qt::CaseInsensitive))path+=".rbsbanim";
     const auto bytes=encodeTimelinePreset(draft);QSaveFile file(path);file.setDirectWriteFallback(false);
     if(bytes.isEmpty()||!file.open(QIODevice::WriteOnly)||file.write(bytes)!=bytes.size()||!file.commit())QMessageBox::warning(parent,"Save failed","The animation preset could not be saved.");
 }
 bool openTimelinePreset(QWidget *parent,AnimationSettings &draft){
+    if(Practice::refused("Opening a preset"))return false;
     const auto path=QFileDialog::getOpenFileName(parent,"Open animation preset",presetFolder(),"RBSB animation preset (*.rbsbanim)");if(path.isEmpty())return false;
     QFile file(path);AnimationSettings a;QString error;
     if(!file.open(QIODevice::ReadOnly)||file.size()>1024*1024||!decodeTimelinePreset(file.readAll(),a,error)){QMessageBox::warning(parent,"Open failed",error.isEmpty()?"Unable to read the animation preset.":error);return false;}

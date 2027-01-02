@@ -113,6 +113,13 @@ KeyframePanel::KeyframePanel(const Host &h,QWidget *keyForm,QWidget *parent):QWi
     toggle->setChecked(store().value("studio/keyframes",false).toBool());open(toggle->isChecked());
     connect(toggle,&QToolButton::toggled,this,[this,open](bool on){open(on);auto s=store();s.setValue("studio/keyframes",on);host.changed();});
 }
+void KeyframePanel::showLesson(bool on,int k){target->setCurrentIndex(0);toggle->setChecked(on);track=0;key=k;host.changed();}
+QWidget *KeyframePanel::keys()const{return canvas;}
+QRect KeyframePanel::keyArea(int k)const{
+    if(!keyed()||shown.tracks.isEmpty()||k<0||k>=shown.tracks[0].keys.size())return {};
+    return QRect(-13,-13,26,26).translated(canvas->keyAt(0,shown.tracks[0].keys[k].pose.time));
+}
+QRect KeyframePanel::momentArea(double time)const{return keyed()?QRect(-26,-canvas->headerHeight()/2,52,canvas->headerHeight()).translated(canvas->rulerAt(time)):QRect();}
 bool KeyframePanel::ofScene()const{return target->currentIndex()==1;}
 bool KeyframePanel::opened()const{return toggle->isChecked();}
 const TimelineTrack *KeyframePanel::currentTrack()const{return keyed()&&track>=0&&track<shown.tracks.size()?&shown.tracks[track]:nullptr;}

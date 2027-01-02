@@ -1,4 +1,5 @@
 #include "svg_shape.h"
+#include "practice.h"
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
@@ -188,6 +189,7 @@ bool parseSvgShape(const QByteArray &data,const QString &name,SvgShape &out,QStr
     out=std::move(result);return true;
 }
 bool importSvgShape(const QString &path,SvgShape &out,QString &error){
+    if(!Practice::mayRead(path,error))return false;
     QFile f(path);if(!f.open(QIODevice::ReadOnly)){error=f.errorString();return false;}
     if(f.size()>MaxSvgBytes){error="SVG exceeds the 512 KiB limit.";return false;}
     return parseSvgShape(f.read(MaxSvgBytes+1),QFileInfo(path).fileName(),out,error);

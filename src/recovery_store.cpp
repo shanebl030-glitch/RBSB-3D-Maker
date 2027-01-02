@@ -1,4 +1,5 @@
 #include "recovery_store.h"
+#include "practice.h"
 #include <QCryptographicHash>
 #include <QDebug>
 #include <QDir>
@@ -125,6 +126,7 @@ bool RecoveryStore::snapshotBytes(const QByteArray &data,const QString &source,c
 bool RecoveryStore::beginSession(QString &error){
     error.clear();
     if(sessionLock)return true;
+    if(!Practice::mayWrite(root+"/"+format.recoveryFolder,error))return false;
     if(root.isEmpty()||!QDir().mkpath(QDir(root).filePath(format.recoveryFolder))){error="Cannot create the local recovery folder.";return false;}
     const auto next=QDir(root).filePath(format.recoveryFolder+"/"+uuid()+".recovery");
     auto guard=lock(next);
@@ -248,7 +250,7 @@ bool RecoveryStore::saveWithBackup(const QString &path,const NativeProject &proj
     return saveBytesWithBackup(path,encodeNativeProject(project),[&](QString &why){return writeNativeProject(path,project,why);},error);
 }
 bool RecoveryStore::saveBytesWithBackup(const QString &path,const QByteArray &current,const std::function<bool(QString &)> &write,QString &error)const{
-    error.clear();
+    error.clear();if(!Practice::mayWrite(path,error))return false;
     if(QFileInfo(path).suffix().compare(format.extension,Qt::CaseInsensitive)!=0){error="Save editable projects with the ."+format.extension+" extension.";return false;}
     if(!format.validate(current,error))return false;
     // Lock before looking for the file, so that two first saves to the same

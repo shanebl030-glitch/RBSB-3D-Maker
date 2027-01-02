@@ -1,4 +1,5 @@
 #include "image_export.h"
+#include "practice.h"
 #include <QImageWriter>
 #include <QImageReader>
 #include <QSaveFile>
@@ -56,6 +57,7 @@ bool writeRasterImage(const QImage &image,const QString &path,const RasterOption
     QImage pixels=options.transparent?image.convertToFormat(QImage::Format_ARGB32):image.convertToFormat(QImage::Format_RGB32);
     if(pixels.isNull()){error="Not enough memory to encode this image.";return false;}
     pixels.setColorSpace(QColorSpace(QColorSpace::SRgb));
+    if(!Practice::mayWrite(path,error))return false;
     QSaveFile file(path);
     if(!file.open(QIODevice::WriteOnly)){error=file.errorString();return false;}
     QImageWriter writer(&file,f->key);

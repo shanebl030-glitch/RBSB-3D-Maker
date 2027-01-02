@@ -2,7 +2,7 @@
 
 **Created By Shane BlackbuRn**
 
-Current development version: 0.9.0-dev18.1. See [CHANGELOG.md](CHANGELOG.md).
+Current development version: 0.9.0-dev19. See [CHANGELOG.md](CHANGELOG.md).
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
@@ -406,3 +406,14 @@ A command that opens a window calls `target()` first (0.9.0-dev17.1). It pauses 
 The Timeline window previews a copy of the scene made when it opens, and a window about one key checks that the same key is still selected (0.9.0-dev18.1).
 
 `--production-keyframes-smoke FOLDER` and `--production-keyframes-playback-smoke FOLDER` check all this in the real window.
+
+### Learning Centre (0.9.0-dev19 development)
+
+**Help → Learning Centre**, or **Learn** in Production Studio, lists lessons in which the user does every step in the real program. The plan is in `docs/learning-centre/PLAN.md`.
+
+- **A lesson runs in a practice window**, which is a second process started with `--practice`. `src/practice.cpp` makes it a folder of its own, and settings, recovery copies, caches and saved practice work all stay there until it is deleted. Every function that writes a file asks `Practice::mayWrite()`, and commands that open or export the user's files answer that they are switched off. This keeps the program itself in bounds. It is not a sandbox against the operating system.
+- **The lessons** are in `docs/lessons.json`. Each step names a rule in `src/lessons.cpp` that looks at the artwork or the production, so any way of reaching the result counts, and Undo takes it back. `lessonStart()` rebuilds the example that Back, Restart, Continue and Do it for me begin from.
+- **The card and the outline** (`src/lesson_guide.cpp`) are ordinary widgets of the practice window. The card is placed where it does not cover the marked control.
+- The practice window ends with the main window, and its folder is deleted. Folders left by a crash are deleted at the next start.
+
+`--practice-test` and `--lesson-test` check the folder and every rule. `tests/verify_lesson_places.sh` goes through every step at several sizes and scalings, and `tests/verify_practice.py` plays the lessons with a real mouse and keyboard and compares the user's files before and after.

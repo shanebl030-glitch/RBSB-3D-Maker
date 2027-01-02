@@ -1,4 +1,5 @@
 #include "project_io.h"
+#include "practice.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -501,6 +502,7 @@ bool decodeNativeProject(const QByteArray &data,NativeProject &project,QString &
 }
 bool readNativeProject(const QString &path,NativeProject &project,QString &error){
     if(!nativeSuffix(path)){error="Select an .rbsb3d project file.";return false;}
+    if(!Practice::mayRead(path,error))return false;
     QFile file(path);
     if(!file.open(QIODevice::ReadOnly)){error=file.errorString();return false;}
     if(file.size()>MaxBytes){error="Project exceeds the 48 MiB file limit.";return false;}
@@ -513,6 +515,7 @@ bool writeNativeProject(const QString &path,const NativeProject &project,QString
     const auto data=encodeNativeProject(project);
     NativeProject validated;
     if(!decodeNativeProject(data,validated,error))return false;
+    if(!Practice::mayWrite(path,error))return false;
     // No direct-write fallback: never truncate the previous saved version
     // if the temporary write or atomic replacement fails.
     QSaveFile file(path);file.setDirectWriteFallback(false);

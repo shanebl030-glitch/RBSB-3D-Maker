@@ -7,6 +7,13 @@
     "body": "RBSB 3D Text Maker creates editable 3D text, signs, badges, frames and animations. This guide is included with the application and works without internet access.\n\n**A quick first project**\n\n1. Choose **File → New project**.\n2. Click **Text** and type your headline. Add a second line if you want a slogan.\n3. Select a design on the left: Text only, Button, Board, Cut-out or Border.\n4. Use Properties to adjust extrusion, bevel, colours, materials and lighting.\n5. Save the editable project, then export an image, animation or 3D model.\n\n[Workspace and navigation](help:workspace) · [Designs and SVG artwork](help:designs) · [Image export](help:images) · [3D printing workflow](help:printing)\n\nSearch the left-hand panel by a tool name, format or task. Press Ctrl+F here to jump into search. Help can remain open while you work."
   },
   {
+    "id": "learning",
+    "category": "Getting started",
+    "title": "Learning Centre",
+    "keywords": "lesson tutorial learn guided practice beginner course teach first start help steps",
+    "body": "Open **Help → Learning Centre**, or **Learn** in Production Studio, for lessons in which you do every step yourself. They work without internet access.\n\n- A lesson opens in a separate **practice window**. Your own work stays as it is in the main window, and you can use both.\n- The card says what to do. An orange line marks the control it is about. Drag the card if it is in your way.\n- **Next** comes on when the step is done. Any way of doing it counts.\n- **Back** shows the step before again. **Do it for me** does the step while you watch. **⋯** holds Restart lesson, Read the Help article and Leave lesson.\n- Close the practice window whenever you like. **Continue** in the Learning Centre goes on at the same step.\n\n**Keyboard:** F7 goes to the marked control and F6 to the card. Alt+N is Next, Alt+B is Back and Alt+I is Do it for me.\n\nPractice work is deleted when the window closes, except a note of which lessons you finished. Opening, importing and exporting your own files is switched off there. Fonts that you installed only for yourself may be missing."
+  },
+  {
     "id": "workspace",
     "category": "Getting started",
     "title": "Workspace and navigation",

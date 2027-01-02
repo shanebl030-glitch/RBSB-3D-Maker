@@ -1,4 +1,5 @@
 #include "model_export.h"
+#include "practice.h"
 #include "svg_library.h"
 #include <QComboBox>
 #include <QApplication>
@@ -506,6 +507,7 @@ bool prepareExportModel(const MeshResult &mesh,const MeshOptions &geometry,const
     return true;
 }
 bool writeExportModel(const ExportModel &model,const ModelExportOptions &options,const QString &path,QString &error,const ModelProgress &progress,QString *sidecar){
+    if(!Practice::mayWrite(path,error))return false;
     error.clear();if(sidecar)sidecar->clear();
     if(!model.triangles||model.parts.empty()||model.materials.empty()||modelExtension(options.format).isEmpty()||
        QFileInfo(path).suffix().toLower()!=modelExtension(options.format)){error="Choose a valid model and the selected file extension.";return false;}

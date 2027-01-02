@@ -71,7 +71,7 @@ static bool checkKeyframes(const ProductionRecoveryHooks &hooks,const QString &f
     const auto done=[](const QString &what){if(problem.isEmpty())qInfo().noquote()<<"Studio keyframes passed:"<<what;return problem.isEmpty();};
     bool was=false;
     answers(hooks.openStudio,{[&](QDialog *d){
-        copyTimer(d)->stop();Keys k(d,path("keyframes.rbsbshow"));
+        copyTimer(d)->stop();Keys k(d,path(QString("keyframes-%1.rbsbshow").arg(QCoreApplication::applicationPid())));
         if(!check(k.toggle&&k.target&&k.canvas&&k.info&&k.preview&&k.loop,"controls of the panel"))return false;
         was=k.toggle->isChecked();k.toggle->setChecked(false);
 
@@ -436,7 +436,7 @@ static bool checkKeyframes(const ProductionRecoveryHooks &hooks,const QString &f
     }});
     // The choice of a person who runs this is kept, also after a failure.
     QSettings(QSettings::IniFormat,QSettings::UserScope,"RBSB","RBSB 3D Maker").setValue("studio/keyframes",was);
-    QFile::remove(path("keyframes.rbsbshow"));return report("Studio keyframes");
+    QFile::remove(path(QString("keyframes-%1.rbsbshow").arg(QCoreApplication::applicationPid())));return report("Studio keyframes");
 }
 bool checkStudioKeyframes(const ProductionRecoveryHooks &hooks,const QString &folder){return checkKeyframes(hooks,folder,false);}
 bool checkStudioKeyframesMoving(const ProductionRecoveryHooks &hooks,const QString &folder){return checkKeyframes(hooks,folder,true);}

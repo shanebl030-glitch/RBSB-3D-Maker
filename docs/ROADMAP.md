@@ -209,4 +209,8 @@ The owner approved 0.9.0-dev17.1, which corrects layer commands used during play
 
 The owner accepted dev17.1 and approved 0.9.0-dev18, keyframes inside the Studio, after the independent review of its plan. File format, rendering and exports are unchanged, so dev17.1 remains a safe rollback.
 
-Independent review of dev18 found that the preview of the Timeline window could use another layer, or none, if the production changed behind it. The owner approved 0.9.0-dev18.1, which corrects this and adds the missing checks. Keyframes inside the Studio (dev18) and moving objects on the preview (dev19) are proposals that each need approval.
+Independent review of dev18 found that the preview of the Timeline window could use another layer, or none, if the production changed behind it. The owner approved 0.9.0-dev18.1, which corrects this and adds the missing checks.
+
+## Approved 0.9.0-dev19 Learning Centre, stage 1
+
+The owner accepted dev18.1 and approved stage 1 of the plan in `docs/learning-centre/PLAN.md` after its independent review: the practice window, as an exception to a single open window, the Learning Centre, and lessons 1 to 3. File format, rendering and exports are unchanged, so dev18.1 remains a safe rollback. Stages 2 and 3, moving objects on the preview, and the 1.0 candidate are proposals that each need approval.

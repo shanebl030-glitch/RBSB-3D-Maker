@@ -1,4 +1,5 @@
 #include "production.h"
+#include "practice.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -184,6 +185,7 @@ bool decodeProduction(const QByteArray &data,Production &p,QString &error){
 }
 bool writeProductionData(const QString &path,const QByteArray &data,QString &error){
     if(QFileInfo(path).suffix().compare("rbsbshow",Qt::CaseInsensitive)!=0){error="Use the .rbsbshow extension.";return false;}
+    if(!Practice::mayWrite(path,error))return false;
     QSaveFile file(path);file.setDirectWriteFallback(false);
     if(!file.open(QIODevice::WriteOnly)||file.write(data)!=data.size()||!file.commit()){error=file.errorString();return false;}return true;
 }
@@ -192,6 +194,7 @@ bool saveProduction(const QString &path,const Production &p,QString &error){
     return decodeProduction(data,verified,error)&&writeProductionData(path,data,error);
 }
 bool loadProduction(const QString &path,Production &p,QString &error){
+    if(!Practice::mayRead(path,error))return false;
     QFile f(path);if(!f.open(QIODevice::ReadOnly)){error=f.errorString();return false;}
     if(f.size()>MaxProductionBytes){error="Production exceeds the 96 MiB limit.";return false;}
     return decodeProduction(f.read(MaxProductionBytes+1),p,error);
