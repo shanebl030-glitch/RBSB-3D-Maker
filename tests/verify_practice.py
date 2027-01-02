@@ -378,7 +378,11 @@ def play_part(mouse):
     offer = pictures / f"{part}-offer.png"
     subprocess.run(["import", "-window", "root", str(offer)], check=False)
     if mouse:  # the offer of a first start, in the corner of the picture
-        click_in(window, 635, 710)
+        for height in range(740, 670, -8):  # how high it is depends on the font
+            click_in(window, 635, height)
+            time.sleep(.3)
+            if child(app):
+                break
     else:
         centre = open_centre(window)
         subprocess.run(["import", "-window", centre, str(pictures / f"{part}-centre.png")], check=False)

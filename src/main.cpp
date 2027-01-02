@@ -8005,8 +8005,8 @@ int main(int argc,char **argv){
     w.show();
     // Files from other launches wait until the start-up recovery offer is over.
     if(args.size()==1)QTimer::singleShot(650,&w,[&]{w.offerRecovery();w.acceptLaunches();w.offerLesson();});
-    if(claim==SingleInstance::Claim::Owner)QTimer::singleShot(3000,&w,[]{Practice::cleanUp();});
     else QTimer::singleShot(0,&w,[&]{w.acceptLaunches();});
+    if(claim==SingleInstance::Claim::Owner)QTimer::singleShot(3000,&w,[]{Practice::cleanUp();});
     if(args.contains("--advanced-benchmark-smoke")){
         const int i=args.indexOf("--advanced-benchmark-smoke");
         QTimer::singleShot(650,&app,[&,i]{app.exit(w.checkAdvancedGraphicsWorkspace(args.value(i+1),args.contains("--full"))?0:38);});
