@@ -26,7 +26,7 @@ def begin(v, lesson, step):
 
 
 def run(part, v):
-    {"playback": playback, "undone": undone, "ready": ready, "ending": ending}[part](v)
+    {"playback": playback, "undone": undone, "ready": ready, "ending": ending, "keys": keys}[part](v)
     if part == "undone":
         typing(v)
 
@@ -243,3 +243,86 @@ def ending(v):
     print("Closed at the end: completed, also after a new start", flush=True)
     v.key("Escape")
     v.quit_app(app, window)
+
+
+def keys(v):
+    """Select the first key: every place of the diamond counts, the other key
+    does not, and the card never talks of another key when there is none."""
+    def press(x, y, times=1):
+        v.x("mousemove", x, y)
+        for _ in range(times):
+            v.x("click", 1)
+            time.sleep(.08)
+
+    def middle(r):
+        return r["target"][0] + r["target"][2] // 2, r["target"][1] + r["target"][3] // 2
+
+    def another():
+        return "another key" in v.report()["hint"]
+
+    def last_key(r):  # at the size the Studio opens with
+        return middle(r)[0] + 1048, middle(r)[1]
+
+    # Nothing clicked yet, so there is no other key.
+    wrong = []
+    end = begin(v, "first-keyframes", 2)
+    for dx, dy in ((-9, 0), (-6, -3), (-4, 0), (-1, 5), (0, 0), (5, 0), (9, 0), (-9, -9), (9, 9)):
+        r = at(v, 2)
+        v.check(not r["done"] and not another(), f"before any click: {r['hint']!r}")
+        x, y = middle(r)
+        press(x + dx, y + dy)
+        since = time.time()
+        time.sleep(.5)
+        if v.report()["done"]:
+            moves(v, 2, f"one click at {dx:+d}, {dy:+d}", 1, since)
+            v.click(at(v, 3)["back"])
+        else:
+            wrong.append((dx, dy))
+    end()
+    v.check(not wrong, f"the first key was not selected by a click at {wrong}")
+
+    # The other key, and the empty line, are not the first key.
+    end = begin(v, "first-keyframes", 2)
+    r = at(v, 2)
+    press(*last_key(r))
+    v.until(another, "the other key: says so")
+    stays(v, 2, "the other key")
+    press(middle(r)[0] + 300, middle(r)[1])
+    v.until(lambda: not another(), "no key selected: nothing about another key")
+    stays(v, 2, "no key")
+    press(*last_key(r), times=3)
+    v.until(another, "the other key, three times")
+    stays(v, 2, "the other key, three times")
+    press(middle(r)[0] - 5, middle(r)[1])
+    since = time.time()
+    wait_done(v, 2)
+    v.check(not v.report()["hint"], "the hint is gone")
+    moves(v, 2, "first the other key, then the right one", 1, since)
+    end()
+
+    # Clicking again, on either half, keeps it selected and waits again.
+    end = begin(v, "first-keyframes", 2)
+    x, y = middle(at(v, 2))
+    for dx in (4, -4, 0, -8, 8, -2):
+        press(x + dx, y)
+        time.sleep(.4)
+        v.check(v.report()["step"] == 2 and v.report()["done"], f"clicked again at {dx:+d}")
+    press(x - 3, y, times=4)
+    since = time.time()
+    v.check(v.report()["done"], "four fast clicks")
+    moves(v, 2, "after repeated clicks", 1, since)
+    end()
+
+    # Selected with the keyboard before the step began (the card still covers
+    # the key): it is done, and Next goes on.
+    end = begin(v, "first-keyframes", 1)
+    v.click(at(v, 1)["target"])
+    v.until(lambda: v.report()["done"], "two keys")
+    time.sleep(.3)
+    v.key("Home")
+    r = at(v, 2)
+    v.check(r["done"] and not another(), "selected before the step began")
+    time.sleep(1.5)
+    v.click(v.report()["next"])
+    at(v, 3)
+    end()

@@ -147,7 +147,7 @@
  "why": "The settings on the right then belong to that key.",
  "waiting": "Waiting for the first key to be selected…", "done": "The first key is selected.",
  "targets": ["panelClosed?keyframesToggle", "key:0"],
- "hints": [{"when": "otherKey", "text": "That is another key. Click the diamond at the far left."},
+ "hints": [{"when": "wrongKey", "text": "That is another key. Click the diamond at the far left."},
            {"when": "panelClosed", "text": "The panel is closed. Click Keyframes to open it."}]},
 {"id": "pose", "slow": true, "title": "Turn the title there", "rule": "firstKeyTurned", "help": "production",
  "text": "Change **Rotate Y** on the right, in the section named Keyframe. Try **-80**.",

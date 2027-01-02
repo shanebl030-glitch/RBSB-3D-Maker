@@ -2,7 +2,7 @@
 and checks that a practice window leaves everything else alone.
 
 Usage: xvfb-run python3 verify_practice.py BINARY PICTURES PART [--wm NAME]
-Parts: mouse, keyboard, manual, pace, switch, playback, undone, ready, ending, safety, files, trouble
+Parts: mouse, keyboard, manual, pace, switch, playback, undone, ready, ending, keys, safety, files, trouble
 Needs xdotool, x11-utils, a window manager and, for "files", strace.
 Created By Shane BlackbuRn
 """
@@ -191,6 +191,8 @@ def act_mouse(r):
         key("ctrl+a")
         words("-80" if name == "keyRotateY" else "130")
         key("Tab")
+    elif name == "key:0":  # people do not hit the exact middle
+        click(at, .2, .3)
     elif name == "key:1" and r["id"] == "drag":
         drag(at, 130, 0)
     else:  # one click does it
@@ -308,6 +310,7 @@ def play(lesson, act, mouse, automatic=True):
         tries = 0
         while report()["step"] == step and not report()["done"]:
             tries += 1
+            check(tries < 2 or r["id"] != "select", "one click on the first key is enough")
             check(tries < 9, f"{lesson}/{r['id']}: not done after {tries} actions, last at {report().get('name')}")
             r = settled(r)
             if r["step"] != step or r["done"]:
@@ -469,7 +472,7 @@ if __name__ == "__main__":
         environment()
         if part in ("mouse", "keyboard", "manual"):
             play_part(part != "keyboard", part != "manual")
-        elif part in ("playback", "undone", "ready", "ending"):
+        elif part in ("playback", "undone", "ready", "ending", "keys"):
             import verify_practice_edges
             verify_practice_edges.run(part, sys.modules["__main__"])
         elif part in ("pace", "switch"):

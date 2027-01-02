@@ -220,3 +220,5 @@ The first laptop test of dev19 found the lessons useful, but choosing Next after
 Independent review of dev19.1 found a step that ended before its instruction was complete, and a doubt about quick presses of Next. 0.9.0-dev19.2 corrects both within the same agreed scope.
 
 The owner's laptop test found the keyframes lesson good but its end unclear. The owner approved 0.9.0-dev19.3, which gives every lesson a Finish button, a confirmation and a lasting tick. Stage 2 is not part of it.
+
+The owner's test of 0.9.0-dev19.3 stopped at step 3 of the keyframes lesson: the left half of the first key could not be clicked. 0.9.0-dev19.4 corrects only that and its message. Acceptance and Stage 2 wait for it.

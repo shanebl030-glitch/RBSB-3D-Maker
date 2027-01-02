@@ -119,9 +119,10 @@ void TrackCanvas::mousePressEvent(QMouseEvent *e){
     if(y>=rulerTop()&&y<rulerTop()+header){if(x>=nameWidth&&scrub){scrubbing=panel;scrub(timeAt(x));}return;}
     const int line=(y-header)/row;if(line<0||line>=settings.tracks.size())return;
     if(panel&&x<EyeWidth){if(toggleTrack)toggleTrack(line);return;}
-    int key=-1,best=11;double shown=0;bool repeat=false;
+    int key=-1,best=Reach+1;double shown=0;bool repeat=false;
     const int times=panel&&settings.loop?int(std::ceil(span()-1e-6)):1;
-    if(x>=nameWidth)for(int n=0;n<times;++n)for(int k=0;k<settings.tracks[line].keys.size();++k){
+    // The first key lies on the edge of the names, and half of it beyond.
+    if(x>=nameWidth-Reach)for(int n=0;n<times;++n)for(int k=0;k<settings.tracks[line].keys.size();++k){
         const double time=settings.tracks[line].keys[k].pose.time+n*1000.;if(panel&&time>1000*span()+1e-6)break;
         const int dist=std::abs(x-xpos(time));if(dist<best){key=k;best=dist;shown=time;repeat=n>0;}
     }

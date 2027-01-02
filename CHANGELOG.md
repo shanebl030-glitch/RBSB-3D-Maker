@@ -4,6 +4,18 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev19.4 — The first key can be clicked anywhere
+
+### Fixed
+- The left half of a key at the very beginning did not react to the mouse, in
+  the Keyframes panel and in the Timeline window. A click there even
+  deselected the key. In step 3 of "Your first keyframes" this looked like the
+  right key being refused.
+- That step said "That is another key" when no key was selected at all. It
+  now says so only when another key is selected.
+
+Found in the owner's laptop test of 0.9.0-dev19.3.
+
 ## 0.9.0-dev19.3 — A clear end to every lesson
 
 ### Fixed

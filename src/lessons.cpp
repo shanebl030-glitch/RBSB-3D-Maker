@@ -126,6 +126,7 @@ const QMap<QString,LessonRule> &lessonRules(){
         {"keysStarted",[](const S&,const S &b,const M&){return keys(b).size()>=2;}},
         {"sceneKeys",[](const S &a,const S &b,const M&){return !(scene(a).environment.animation==scene(b).environment.animation);}},
         {"firstKeySelected",[](const S&,const S &b,const M&){return b.panel&&!b.ofScene&&b.track==0&&b.key==0&&!keys(b).isEmpty();}},
+        {"wrongKey",[](const S&,const S &b,const M&){return b.key>0;}}, // no key at all is not a wrong one
         {"otherKey",[](const S&,const S &b,const M&){return b.key!=0;}},
         {"firstKeyTurned",[](const S &a,const S &b,const M&){if(!sameKeys(a,b))return false;const auto &x=keys(a).first().pose,&y=keys(b).first().pose;return std::max({std::abs(x.rx-y.rx),std::abs(x.ry-y.ry),std::abs(x.rz-y.rz)})>=Changed;}},
         {"lastKeyTurned",[](const S &a,const S &b,const M&){if(!sameKeys(a,b))return false;for(int i=1;i<keys(a).size();++i)if(changedPose(keys(a)[i],keys(b)[i]))return true;return false;}},
@@ -277,7 +278,7 @@ int lessonTest(){
             if(p.rule!="always"&&done(from,from,{}))return fail(at+" is done before it begins");
             if(!by&&!done(from,to,{}))return fail(at+" is not done by its own example");
             if(by&&!done(from,to,{true,true,true,true,true}))return fail(at+" is not done by playing or undoing");
-            for(const auto &h:p.hints)if(h.when!="nearKey"&&h.when!="lastScene"&&h.when!="otherKey"&&h.when!="notMiddle"&&h.when!="lastOrNoKey"&&rules.value(h.when)(from,from,{}))return fail("hint of "+at+" before anything happened: "+h.when);
+            for(const auto &h:p.hints)if(h.when!="nearKey"&&h.when!="lastScene"&&h.when!="notMiddle"&&h.when!="lastOrNoKey"&&rules.value(h.when)(from,from,{}))return fail("hint of "+at+" before anything happened: "+h.when);
         }
     }
     for(auto i=rules.cbegin();i!=rules.cend();++i)if(!usedRules.contains(i.key()))return fail("unused rule "+i.key());
@@ -318,7 +319,7 @@ int lessonTest(){
         wrong("first-production",7,"stoppedEarly",[](auto&,auto &m){m.played=m.first=true;})&&
         wrong("first-keyframes",1,"sceneKeys",[](auto &s,auto&){s.ofScene=true;s.production.scenes[0].environment.animation=twoKeys();})&&
         wrong("first-keyframes",1,"panelClosed",[](auto &s,auto&){s.panel=false;})&&
-        wrong("first-keyframes",2,"otherKey",[](auto &s,auto&){s.key=1;})&&
+        wrong("first-keyframes",2,"wrongKey",[](auto &s,auto&){s.key=1;})&&
         wrong("first-keyframes",3,"lastKeyTurned",[&](auto &s,auto&){s.key=1;track(s)[1].pose.ry=50;})&&
         wrong("first-keyframes",3,"layerTurned",[&](auto &s,auto&){layers(s)[0].transform.ry=50;})&&
         wrong("first-keyframes",3,"firstKeyOther",[&](auto &s,auto&){track(s)[0].pose.zoom=50;})&&

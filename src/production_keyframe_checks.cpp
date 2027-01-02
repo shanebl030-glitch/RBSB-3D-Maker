@@ -224,6 +224,24 @@ static bool checkKeyframes(const ProductionRecoveryHooks &hooks,const QString &f
             k.click(k.canvas->keyAt(0,900));if(!check(k.title().startsWith("Keyframe 3 of 3")||f.key>900,what+": select the last key, "+k.title()))return false;
         }
         {
+            // The first key lies on the edge of the names. All of it can be
+            // clicked, here and in the Timeline window, and a click moves nothing.
+            auto q=p;q.scenes[0].layers[0].art.animation=timeline(2000,10,false,{track(TrackTarget::Artwork,0,{at(0),at(1000)})});if(!k.open(q))return false;
+            const auto before=k.layerKeys();
+            for(const int x:{-10,-7,-1,0,1,7,10}){
+                k.click(k.canvas->keyAt(0,1000));if(!check(k.title().startsWith("Keyframe 2 of 2"),"the last key"))return false;
+                for(int i=0;i<2;++i){k.click(k.canvas->keyAt(0,0)+QPoint(x,0));if(!check(k.title().startsWith("Keyframe 1 of 2")&&k.scrub->value()==0,QString("the first key, clicked at %1: ").arg(x)+k.title()))return false;}
+            }
+            k.click(k.canvas->keyAt(0,0)-QPoint(60,0));if(!check(!k.selected(),"the name of a track is not a key"))return false;
+            if(!check(k.layerKeys()==before,"clicking changed the keys"))return false;
+            if(!answers([&]{press(d,"layerTimeline");},{[&](QDialog *t){
+                auto *c=static_cast<TrackCanvas*>(t->findChild<QWidget*>("timelineCanvas"));auto *time=t->findChild<QSpinBox*>("timelineKeyTime");
+                clickAt(c,c->keyAt(0,1000));if(!check(time->value()==1000,"Timeline window: the last key"))return false;
+                clickAt(c,c->keyAt(0,0)-QPoint(7,0));if(!check(time->value()==0&&time->isEnabled(),"Timeline window: the left half of the first key"))return false;
+                t->reject();return true;
+            }}))return false;
+        }
+        {
             // A repeat shows the same key; keys after the scene can be reached.
             auto q=p;q.scenes[0].layers[0].art.animation=timeline(1000,10,true,{track(TrackTarget::Artwork,0,{at(100),at(700)})});if(!k.open(q))return false;
             k.click(k.canvas->keyAt(0,1700));if(!check(k.title().startsWith("Keyframe 2 of 2")&&k.scrub->value()==17,"a repeated key"))return false;

@@ -34,6 +34,7 @@ public:
     void showTrack(int track); // scrolls to it
     int headerHeight()const{return header;}
     int rowHeight()const{return row;}
+    static constexpr int Reach=10; // a click this near a key, to either side, is on it
     QPoint keyAt(int track,double time)const{return {xpos(time),top(track)+row/2};}
     QPoint eyeAt(int track)const{return {14,top(track)+row/2};}
     QPoint rulerAt(double time)const{return {xpos(time),rulerTop()+header/2};}
