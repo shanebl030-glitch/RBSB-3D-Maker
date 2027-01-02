@@ -14,7 +14,6 @@ Development candidates only; none of these is a production release.
   category, or search for a word such as "camera" or "save" (Ctrl+F).
 - The window for a new keyframe track explains the step while you are in a
   lesson, like the other windows do.
-
 - Your first keyframes ends with a new step, **Find it in your own project**.
   Every Studio lesson ends by saying where the same is in your own project.
 
@@ -30,8 +29,7 @@ Development candidates only; none of these is a production release.
   the practice folder.
 
 Apart from these names and hints, the designer, the Studio, project files and
-exports work as before. Progress
-from earlier versions is kept.
+exports work as before. Progress from earlier versions is kept.
 
 ## 0.9.0-dev19.4 — The first key can be clicked anywhere
 
