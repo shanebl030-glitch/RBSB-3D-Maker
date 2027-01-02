@@ -44,7 +44,7 @@ The card explains what happened and how to put it right. Nothing is marked wrong
 ![Finished](7-finished.png)
 
 ## How a lesson behaves
-- **Next** becomes available when the result is right, however you got there: button, menu or keyboard. It never moves on by itself, so there is time to read.
+- **Next** becomes available when the result is right, however you got there: button, menu or keyboard. Since 0.9.0-dev19.1 the lesson then goes on by itself after a short pause, because clicking Next each time was tiring in real use. **Stay here** and a setting give time to read.
 - **Back** returns to the start of the step before.
 - If you undo a finished step, **Next** switches off again.
 - **Do it for me** is the Skip button. It says what it is about to do, does it, and shows the result, so later steps still work. A lesson finished this way is marked **Finished with help**.

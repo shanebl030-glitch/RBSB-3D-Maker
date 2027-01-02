@@ -49,8 +49,8 @@ int cleanUp();
 
 // What the practice window tells. Anything else it prints is ignored.
 struct Message {
-    enum Kind { Ready, Step, Finished, Next, Failed } kind;
-    QString lesson,text;int step=0;bool assisted=false;
+    enum Kind { Ready, Step, Finished, Next, Failed, Automatic } kind;
+    QString lesson,text;int step=0;bool assisted=false,on=false;
 };
 constexpr int MaxLine=4096;
 std::optional<Message> readMessage(const QByteArray &line,const QString &running);

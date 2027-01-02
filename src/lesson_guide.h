@@ -1,5 +1,6 @@
 #pragma once
 #include "lessons.h"
+#include <QElapsedTimer>
 #include <QFrame>
 #include <QPointer>
 #include <QTimer>
@@ -27,7 +28,7 @@ public:
     explicit LessonCard(QWidget *parent);
     std::function<void()> moved;
     QLabel *lesson,*count,*title,*text,*keys,*why,*status,*note;QProgressBar *bar;
-    QPushButton *back,*doIt,*more,*next,*explore,*close;QMenu *menu;
+    QPushButton *back,*doIt,*stay,*more,*next,*explore,*close;QMenu *menu;
     void compact(bool on);
 protected:
     void mousePressEvent(QMouseEvent *)override;
@@ -45,7 +46,7 @@ protected:
 
 class LessonGuide final:public QObject {
 public:
-    LessonGuide(const Lesson &lesson,LessonSurface surface,int step,bool assisted);
+    LessonGuide(const Lesson &lesson,LessonSurface surface,int step,bool assisted,bool automatic);
     ~LessonGuide()override;
     std::function<void()> leave;                   // closes the practice window
     std::function<void(const QString &lesson)> go; // another lesson instead
@@ -54,6 +55,9 @@ private:
     const Lesson lesson;LessonSurface surface;NativeProject plain;
     LessonState start;LessonMemory seen;
     int step=0;bool assisted=false,done=false,finished=false,working=false,placed=false,focused=false;
+    // Going on by itself: only after an action in this visit to the step, and
+    // after a while without any input.
+    bool automatic=true,acted=false,helped=false,held=false;QElapsedTimer quiet;
     QString refusal,hint,shownTarget;
     QPointer<LessonCard> card;QPointer<LessonOutline> outline;QPointer<QWidget> note,target,before;
     QRect place;QTimer tick;QSize lastWindow,lastCard;QByteArray reported;
@@ -61,6 +65,9 @@ private:
     void enter(int step,bool rebuild);
     bool usable(const LessonState &s)const;
     void next();
+    bool goesOn()const;  // this step will end by itself
+    bool occupied()const; // but not now: something is held, open or elsewhere
+    void hold();
     void back();
     void doIt();
     void restart();

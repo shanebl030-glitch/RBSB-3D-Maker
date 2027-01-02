@@ -6165,11 +6165,11 @@ public:
         offer=new LessonOffer(view,[this]{practice.start("first-text",0,false,palette().color(QPalette::Window).lightness()>=128);},[this]{showLearning(this);});
     }
     // The practice window: nothing but a lesson.
-    bool startPractice(const Lesson &lesson,int step,bool assisted){
+    bool startPractice(const Lesson &lesson,int step,bool assisted,bool automatic){
         if(!view->ready){Practice::send({Practice::Message::Failed,lesson.id,noGraphics,0,false});return false;}
-        const auto teach=[this,&lesson,step,assisted](LessonSurface s){
+        const auto teach=[this,&lesson,step,assisted,automatic](LessonSurface s){
             s.help=[this,w=s.window](const QString &topic){helpOver(w,topic);};
-            guide=std::make_unique<LessonGuide>(lesson,std::move(s),step,assisted);
+            guide=std::make_unique<LessonGuide>(lesson,std::move(s),step,assisted,automatic);
             guide->leave=[this]{QTimer::singleShot(0,this,[]{QCoreApplication::exit(0);});};
             guide->go=[this](const QString &next){Practice::send({Practice::Message::Next,next,{},0,false});guide->leave();};
             Practice::send({Practice::Message::Ready,lesson.id,{},0,false});
@@ -7927,7 +7927,7 @@ static int runPractice(QApplication &app){
         if(!trial.create()){Practice::send({Practice::Message::Failed,lesson->id,noGraphics,0,false});return 3;}}
     Window w;w.show();int result=0;
     if(const int i=int(args.indexOf("--lesson-walk"));i>0)w.lessonStarted=[&,i](LessonGuide &g){QTimer::singleShot(200,&app,[&,i]{result=checkLesson(g,args.value(i+1),args.value(i+2))?0:45;app.exit(result);});};
-    QTimer::singleShot(650,&w,[&]{if(!w.startPractice(*lesson,step,args.contains("assisted")))app.exit(3);});
+    QTimer::singleShot(650,&w,[&]{if(!w.startPractice(*lesson,step,args.contains("assisted"),!args.contains("manual")))app.exit(3);});
     const int ended=app.exec();return result?result:ended; // closing the Studio ends with 0
 }
 int main(int argc,char **argv){

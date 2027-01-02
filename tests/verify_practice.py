@@ -2,7 +2,7 @@
 and checks that a practice window leaves everything else alone.
 
 Usage: xvfb-run python3 verify_practice.py BINARY PICTURES PART [--wm NAME]
-Parts: mouse, keyboard, safety, files, trouble
+Parts: mouse, keyboard, manual, pace, switch, safety, files, trouble
 Needs xdotool, x11-utils, a window manager and, for "files", strace.
 Created By Shane BlackbuRn
 """
@@ -27,6 +27,9 @@ part = sys.argv[3]
 wm = sys.argv[sys.argv.index("--wm") + 1] if "--wm" in sys.argv else "metacity"
 temp = Path(tempfile.mkdtemp(prefix="rbsb-practice-"))
 home = temp / "home"
+# Steps with typing, numbers, sliders, colours or playback wait longer.
+SLOW = {"type", "depth", "edge", "colour", "turn", "play", "words", "move", "pose", "change", "drag"}
+LAST = {"first-text": "undo", "first-production": "result", "first-keyframes": "result"}
 LESSONS = ["first-text", "first-production", "first-keyframes"]
 MAIN = "RBSB 3D Text Maker • Development"
 running = []
@@ -277,7 +280,17 @@ def settled(r):
     return report()
 
 
-def play(lesson, act, mouse):
+def goes_on(lesson, r, done_at):
+    """The step ends by itself, neither at once nor late."""
+    check(r["slow"] == (r["id"] in SLOW), f"{lesson}/{r['id']}: which pause")
+    until(lambda: report().get("step") == r["step"] + 1, f"{lesson}/{r['id']} goes on by itself", 12)
+    took = time.time() - done_at
+    # The last input came before the result was seen, by less than a second.
+    check(took > (2 if r["slow"] else .5), f"{lesson}/{r['id']} went on after only {took:.1f} s")
+    return took
+
+
+def play(lesson, act, mouse, automatic=True):
     r = until(lambda: report() if report().get("lesson") == lesson else None, f"{lesson} opens", 60)
     count = 0
     while True:
@@ -293,10 +306,12 @@ def play(lesson, act, mouse):
             time.sleep(.2)
             check(report()["step"] == step, f"{lesson}/{r['id']}: Next works too early")
         tries = 0
-        while not report()["done"]:
+        while report()["step"] == step and not report()["done"]:
             tries += 1
             check(tries < 9, f"{lesson}/{r['id']}: not done after {tries} actions, last at {report().get('name')}")
             r = settled(r)
+            if r["step"] != step or r["done"]:
+                break
             if r["name"] == "productionPreview":  # playing: wait and watch
                 until(lambda: report()["done"] or report()["name"] != "productionPreview", "playback", 40)
                 continue
@@ -304,10 +319,20 @@ def play(lesson, act, mouse):
             time.sleep(.35)
             now = report()
             print(f"  {r['id']}: {r['name']} -> step {now['step']} done {now['done']} {now['name']} hint {now['hint']!r} focus {now['focus']}", flush=True)
+        done_at = time.time()
+        check(report()["step"] == step, f"{lesson}/{r['id']}: went on at once")
         check(not report()["assisted"], "nothing was done for the learner")
+        by_itself = automatic and r["id"] not in ("look", LAST[lesson])
+        check(report()["automatic"] == automatic, "the setting")
         subprocess.run(["import", "-window", "root", str(pictures / f"{part}-{lesson}-{r['id']}.png")], check=False)
-        click(report()["next"]) if mouse else key("alt+n")
         count += 1
+        if by_itself:
+            print(f"  {r['id']}: went on after {goes_on(lesson, r, done_at):.1f} s", flush=True)
+            continue
+        if r["id"] != "look":
+            time.sleep(3.6 if r["id"] in ("depth", LAST[lesson]) else .3)
+            check(report()["step"] == step and not report()["going"] and not report()["finished"], f"{lesson}/{r['id']}: waits for Next")
+        click(report()["next"]) if mouse else key("alt+n")
         until(lambda: report().get("finished") or report().get("step") == count, f"{lesson}: step {count} begins")
     print(f"{lesson}: {count} steps, {'mouse' if mouse else 'keyboard only'}", flush=True)
 
@@ -380,7 +405,11 @@ def quit_app(app, window):
     until(lambda: app.poll() is not None, "main window closes")
 
 
-def play_part(mouse):
+def play_part(mouse, automatic=True):
+    if not automatic:
+        folder = home / ".config/RBSB"
+        folder.mkdir(parents=True)
+        (folder / "RBSB 3D Maker.ini").write_text("[learning]\nautomatic=false\n")
     app, window = main_window()
     offer = pictures / f"{part}-offer.png"
     subprocess.run(["import", "-window", "root", str(offer)], check=False)
@@ -397,7 +426,7 @@ def play_part(mouse):
     until(lambda: child(app), "the lesson starts")
     for i, lesson in enumerate(LESSONS):
         until(lambda: windows("Practice — "), "practice window", 60)
-        play(lesson, act_mouse if mouse else act_keys, mouse)
+        play(lesson, act_mouse if mouse else act_keys, mouse, automatic)
         last = child(app)
         r = report()
         if i + 1 < len(LESSONS):
@@ -419,8 +448,11 @@ if __name__ == "__main__":
     time.sleep(1.5)
     try:
         environment()
-        if part in ("mouse", "keyboard"):
-            play_part(part == "mouse")
+        if part in ("mouse", "keyboard", "manual"):
+            play_part(part != "keyboard", part != "manual")
+        elif part in ("pace", "switch"):
+            import verify_practice_pace
+            verify_practice_pace.run(part, sys.modules["__main__"])
         else:
             import verify_practice_safety
             verify_practice_safety.run(part, sys.modules["__main__"])

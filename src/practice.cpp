@@ -175,6 +175,7 @@ std::optional<Message> readMessage(const QByteArray &line,const QString &running
     if(kind=="ready")m.kind=Message::Ready;
     else if(kind=="failed"){m.kind=Message::Failed;m.text=o.value("text").toString().left(300);}
     else if(kind=="next"){m.kind=Message::Next;m.lesson=o.value("lesson").toString();return findLesson(m.lesson)?std::optional<Message>(m):std::nullopt;}
+    else if(kind=="automatic"){if(!o.value("on").isBool())return {};m.kind=Message::Automatic;m.on=o.value("on").toBool();}
     else if(kind=="step"||kind=="finished"){
         if(o.value("lesson").toString()!=running||!o.value("assisted").isBool())return {};
         m.assisted=o.value("assisted").toBool();m.kind=Message::Finished;
@@ -187,11 +188,12 @@ std::optional<Message> readMessage(const QByteArray &line,const QString &running
     return m;
 }
 void send(const Message &m){
-    const char *names[]={"ready","step","finished","next","failed"};
+    const char *names[]={"ready","step","finished","next","failed","automatic"};
     QJsonObject o{{"practice",names[m.kind]}};
     if(m.kind==Message::Step||m.kind==Message::Finished){o["lesson"]=m.lesson;o["assisted"]=m.assisted;}
     if(m.kind==Message::Next)o["lesson"]=m.lesson;
     if(m.kind==Message::Step)o["step"]=m.step;
+    if(m.kind==Message::Automatic)o["on"]=m.on;
     if(m.kind==Message::Failed)o["text"]=m.text.left(300);
     const auto bytes=QJsonDocument(o).toJson(QJsonDocument::Compact)+"\n";
     std::fwrite(bytes.constData(),1,size_t(bytes.size()),stdout);std::fflush(stdout);
@@ -211,6 +213,7 @@ bool Session::start(const QString &lesson,int step,bool assisted,bool lightInter
     QStringList arguments{"--practice",place->path(),lesson,QString::number(step)};
     if(assisted)arguments+="assisted";
     if(light)arguments+="light";
+    if(!LessonProgress::automatic())arguments+="manual";
     process->setProgram(QCoreApplication::applicationFilePath());process->setArguments(arguments);process->setWorkingDirectory(place->path());
     process->setStandardErrorFile(QProcess::nullDevice());
     connect(process,&QProcess::readyReadStandardOutput,this,[this]{read();});
@@ -234,6 +237,7 @@ void Session::read(){
         else if(m->kind==Message::Failed)error=m->text.isEmpty()?QString("The practice window could not start."):m->text;
         else if(m->kind==Message::Next)next=m->lesson;
         else if(m->kind==Message::Step)LessonProgress::recordStep(current,m->step,m->assisted);
+        else if(m->kind==Message::Automatic)LessonProgress::setAutomatic(m->on);
         else LessonProgress::recordFinished(current,m->assisted);
         emit changed();if(!process)return;
     }
@@ -297,6 +301,8 @@ int selfTest(){
     if(readMessage("{\"practice\":\"finished\",\"lesson\":\"other\",\"assisted\":false}",id)||readMessage("{\"practice\":\"finished\",\"lesson\":\""+id.toUtf8()+"\"}",id)||
        readMessage("{\"practice\":\"next\",\"lesson\":\"../../x\"}",id)||readMessage("{\"practice\":\"run\"}",id)||readMessage("hello",id)||readMessage("{\"practice\":\"ready\"}",{})||
        readMessage("{\"practice\":\"ready\",\"x\":\""+QByteArray(MaxLine,'x')+"\"}",id))return fail("bad message accepted");
+    for(const char *on:{"true","false"})if(const auto m=readMessage(QByteArray("{\"practice\":\"automatic\",\"on\":")+on+"}",id);!m||m->kind!=Message::Automatic||m->on!=(on[0]=='t'))return fail("automatic refused");
+    for(const char *bad:{"1","\"true\"","null"})if(readMessage(QByteArray("{\"practice\":\"automatic\",\"on\":")+bad+"}",id))return fail("bad automatic accepted");
 
     // The practice window itself, in a real child process.
     auto f=Folder::create(error);if(!f)return fail("create: "+error);

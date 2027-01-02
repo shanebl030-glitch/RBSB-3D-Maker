@@ -211,7 +211,7 @@ const QVector<Lesson> &lessons(){
                 for(const auto &t:p.value("targets").toArray())s.targets+=t.toString();
                 for(const auto &t:p.value("keyTargets").toArray())s.keyTargets+=t.toString();
                 for(const auto &h:p.value("hints").toArray())s.hints.append({text(h.toObject(),"when"),text(h.toObject(),"text")});
-                l.steps.append(s);
+                s.slow=p.value("slow").toBool();l.steps.append(s);
             }
             result.append(l);
         }
@@ -245,6 +245,8 @@ void LessonProgress::recordFinished(const QString &lesson,bool assisted){
 }
 bool LessonProgress::offered(){return store().value("learning/offered",false).toBool();}
 void LessonProgress::setOffered(){store().setValue("learning/offered",true);}
+bool LessonProgress::automatic(){return store().value("learning/automatic",true).toBool();}
+void LessonProgress::setAutomatic(bool on){if(!Practice::active())store().setValue("learning/automatic",on);}
 
 int lessonTest(){
     const auto fail=[](const QString &what){qCritical()<<"Lesson test failed:"<<what;return 1;};
@@ -335,6 +337,8 @@ int lessonTest(){
     LessonProgress::recordFinished(id,false);LessonProgress::recordFinished(id,true);if(LessonProgress::of(id).withHelp)return fail("finished without help forgotten");
     for(const auto &bad:{QVariant("x"),QVariant(-5),QVariant(count),QVariant(99)}){store().setValue("learning/"+id+"/step",bad);if(LessonProgress::of(id).step!=-1)return fail("damaged progress used");}
     LessonProgress::setOffered();if(!LessonProgress::offered())return fail("offer not remembered");
+    if(!LessonProgress::automatic())return fail("lessons do not go on by themselves at first");
+    for(const bool on:{false,true}){LessonProgress::setAutomatic(on);if(LessonProgress::automatic()!=on)return fail("going on by itself not remembered");}
     qInfo()<<"Lessons passed:"<<lessons().size()<<"lessons,"<<rules.size()<<"rules; starting points, wrong actions, hints and progress.";
     return 0;
 }

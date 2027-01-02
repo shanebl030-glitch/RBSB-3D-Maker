@@ -47,7 +47,7 @@ public:
         if(problem.isEmpty()){
             g.card->next->click();wait(100);check(g.finished&&!g.outline->isVisible()&&g.card->close->isVisible(),"no end");clear("at the end");if(!folder.path().isEmpty())g.surface.window->grab().save(folder.filePath(l.id+"-finish.png"));
             check(g.card->next->isVisible()==(l.id!=lessons().last().id),"Next lesson");
-            g.card->menu->actions().first()->trigger();wait(60);check(g.step==0&&!g.assisted&&shown()==content(l,lessonStart(l,0,g.plain)),"Restart");
+            for(auto *a:g.card->menu->actions())if(a->objectName()=="lessonRestart")a->trigger();wait(60);check(g.step==0&&!g.assisted&&shown()==content(l,lessonStart(l,0,g.plain)),"Restart");
         }
         if(problem.isEmpty())qInfo().noquote()<<"Lesson steps passed:"<<l.id<<count<<"steps;"<<undone<<"undone and redone, Back, Do it for me, Restart and the end.";
         return problem.isEmpty();
@@ -63,7 +63,7 @@ public:
                 if(!check(g.target,"no control is marked at "+name)||!clear("at "+name))break;
                 if(!folder.path().isEmpty()&&size!=sizes.last())w->grab().save(folder.filePath(QString("%1-%2-%3.png").arg(l.id,step.id,name)));
                 // Every control that the step can point at, with the longest text.
-                g.tick.stop();QString longest=step.done;for(const auto &h:step.hints)if(h.text.size()>longest.size())longest=h.text;
+                g.tick.stop();QString longest=step.done+" Choose Next when you are ready.";for(const auto &h:step.hints)if(h.text.size()>longest.size())longest=h.text;
                 QSet<QString> seen,wanted;
                 for(int pass=0;pass<2;++pass)for(const auto &t:step.targets){
                     const auto id=t.contains('?')?t.section('?',1):t;const auto at=g.surface.find(id);

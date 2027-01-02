@@ -9,6 +9,7 @@ QString rich(QString t){
 }
 QString plainWords(QString t){return t.remove("**");}
 constexpr int Gap=10,Line=5;
+constexpr int Pause=1500,LongPause=3000; // without input, before the next step
 }
 
 LessonCard::LessonCard(QWidget *parent):QFrame(parent){
@@ -31,7 +32,7 @@ LessonCard::LessonCard(QWidget *parent):QFrame(parent){
         // the Alt keys still reach the buttons.
         auto *b=new QPushButton(words);b->setObjectName(name);b->setFocusPolicy(Qt::TabFocus);b->setAutoDefault(false);b->setCursor(Qt::ArrowCursor);row->addWidget(b);return b;
     };
-    back=button("&Back","lessonBack");doIt=button("Do &it for me","lessonDoIt");more=button("⋯","lessonMore");more->setAccessibleName("More about this lesson");
+    back=button("&Back","lessonBack");doIt=button("Do &it for me","lessonDoIt");stay=button("&Stay here","lessonStay");stay->hide();more=button("⋯","lessonMore");more->setAccessibleName("More about this lesson");
     more->setStyleSheet("QPushButton::menu-indicator { image: none; width: 0px; } QPushButton { min-width: 0px; padding: 4px 9px; }");more->setFixedWidth(more->fontMetrics().horizontalAdvance("⋯")+24);
     explore=button("&Keep exploring","lessonExplore");close=button("&Close","lessonClose");row->addStretch();next=button("&Next","lessonNext");
     menu=new QMenu(more);more->setMenu(menu);
@@ -56,14 +57,18 @@ void LessonOutline::paintEvent(QPaintEvent *){
     p.setPen(QPen(QColor("#ffb84d"),3));p.drawRoundedRect(QRectF(rect()).adjusted(2.5,2.5,-2.5,-2.5),6,6);
 }
 
-LessonGuide::LessonGuide(const Lesson &l,LessonSurface s,int at,bool helped):lesson(l),surface(std::move(s)),assisted(helped){
+LessonGuide::LessonGuide(const Lesson &l,LessonSurface s,int at,bool withHelp,bool byItself):lesson(l),surface(std::move(s)),assisted(withHelp),automatic(byItself){
     card=new LessonCard(surface.window);outline=new LessonOutline(surface.window);plain=surface.state().art;
     card->lesson->setText("<b>"+lesson.title.toHtmlEscaped()+"</b>");card->bar->setRange(0,int(lesson.steps.size()));
     connect(card->next,&QPushButton::clicked,this,[this]{next();});connect(card->back,&QPushButton::clicked,this,[this]{back();});
-    connect(card->doIt,&QPushButton::clicked,this,[this]{doIt();});
+    connect(card->doIt,&QPushButton::clicked,this,[this]{doIt();});connect(card->stay,&QPushButton::clicked,this,[this]{hold();});
     connect(card->close,&QPushButton::clicked,this,[this]{if(leave)leave();});
     connect(card->explore,&QPushButton::clicked,this,[this]{card->hide();outline->hide();tick.stop();});
     const auto command=[&](const QString &words,const char *name,std::function<void()> fn){auto *a=card->menu->addAction(words);a->setObjectName(name);connect(a,&QAction::triggered,this,std::move(fn));};
+    command("Go to the next step automatically","lessonAutomatic",[this]{
+        automatic=card->menu->actions().first()->isChecked();quiet.restart();Practice::Message m{Practice::Message::Automatic,lesson.id,{},0,false};m.on=automatic;Practice::send(m);update();
+    });
+    card->menu->actions().first()->setCheckable(true);card->menu->actions().first()->setChecked(automatic);card->menu->addSeparator();
     command("Restart lesson","lessonRestart",[this]{restart();});
     command("Read the Help article","lessonHelp",[this]{if(surface.help)surface.help(now().help);});
     command("Leave lesson","lessonLeave",[this]{if(leave)leave();});
@@ -95,7 +100,7 @@ bool LessonGuide::usable(const LessonState &s)const{
     return a.mode==MotionMode::Timeline&&!a.tracks.isEmpty()&&a.tracks[0].keys.size()>=(id=="change"||id=="drag"||id=="ease"?3:2);
 }
 void LessonGuide::enter(int at,bool rebuild){
-    step=at;done=finished=working=placed=false;seen={};refusal.clear();hint.clear();shownTarget.clear();
+    step=at;done=finished=working=placed=acted=helped=held=false;quiet.start();seen={};refusal.clear();hint.clear();shownTarget.clear();
     bool example=rebuild;
     if(!rebuild&&!usable(surface.state()))example=true;
     if(example)surface.load(lessonStart(lesson,std::max(0,step-1),plain),lessonStart(lesson,step,plain));
@@ -120,11 +125,19 @@ void LessonGuide::next(){
     }
     if(step+1<lesson.steps.size())enter(step+1,false);else finish();
 }
+bool LessonGuide::goesOn()const{return automatic&&done&&acted&&!helped&&!held&&!working&&!finished&&refusal.isEmpty()&&now().rule!="always"&&step+1<lesson.steps.size();}
+bool LessonGuide::occupied()const{
+    return QApplication::mouseButtons()!=Qt::NoButton||QApplication::activePopupWidget()||QApplication::activeModalWidget()!=(surface.window->isModal()?surface.window:nullptr)||
+           QApplication::activeWindow()!=surface.window||!card->isVisible()||card->stay->hasFocus();
+}
+void LessonGuide::hold(){
+    const bool focus=card->stay->hasFocus();held=true;update();if(focus)card->next->setFocus(Qt::OtherFocusReason);
+}
 void LessonGuide::back(){if(!working&&!finished&&step>0)enter(step-1,true);}
 void LessonGuide::restart(){if(working)return;assisted=false;enter(0,true);}
 void LessonGuide::doIt(){
     if(working||finished)return;
-    working=assisted=true;refusal.clear();update();Practice::send({Practice::Message::Step,lesson.id,{},step,assisted});say();
+    working=assisted=helped=true;refusal.clear();update();Practice::send({Practice::Message::Step,lesson.id,{},step,assisted});say();
     QTimer::singleShot(1300,this,[this]{
         const auto from=lessonStart(lesson,step,plain),to=lessonStart(lesson,step+1,plain);
         surface.load(lessonStart(lesson,std::max(0,step-1),plain),from);start=surface.state();seen={};
@@ -142,7 +155,7 @@ void LessonGuide::finish(){
     card->bar->setValue(card->bar->maximum());card->count->setText(assisted?"Finished with help":"✓ Finished");
     card->title->setText("Well done");card->text->setText("You have done it all: "+rich(lesson.summary.left(1).toLower()+lesson.summary.mid(1)));
     card->keys->clear();card->why->setText(assisted?"Some steps were done for you. Try the lesson again whenever you like.":"Now try the same in your own work. This window is only for practice.");
-    card->doIt->hide();card->more->hide();card->back->hide();card->explore->show();card->close->show();
+    card->doIt->hide();card->stay->hide();card->more->hide();card->back->hide();card->explore->show();card->close->show();
     const auto &all=lessons();const bool last=all.last().id==lesson.id;card->next->setVisible(!last);card->next->setEnabled(!last);card->next->setText("&Next lesson");
     card->status->setText("<b>"+QString(CreatorCredit)+"</b>");card->compact(false);placed=false;position(true);say();report();
 }
@@ -158,10 +171,13 @@ void LessonGuide::update(){
         if(done&&!was)refusal.clear();
         if(was!=done||help!=hint){hint=help;if(was!=done||!help.isEmpty())QTimer::singleShot(0,this,[this]{say();});}
     }
+    const bool going=goesOn();
+    if(!going||occupied())quiet.restart();
+    else if(quiet.elapsed()>=(now().slow?LongPause:Pause)){next();return;}
     // Words, and not colour alone, tell what happened.
-    const auto text=working?QString("Doing it for you…"):!refusal.isEmpty()?refusal:done?(now().rule=="always"?QString():QString("✓ "))+now().done:!hint.isEmpty()?hint:now().waiting;
+    const auto text=working?QString("Doing it for you…"):!refusal.isEmpty()?refusal:done?(now().rule=="always"?now().done:"✓ "+now().done+(going?" Next step in a moment…":automatic?" Choose Next when you are ready.":"")):!hint.isEmpty()?hint:now().waiting;
     if(card->status->text()!=rich(text))card->status->setText(rich(text));
-    card->next->setEnabled(done&&!working);card->doIt->setEnabled(!working&&!done);card->back->setEnabled(step>0&&!working);card->more->setEnabled(!working);
+    card->next->setEnabled(done&&!working);card->doIt->setEnabled(!working&&!done);card->doIt->setVisible(now().rule!="always"&&!going);card->stay->setVisible(going);card->back->setEnabled(step>0&&!working);card->more->setEnabled(!working);
     if(done!=(card->next->property("ready").toBool())){card->next->setProperty("ready",done);auto f=card->next->font();f.setBold(done);card->next->setFont(f);}
     mark();position(false);report();
 }
@@ -269,6 +285,16 @@ void LessonGuide::toTarget(){
     }
 }
 bool LessonGuide::eventFilter(QObject *o,QEvent *e){
+    // Any input starts the wait again, and so does reaching for the card.
+    // Only input outside the card counts as an action of the learner.
+    switch(e->type()){
+    case QEvent::MouseButtonPress:case QEvent::MouseButtonDblClick:case QEvent::KeyPress:case QEvent::ShortcutOverride:case QEvent::InputMethod:case QEvent::Wheel:
+        if(card&&o->isWidgetType()&&o!=card->menu&&o!=card&&!card->isAncestorOf(static_cast<QWidget*>(o)))acted=true;
+        [[fallthrough]];
+    case QEvent::MouseButtonRelease:case QEvent::KeyRelease:quiet.restart();break;
+    case QEvent::Enter:if(card&&o->isWidgetType()&&(o==card||card->isAncestorOf(static_cast<QWidget*>(o))))quiet.restart();break;
+    default:break;
+    }
     if(o==surface.window&&e->type()==QEvent::Resize)QTimer::singleShot(0,this,[this]{placed=false;update();});
     // A message about something switched off stays until the next action.
     if((e->type()==QEvent::MouseButtonPress||e->type()==QEvent::KeyPress)&&!refusal.isEmpty()&&o->isWidgetType()&&!(card&&card->isAncestorOf(static_cast<QWidget*>(o))))refusal.clear();
@@ -294,7 +320,7 @@ void LessonGuide::report(){
         QStyleOptionSlider option;option.initFrom(bar);option.orientation=bar->orientation();option.minimum=bar->minimum();option.maximum=bar->maximum();option.sliderPosition=bar->sliderPosition();option.sliderValue=bar->value();option.subControls=QStyle::SC_All;
         handle=box(bar,bar->style()->subControlRect(QStyle::CC_Slider,&option,QStyle::SC_SliderHandle,bar));
     }
-    const QJsonObject o{{"open",open},{"handle",handle},{"lesson",lesson.id},{"step",step},{"id",now().id},{"done",done},{"finished",finished},{"working",working},{"assisted",assisted},{"hint",hint},{"refused",refusal},
+    const QJsonObject o{{"open",open},{"handle",handle},{"lesson",lesson.id},{"step",step},{"id",now().id},{"done",done},{"finished",finished},{"working",working},{"going",goesOn()},{"automatic",automatic},{"slow",now().slow},{"stay",box(card->stay,card->stay->rect())},{"assisted",assisted},{"hint",hint},{"refused",refusal},
         {"target",place.isEmpty()?QJsonArray{}:box(w,place)},{"name",shownTarget},{"card",box(card,card->rect())},{"next",box(card->next,card->next->rect())},{"back",box(card->back,card->back->rect())},
         {"doIt",box(card->doIt,card->doIt->rect())},{"more",box(card->more,card->more->rect())},{"close",box(card->close,card->close->rect())},{"note",bool(note)},{"explore",box(card->explore,card->explore->rect())},{"focus",QApplication::focusWidget()?QApplication::focusWidget()->objectName():QString()},{"window",surface.window->windowTitle()}};
     const auto text=QJsonDocument(o).toJson(QJsonDocument::Compact);if(text==reported)return;

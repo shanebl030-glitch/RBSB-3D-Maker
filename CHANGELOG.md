@@ -4,6 +4,25 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev19.1 — Lessons go on by themselves
+
+### Changed
+- When you finish a step, the lesson goes to the next one after a short pause:
+  1.5 seconds without input, or 3 seconds in steps with typing, numbers,
+  sliders, colours or playback.
+- It waits while a mouse button is held, a menu, list or dialog is open, or
+  another window is in front, and stops waiting when the result is undone.
+- **Next** still goes on at once. **Stay here** keeps the step open until Next.
+- You still choose Next after **Do it for me**, in the page that only explains
+  the Studio, and in the last step of each lesson.
+
+### Added
+- **⋯ → Go to the next step automatically** in the card. Switched off, lessons
+  work as in dev19. The choice is remembered.
+
+Lessons, file format, rendering and exports are unchanged. dev19 and dev18.1
+ignore the new setting.
+
 ## 0.9.0-dev19 — Learning Centre, first three lessons
 
 ### Added

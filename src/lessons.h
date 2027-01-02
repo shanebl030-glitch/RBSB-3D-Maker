@@ -27,6 +27,7 @@ struct LessonStep {
     QString id,title,text,keys,why,waiting,done,rule,help;
     QStringList targets,keyTargets; // the first one that is on screen is marked; F7 may go to another
     QVector<LessonHint> hints;
+    bool slow=false; // typing, numbers, sliders and playback: wait longer before going on
 };
 struct Lesson {
     QString id,title,area,summary,help;int minutes=0;bool studio=false;
@@ -51,5 +52,7 @@ struct LessonProgress {
     static void recordFinished(const QString &lesson,bool assisted);
     static bool offered();
     static void setOffered();
+    static bool automatic(); // goes on by itself after a finished step
+    static void setAutomatic(bool on);
 };
 int lessonTest();
