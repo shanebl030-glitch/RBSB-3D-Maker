@@ -113,11 +113,12 @@ KeyframePanel::KeyframePanel(const Host &h,QWidget *keyForm,QWidget *parent):QWi
     toggle->setChecked(store().value("studio/keyframes",false).toBool());open(toggle->isChecked());
     connect(toggle,&QToolButton::toggled,this,[this,open](bool on){open(on);auto s=store();s.setValue("studio/keyframes",on);host.changed();});
 }
-void KeyframePanel::showLesson(bool on,int k){target->setCurrentIndex(0);toggle->setChecked(on);track=0;key=k;host.changed();}
+void KeyframePanel::showLesson(bool on,bool ofScene,int t,int k){target->setCurrentIndex(ofScene);toggle->setChecked(on);host.changed();track=t;key=k;host.changed();}
 QWidget *KeyframePanel::keys()const{return canvas;}
-QRect KeyframePanel::keyArea(int k)const{
-    if(!keyed()||shown.tracks.isEmpty()||k<0||k>=shown.tracks[0].keys.size())return {};
-    return QRect(-TrackCanvas::Reach,-TrackCanvas::Reach,2*TrackCanvas::Reach+1,2*TrackCanvas::Reach+1).translated(canvas->keyAt(0,shown.tracks[0].keys[k].pose.time));
+QRect KeyframePanel::keyArea(int t,int k)const{
+    if(t<0)t=int(shown.tracks.size())-1;
+    if(!keyed()||t<0||t>=shown.tracks.size()||k<0||k>=shown.tracks[t].keys.size())return {};
+    return QRect(-TrackCanvas::Reach,-TrackCanvas::Reach,2*TrackCanvas::Reach+1,2*TrackCanvas::Reach+1).translated(canvas->keyAt(t,shown.tracks[t].keys[k].pose.time));
 }
 QRect KeyframePanel::momentArea(double time)const{return keyed()?QRect(-26,-canvas->headerHeight()/2,52,canvas->headerHeight()).translated(canvas->rulerAt(time)):QRect();}
 bool KeyframePanel::ofScene()const{return target->currentIndex()==1;}

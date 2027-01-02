@@ -2186,7 +2186,7 @@ public:
         connect(saveAs,&QAction::triggered,this,[this]{saveProject(true);});
         auto *recoveryNow=file->addAction("Create recovery copy now");
         recoveryNow->setObjectName("recoveryNowAction");
-        connect(recoveryNow,&QAction::triggered,this,[this]{if(!Practice::refused("Recovery"))autoRecovery(true);});
+        connect(recoveryNow,&QAction::triggered,this,[this]{const bool unsaved=hasUnsavedChanges();if(autoRecovery(true)&&unsaved)++lessonCopies;}); // stays in the practice folder in a lesson
         auto *recoveryCentre=file->addAction("Recovery && backups…");
         recoveryCentre->setObjectName("recoveryCentreAction");
         connect(recoveryCentre,&QAction::triggered,this,[this]{showRecovery(false);});
@@ -6590,7 +6590,7 @@ private:
     QPointer<LearningCentre> learning;
     QPointer<LessonOffer> offer;
     std::unique_ptr<LessonGuide> guide;
-    int lessonUndos=0,lessonRedos=0;
+    int lessonUndos=0,lessonRedos=0,lessonCopies=0;
     void showLearning(QWidget *over){
         if(Practice::refused("Another lesson"))return;
         delete offer.data();
@@ -6606,10 +6606,20 @@ private:
     }
     LessonSurface lessonSurface(){
         LessonSurface s;s.window=this;
-        s.state=[this]{LessonState now;now.art=captureProject();now.undos=lessonUndos;now.redos=lessonRedos;return now;};
+        s.state=[this]{LessonState now;now.art=captureProject();now.undos=lessonUndos;now.redos=lessonRedos;now.copies=lessonCopies;
+            now.undoable=undoAction->isEnabled();now.redoable=redoAction->isEnabled();
+            now.file=importedUnsaved||nativeProjectState(now.art)!=savedProjectState?LessonState::File::Unsaved:projectPath.isEmpty()?LessonState::File::None:LessonState::File::Saved;return now;};
         s.load=[this](const LessonState &before,const LessonState &now){
-            applyNativeState(before.art);setProjectIdentity(QString(),false);resetHistory();
-            if(!before.sameArt(now)){applyNativeState(now.art);checkpointHistory();}
+            using File=LessonState::File;const auto save=[this]{saveNativeTo(Practice::workFile("Artwork.rbsb3d"),true);};
+            const auto add=[this](const NativeProject &p){applyNativeState(p);checkpointHistory();};
+            const auto &base=before.undone?now:before; // one Undo cannot be the beginning
+            applyNativeState(base.earlier.isEmpty()?base.art:base.earlier.first());setProjectIdentity(QString(),false);resetHistory();
+            if(!base.earlier.isEmpty())add(base.art);
+            if(base.file==File::Saved)save();
+            if(now.undone)stepHistory(-1);
+            else if(!base.sameArt(now))add(now.art);
+            if(now.file==File::Saved&&hasUnsavedChanges())save();
+            if(now.copies>0&&hasUnsavedChanges()&&autoRecovery(true))++lessonCopies;
             selectInspector(0);
         };
         s.act=[this](const QString &action){if(action=="undo")stepHistory(-1);else if(action=="redo")stepHistory(1);};

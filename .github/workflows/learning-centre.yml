@@ -2,13 +2,22 @@ name: Learning Centre candidate QA
 on:
   workflow_dispatch:
   push:
-    branches: [dev/dev19-learning-centre, dev/dev19.1-lesson-pace, dev/dev19.2-lesson-stop, dev/dev19.3-lesson-ending, dev/dev19.4-first-key]
+    branches: [dev/dev19-learning-centre, dev/dev19.1-lesson-pace, dev/dev19.2-lesson-stop, dev/dev19.3-lesson-ending, dev/dev19.4-first-key, dev/dev20-learning-studio]
 permissions:
   contents: read
 jobs:
   lessons:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: places-start, lessons: first-text saving first-production first-keyframes}
+          - {name: places-studio, lessons: timing smoother camera export-video}
+          - {name: source, parts: source}
+          - {name: installed, parts: installed}
+    name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
       - name: Install build, graphics and desktop test dependencies
@@ -22,24 +31,28 @@ jobs:
           QT_QPA_PLATFORM=offscreen ./build/rbsb-3d-maker --practice-test
           QT_QPA_PLATFORM=offscreen ./build/rbsb-3d-maker --lesson-test
       - name: Every step and every place, at five scalings, dark and light
+        if: matrix.lessons
+        env:
+          LESSONS: ${{ matrix.lessons }}
         run: |
           export LIBGL_ALWAYS_SOFTWARE=1
           bash tests/verify_lesson_places.sh ./build/rbsb-3d-maker artifacts/places "1 1.25 1.5 1.59 2"
-      - name: Lessons with the real mouse and keyboard, source build
-        run: |
-          for part in mouse keyboard manual pace switch playback undone ready ending keys safety files trouble; do
-            xvfb-run -a -s "-screen 0 1600x1000x24" python3 tests/verify_practice.py ./build/rbsb-3d-maker artifacts/source $part
-          done
-      - name: The same with the installed package
+      - name: Install the package
+        if: matrix.parts == 'installed'
         run: |
           (cd build && cpack -G DEB)
           sudo apt-get install -y ./build/*.deb
-          for part in mouse keyboard manual pace switch playback undone ready ending keys safety files trouble; do
-            xvfb-run -a -s "-screen 0 1600x1000x24" python3 tests/verify_practice.py "$(command -v rbsb-3d-maker)" artifacts/installed $part
+      - name: Lessons with the real mouse and keyboard
+        if: matrix.parts
+        run: |
+          program=./build/rbsb-3d-maker
+          [ "${{ matrix.parts }}" = installed ] && program=$(command -v rbsb-3d-maker)
+          for part in mouse keyboard manual studio-mouse studio-keyboard studio-manual search pace switch playback undone ready ending keys safety files trouble; do
+            xvfb-run -a -s "-screen 0 1600x1000x24" python3 tests/verify_practice.py "$program" artifacts/${{ matrix.parts }} $part
           done
       - name: Keep pictures
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: learning-centre
+          name: learning-centre-${{ matrix.name }}
           path: artifacts

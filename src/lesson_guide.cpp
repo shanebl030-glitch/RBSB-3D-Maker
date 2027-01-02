@@ -90,11 +90,32 @@ LessonGuide::~LessonGuide(){qApp->removeEventFilter(this);Practice::onRefused({}
 // What the learner made is kept from step to step, as long as the next step
 // can work with it. Everything else begins from the built-in example.
 bool LessonGuide::usable(const LessonState &s)const{
-    if(!lesson.studio)return !s.art.text.trimmed().isEmpty();
-    const auto &id=now().id;const auto &scenes=s.production.scenes;if(scenes.isEmpty())return false;
+    const auto &id=now().id;
+    using File=LessonState::File;
+    if(!lesson.studio){
+        if(s.art.text.trimmed().isEmpty())return false;
+        if(lesson.id!="saving")return true;
+        if(id=="save"||id=="copy"||id=="again")return s.file==File::Unsaved;
+        return id=="undo"?s.undoable&&s.file==File::Saved:id!="redo"||s.redoable;
+    }
+    const auto &scenes=s.production.scenes;if(scenes.isEmpty())return false;
     if(lesson.id=="first-production"){
         if(id=="words"||id=="move")return s.scene==0&&scenes[0].layers.size()>1&&!scenes[0].layers.last().locked&&!scenes[0].layers.last().art.text.trimmed().isEmpty();
         return (id!="transition"&&id!="result")||scenes.size()>1;
+    }
+    if(lesson.id=="timing")return scenes.size()>1&&(step<3||scenes[0].transition!=SceneTransition::Cut);
+    if(lesson.id=="export-video")return scenes.size()>1&&(id!="save"||s.file!=File::Saved);
+    if(lesson.id=="camera"){
+        if(s.scene!=0||scenes[0].layers.isEmpty())return false;
+        if(step<3)return true;
+        const auto &a=scenes[0].environment.animation;if(!s.ofScene)return false;
+        if(step<4)return true;
+        return a.mode==MotionMode::Timeline&&!a.tracks.isEmpty()&&a.tracks[0].target==TrackTarget::Camera&&a.tracks[0].keys.size()>1&&(id!="dark"||a.tracks.last().target==TrackTarget::Light);
+    }
+    if(lesson.id=="smoother"){
+        if(s.ofScene||s.scene!=0||s.layer<0||s.layer>=scenes[0].layers.size()||scenes[0].layers[s.layer].locked)return false;
+        const auto &a=scenes[0].layers[s.layer].art.animation;
+        return a.mode==MotionMode::Timeline&&a.tracks.size()>(id=="word"?1:0)&&a.tracks[0].keys.size()>1;
     }
     if(step<2)return true;
     if(s.ofScene||s.track!=0||s.scene!=0||s.layer<0||s.layer>=scenes[0].layers.size()||scenes[0].layers[s.layer].locked)return false;
@@ -106,6 +127,7 @@ void LessonGuide::enter(int at,bool rebuild){
     bool example=rebuild;
     if(!rebuild&&!usable(surface.state()))example=true;
     if(example)surface.load(lessonStart(lesson,std::max(0,step-1),plain),lessonStart(lesson,step,plain));
+    QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest); // new controls have a place before one is marked
     start=surface.state();
     if(lesson.id=="first-production"&&(now().id=="words"||now().id=="move"))start.layer=int(start.production.scenes[0].layers.size())-1;
     if(example&&!rebuild)refusal="The example was set up again for this step.";
@@ -157,6 +179,8 @@ void LessonGuide::doIt(){
             QTimer::singleShot(1200,this,[this,after]{surface.act("redo");after();});
         }else if(now().rule=="playedStopped"){
             surface.act("play");QTimer::singleShot(2000,this,[this,after]{surface.act("stop");after();});
+        }else if(now().rule=="undoneNow"){surface.act("undo");after();
+        }else if(now().rule=="redoneNow"){surface.act("redo");after();
         }else if(now().rule.startsWith("played")){surface.act("play");after();}
         else{surface.load(from,to);after();}
     });
@@ -266,6 +290,7 @@ void LessonGuide::intoDialog(){
     l->setObjectName("lessonDialogNote");l->setWordWrap(true);l->setTextFormat(Qt::RichText);l->setMinimumWidth(320);l->setMargin(8);
     l->setStyleSheet("border:2px solid #38bfd8; border-radius:6px;");l->setMinimumHeight(l->heightForWidth(320));
     if(auto *b=qobject_cast<QBoxLayout*>(d->layout()))b->insertWidget(0,l);
+    else if(auto *f=qobject_cast<QFormLayout*>(d->layout()))f->insertRow(0,l);
     else if(auto *g=qobject_cast<QGridLayout*>(d->layout()))g->addWidget(l,g->rowCount(),0,1,-1);
     else{delete l;return;}
     auto *key=new QShortcut(QKeySequence(Qt::Key_F7),d);connect(key,&QShortcut::activated,l,[d]{
@@ -310,6 +335,12 @@ bool LessonGuide::eventFilter(QObject *o,QEvent *e){
     if(o==surface.window&&e->type()==QEvent::Resize)QTimer::singleShot(0,this,[this]{placed=false;update();});
     // A message about something switched off stays until the next action.
     if((e->type()==QEvent::MouseButtonPress||e->type()==QEvent::KeyPress)&&!refusal.isEmpty()&&o->isWidgetType()&&!(card&&card->isAncestorOf(static_cast<QWidget*>(o))))refusal.clear();
+    // A key of the card whose button is off must not type its letter into the artwork.
+    if(card&&e->type()==QEvent::KeyPress&&o->isWidgetType()&&static_cast<QWidget*>(o)->window()==surface.window){
+        const auto *key=static_cast<QKeyEvent*>(e);
+        if(key->modifiers()==Qt::AltModifier)for(auto *b:card->findChildren<QAbstractButton*>())
+            if(QKeySequence::mnemonic(b->text())==QKeySequence(int(Qt::ALT)|key->key()))return true;
+    }
     return false;
 }
 // For the checks that use the real mouse and keyboard from outside.
@@ -325,6 +356,7 @@ void LessonGuide::report(){
         for(int i=0;v->model()&&i<v->model()->rowCount(v->rootIndex());++i){const auto at=v->model()->index(i,0,v->rootIndex());const auto r=v->visualRect(at)&v->viewport()->rect();if(r.height()>8&&open.size()<40)open[at.data().toString()]=box(v->viewport(),r);}
     }else if(auto *d=QApplication::activeModalWidget();d&&d!=w){
         for(auto *b:d->findChildren<QAbstractButton*>())if(b->isVisible())open[b->text().remove('&')]=box(b,b->rect());
+        for(auto *c:d->findChildren<QComboBox*>())if(c->isVisible()&&!c->objectName().isEmpty())open[c->objectName()]=box(c,c->rect());
         for(auto *t:d->findChildren<QAbstractScrollArea*>())if(t->isVisible()&&(qobject_cast<QTextEdit*>(t)||qobject_cast<QPlainTextEdit*>(t)))open["text"]=box(t,t->rect());
     }
     QJsonArray handle;

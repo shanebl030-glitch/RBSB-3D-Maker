@@ -2,7 +2,7 @@
 
 **Created By Shane BlackbuRn**
 
-Current development version: 0.9.0-dev19.4. See [CHANGELOG.md](CHANGELOG.md).
+Current development version: 0.9.0-dev20. See [CHANGELOG.md](CHANGELOG.md).
 
 An original, Linux-first desktop application for creating 3D text, logos and animations. Designed for Linux Mint 22 / Ubuntu 24.04 with a future Windows port in mind.
 
@@ -407,9 +407,9 @@ The Timeline window previews a copy of the scene made when it opens, and a windo
 
 `--production-keyframes-smoke FOLDER` and `--production-keyframes-playback-smoke FOLDER` check all this in the real window.
 
-### Learning Centre (0.9.0-dev19 development)
+### Learning Centre (0.9.0-dev19 and dev20 development)
 
-**Help → Learning Centre**, or **Learn** in Production Studio, lists lessons in which the user does every step in the real program. The plan is in `docs/learning-centre/PLAN.md`.
+**Help → Learning Centre**, or **Learn** in Production Studio, lists eight lessons in which the user does every step in the real program. They are grouped by category, and a search looks through their words. The plan is in `docs/learning-centre/PLAN.md`.
 
 - **A lesson runs in a practice window**, which is a second process started with `--practice`. `src/practice.cpp` makes it a folder of its own, and settings, recovery copies, caches and saved practice work all stay there until it is deleted. Every function that writes a file asks `Practice::mayWrite()`, and commands that open or export the user's files answer that they are switched off. This keeps the program itself in bounds. It is not a sandbox against the operating system.
 - **The lessons** are in `docs/lessons.json`. Each step names a rule in `src/lessons.cpp` that looks at the artwork or the production, so any way of reaching the result counts, and Undo takes it back. `lessonStart()` rebuilds the example that Back, Restart, Continue and Do it for me begin from.

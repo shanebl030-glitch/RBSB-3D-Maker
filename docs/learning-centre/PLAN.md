@@ -2,7 +2,7 @@
 
 **Created By Shane BlackbuRn**
 
-Status: Shane approved stage 1 after James reviewed the plan, and it is built as 0.9.0-dev19. Stages 2 and 3 are proposals that each need approval. Written for 0.9.0-dev18.1.
+Status: Shane approved stage 1 after James reviewed the plan, and it is built as 0.9.0-dev19. After testing 0.9.0-dev19.4 Shane approved stage 2, and it is built as 0.9.0-dev20. Stage 3 is a proposal that needs its own approval. Written for 0.9.0-dev18.1.
 
 ## The idea
 The app gets short guided lessons. Each one opens a practice copy of the app, points at the real buttons, and waits for you to do each step yourself. Your own artwork and productions are never opened in a lesson.
@@ -77,12 +77,25 @@ Times are estimates until real people have tried them.
 
 **Your first keyframes:** open the Keyframes panel; start keyframes; select the first key; turn it; add a key in the middle; change it; drag a key; change how it eases to the next; play the result.
 
+### The five lessons in stage 2
+**Saving, Undo and recovery:** make a change; save; undo after saving; redo; change something else; make a recovery copy; what to do after a crash; save once more.
+
+**Timing and transitions:** choose the first scene; change its length; choose a transition; make it longer; look at the middle of it; play the result.
+
+**Smoother movement:** watch it first; select the first key; choose an easing; add a track for one word; move the word; play the result.
+
+**Camera and lights:** turn the camera; add a reflection; choose the scene in Keyframes; start camera keyframes; select the first key; zoom; add a light track; let the light come up; play the result.
+
+**Export a video:** frames per second; check it; save; the kinds of file; export a small test.
+
+They follow in the order of the Learning Centre: lesson 4 comes right after lesson 1, because both are in Start here. **Start next tutorial** uses the same order.
+
 ## Keeping your work safe
 **Recommended:** each lesson runs in a second, separate copy of the app called the practice window. The graphics benchmark already runs as a separate process in a similar way.
 
 - It starts with a built-in example and is never told about your open project.
 - It has its own temporary folder for recovery copies, settings, saves and exports.
-- New, Open, Import, Save As and Recovery are blocked in it, by every route and not only in the menus. Save and Export go to the practice folder without asking for a place.
+- New, Open, Import, Save As and Recovery are blocked in it, by every route and not only in the menus. Save and Export go to the practice folder without asking for a place. Since 0.9.0-dev20, so does **Create recovery copy now**, which lesson 4 uses.
 - There is never more than one practice window, and a lesson cannot start another.
 - Your main window stays open and unchanged, including unsaved work. Double-clicking a project still opens it there, never in the practice window.
 - If the practice window crashes, your main window keeps running and says your work is not affected.

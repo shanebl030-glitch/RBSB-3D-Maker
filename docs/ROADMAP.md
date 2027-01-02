@@ -221,4 +221,8 @@ Independent review of dev19.1 found a step that ended before its instruction was
 
 The owner's laptop test found the keyframes lesson good but its end unclear. The owner approved 0.9.0-dev19.3, which gives every lesson a Finish button, a confirmation and a lasting tick. Stage 2 is not part of it.
 
-The owner's test of 0.9.0-dev19.3 stopped at step 3 of the keyframes lesson: the left half of the first key could not be clicked. 0.9.0-dev19.4 corrects only that and its message. Acceptance and Stage 2 wait for it.
+The owner's test of 0.9.0-dev19.3 stopped at step 3 of the keyframes lesson: the left half of the first key could not be clicked. 0.9.0-dev19.4 corrects only that and its message. The owner tested it on the laptop and reported that it worked perfectly.
+
+## Approved 0.9.0-dev20 Learning Centre, stage 2
+
+After that test the owner approved stage 2 of the plan: lessons 4 to 8 (saving, Undo and recovery; timing and transitions; easing and tracks; camera and lights; exporting a video), and categories and search in the Learning Centre. File format, rendering and exports are unchanged, so dev19.4 remains a safe rollback. This approves no merge and no release. Stage 3, moving objects on the preview and the 1.0 candidate each still need approval.

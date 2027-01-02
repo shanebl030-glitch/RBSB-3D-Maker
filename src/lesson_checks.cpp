@@ -32,15 +32,17 @@ public:
             if(i>0){g.card->back->click();wait(60);check(g.step==i-1&&shown()==content(l,lessonStart(l,i-1,g.plain)),"Back does not show how the step before began");g.enter(i,true);wait(60);}
             if(!free){
                 g.card->doIt->click();check(g.working&&!g.card->next->isEnabled(),"it does not say first what it is doing");
-                if(!check(until([&]{return !g.working&&g.done;},20000),"Do it for me does not finish the step")||!check(g.assisted&&g.card->next->isEnabled(),"Next stays off after Do it for me"))break;
+                if(!check(until([&]{return !g.working&&g.done;},60000),"Do it for me does not finish the step")||!check(g.assisted&&g.card->next->isEnabled(),"Next stays off after Do it for me"))break;
                 g.surface.act("stop");wait(60);
                 const auto after=content(l,lessonStart(l,i+1,g.plain));check(shown()==after,"Do it for me does not end where the next step begins");
+                // Undo and Redo themselves are taken back by the other one.
+                const bool redo=g.now().rule=="undoneNow";const QString away=redo?"redo":"undo",again=redo?"undo":"redo";
                 if(after!=at){
                     // Next in the same moment as Undo, before the guide has looked again.
-                    ++undone;g.surface.act("undo");check(shown()==at,"Undo does not go back to how the step began");
+                    ++undone;g.surface.act(away);check(shown()==at,"Undo does not go back to how the step began");
                     g.card->next->click();check(g.step==i&&!g.finished,"Next accepts a result that was just undone");
                     check(until([&]{return !g.done&&!g.card->next->isEnabled();},5000),"Next stays on after Undo");
-                    g.surface.act("redo");check(shown()==after,"Redo does not bring it back");check(until([&]{return g.done&&g.card->next->isEnabled();},5000),"Next stays off after Redo");
+                    g.surface.act(again);check(shown()==after,"Redo does not bring it back");check(until([&]{return g.done&&g.card->next->isEnabled();},5000),"Next stays off after Redo");
                 }
             }
             clear("when done");
@@ -73,14 +75,14 @@ public:
                     const auto id=t.contains('?')?t.section('?',1):t;const auto at=g.surface.find(id);
                     // All but the ways to open a page or a section must be there.
                     if(!id.startsWith("tool")&&!id.startsWith("page:")&&!id.startsWith("section"))wanted.insert(id);
-                    if(t.contains('?')&&(id.startsWith("layer:")||id.startsWith("key:")||id.startsWith("ruler:")||id.startsWith("scene:")))check(at.first,"no such control: "+id);
+                    if(t.contains('?')&&(id.startsWith("layer:")||id.startsWith("key:")||id.startsWith("lastkey:")||id.startsWith("ruler:")||id.startsWith("scene:")))check(at.first,"no such control: "+id);
                     if(!at.first||!at.first->isVisible())continue;
                     for(QWidget *p=at.first->parentWidget();p&&p!=w;p=p->parentWidget())if(auto *a=qobject_cast<QScrollArea*>(p))if(a->widget()&&a->widget()->isAncestorOf(at.first))a->ensureWidgetVisible(at.first,10,10);
                     const auto r=g.inWindow(at.first,at.second);if(r.width()<6||r.height()<6)continue;
                     g.place=r;g.card->status->setText(longest);g.placed=false;g.position(true);++looked;if(!clear("at "+name+", "+id))break;
                     seen.insert(id);
                     // Opens the page that holds the real control.
-                    if(!pass)if(auto *b=qobject_cast<QAbstractButton*>(at.first))if(id.startsWith("tool")||id.startsWith("page:")){b->click();wait(60);}
+                    if(!pass)if(auto *b=qobject_cast<QAbstractButton*>(at.first))if(id.startsWith("tool")||id.startsWith("page:")||((id.startsWith("section")||id=="keyframesToggle")&&!b->isChecked())){b->click();wait(60);}
                 }
                 for(const auto &id:wanted)check(seen.contains(id),"the control "+id+" cannot be reached at "+name);
                 g.tick.start(100);

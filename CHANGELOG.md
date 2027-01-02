@@ -4,6 +4,26 @@
 
 Development candidates only; none of these is a production release.
 
+## 0.9.0-dev20 — Five more lessons, categories and search
+
+### Added
+- **Saving, Undo and recovery**, **Timing and transitions**, **Smoother
+  movement**, **Camera and lights** and **Export a video**. As before, you do
+  every step yourself in a practice window, and your own work stays as it is.
+- The Learning Centre shows how much of each category is finished. Choose one
+  category, or search for a word such as "camera" or "save" (Ctrl+F).
+- The window for a new keyframe track explains the step while you are in a
+  lesson, like the other windows do.
+
+### Changed
+- **Start next tutorial** after Your first 3D text opens Saving, Undo and
+  recovery, which is now the second lesson in the list.
+- **Create recovery copy now** works in the practice window. Its copy stays in
+  the practice folder.
+
+The designer, the Studio, project files and exports work as before. Progress
+from earlier versions is kept.
+
 ## 0.9.0-dev19.4 — The first key can be clicked anywhere
 
 ### Fixed

@@ -19,7 +19,7 @@ one() {
     return $result
 }
 export -f one; export here binary
-for scale in $scales; do for lesson in first-text first-production first-keyframes; do
+for scale in $scales; do for lesson in ${LESSONS:-first-text saving first-production first-keyframes timing smoother camera export-video}; do
     echo "$scale $lesson places dark"; echo "$scale $lesson places light"; echo "$scale $lesson steps dark"
 done; done | xargs -P"${JOBS:-4}" -L1 bash -c 'one "$1" "$2" "$3" "$4" "$0/places" "$0/work"' "$folders"
 result=$?

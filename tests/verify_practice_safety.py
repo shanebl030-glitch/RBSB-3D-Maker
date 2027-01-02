@@ -21,10 +21,7 @@ def run(part, v):
 
 def start_lesson(v, app, window):
     v.open_centre(window)
-    for _ in range(3):  # Help articles, then the first lesson that can be started
-        v.key("Tab")
-        if _ == 1:
-            v.key("space")
+    v.key(*v.to_lesson("first-text"), "space")
     v.until(lambda: v.child(app), "the lesson starts")
     return v.until(lambda: v.report() if v.report().get("card") else None, "the card", 60)
 
@@ -91,7 +88,11 @@ def safety(v):
         v.check(r["refused"] or r["open"] or v.windows("xport") or v.windows("Save"), f"{keys} says something")
         v.key("Escape")
         time.sleep(.2)
-    routes(v, lambda: v.key("alt+f"), ("New", "Open", "Save project as", "Create recovery", "Recovery"))
+    routes(v, lambda: v.key("alt+f"), ("New", "Open", "Save project as", "Recovery"))
+    # A copy made by hand belongs to the practice window, as the automatic ones do.
+    v.key("alt+f")
+    v.click(v.item("Create recovery copy now", "File menu"))
+    v.until(lambda: list(v.report()["root"].rglob("*.recovery")), "the copy is in the practice folder", 5)
     v.key("ctrl+s")
     v.until(lambda: list(v.report()["root"].glob("work/*.rbsb3d")), "Save keeps a practice copy")
     os.kill(v.child(app), signal.SIGKILL)
@@ -177,10 +178,10 @@ def files(v):
     helper.write_text("import sys,time,subprocess;sys.path.insert(0,%r)\nimport practice_folder as p\nfrom pathlib import Path\n"
                       "f=p.make(%r);print(f,flush=True)\nc=p.start(%r,f,sys.argv[1],sys.argv[2]);sys.exit(c.wait())\n" % (str(Path(__file__).parent), str(parent), v.binary))
     (v.home / "Documents/keep.txt").write_text("keep")
-    for lesson in ("first-text", "first-production"):
+    for lesson in ("first-text", "first-production", "export-video", "export-video by hand"):
         trace = v.temp / f"all-{lesson}"
         log = open(v.temp / f"files-{lesson}", "w+")
-        proc = subprocess.Popen(["strace", "-f", "-qq", "-y", "-o", str(trace), "-e", "trace=file,ftruncate,fchmod", sys.executable, "-B", str(helper), lesson, "0" if lesson == "first-text" else "2"],
+        proc = subprocess.Popen(["strace", "-f", "-qq", "-y", "-o", str(trace), "-e", "trace=file,ftruncate,fchmod", sys.executable, "-B", str(helper), lesson.split()[0], {"first-text": "0", "first-production": "2"}.get(lesson, "4")],
                                 env=v.environment(), stdout=log, stderr=subprocess.STDOUT)
         proc.log = log.name
         v.running.append(proc)
@@ -202,15 +203,21 @@ def files(v):
                 v.key("Return")
                 time.sleep(2)
                 v.key("Escape")
-        for _ in range(2):
+        for _ in range(1 if lesson.startswith("export-video") else 2):
             v.until(lambda: not v.report().get("working"), "ready", 40)
-            if v.report()["done"]:
+            if lesson.endswith("by hand"):  # through the export window
+                v.click(v.report()["target"])
+                v.export_dialog(True, None)
+            elif v.report()["done"]:
                 v.click(v.report()["next"])
             else:
                 v.click(v.report()["doIt"])
             time.sleep(3)
         root = str(v.sessions()[0])
-        v.until(lambda: list(Path(root).rglob("*.recovery")), "a recovery copy inside the practice folder", 60)
+        if lesson.startswith("export-video"):  # a whole video, by FFmpeg
+            v.until(lambda: v.report()["done"] and not v.report()["working"], "exported", 120)
+        else:
+            v.until(lambda: list(Path(root).rglob("*.recovery")), "a recovery copy inside the practice folder", 60)
         made = [str(p.relative_to(root)) for p in Path(root).rglob("*") if p.is_file()]
         kept.update(m.rsplit(".", 1)[-1] for m in made)
         for pid in subprocess.run(["pgrep", "-f", "--", f"--practice {root}"], capture_output=True, text=True).stdout.split():
@@ -240,7 +247,7 @@ def files(v):
         found[lesson] = (inside, sorted(outside))
         practice_dir = Path(root)
         shutil.rmtree(practice_dir, ignore_errors=True)
-    v.check({"recovery", "rbsb3d", "png"} <= kept, f"recovery copy, practice project and picture are kept inside: {kept}")
+    v.check({"recovery", "rbsb3d", "png", "rbsbshow", "mp4"} <= kept, f"recovery copy, practice project, production, video and picture are kept inside: {kept}")
     for lesson, (inside, outside) in found.items():
         v.check(inside > 10, f"{lesson}: the trace shows the writes ({inside})")
         v.check(not outside, f"{lesson} wrote outside its folder: {outside}")
@@ -316,7 +323,7 @@ def trouble(v):
     shutil.rmtree(parent)
     parent.write_text("a file is in the way")
     v.open_centre(window)
-    v.key("Tab", "Tab", "space")
+    v.key(*v.to_lesson("first-text"), "space")
     time.sleep(1)
     centre = v.windows("Learning Centre")[0]
     subprocess.run(["import", "-window", centre, str(v.pictures / "trouble-message.png")], check=False)
@@ -334,7 +341,7 @@ def trouble(v):
     app, window = v.main_window()
     v.check(not v.windows("Learning Centre"), "nothing opens by itself")
     v.open_centre(window)
-    v.key("Tab", "Tab", "space")
+    v.key(*v.to_lesson("first-text"), "space")
     os.kill(v.until(lambda: v.child(app), "it starts"), signal.SIGKILL)
     v.until(lambda: not v.sessions(), "its folder is removed")
     time.sleep(.5)
@@ -356,7 +363,7 @@ def trouble(v):
     centre = v.until(lambda: v.windows("Learning Centre"), "the Learning Centre of the Studio")[0]
     v.x("windowactivate", "--sync", centre)
     time.sleep(.3)
-    v.key("Tab", "Tab", "space")
+    v.key(*v.to_lesson("first-text"), "space")
     v.until(lambda: v.report().get("card"), "a lesson from the Studio", 60)
     subprocess.run(["import", "-window", "root", str(v.pictures / "trouble-studio.png")], check=False)
     v.key("F7", "ctrl+a")

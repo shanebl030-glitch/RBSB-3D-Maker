@@ -169,10 +169,10 @@ def switch(v):
 
     def go_on():
         v.open_centre(window)
-        v.key("Tab", "Tab", "Tab", "space")  # Help articles, lesson 1, lesson 2
+        v.key(*v.to_lesson("first-production"), "space")
         v.until(lambda: v.child(app), "the lesson starts")
         v.until(lambda: v.report().get("card"), "the card", 60)
-        v.check(v.report()["lesson"] == "first-production", "lesson 2")
+        v.check(v.report()["lesson"] == "first-production", "the production lesson")
 
     def leave():
         v.key("alt+F4")

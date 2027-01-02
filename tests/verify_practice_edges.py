@@ -26,7 +26,7 @@ def begin(v, lesson, step):
 
 
 def run(part, v):
-    {"playback": playback, "undone": undone, "ready": ready, "ending": ending, "keys": keys}[part](v)
+    {"playback": playback, "undone": undone, "ready": ready, "ending": ending, "keys": keys, "search": search}[part](v)
     if part == "undone":
         typing(v)
 
@@ -128,9 +128,9 @@ def ending(v):
     def completed(lesson):
         return f"{lesson}\\finished=true" in settings.read_text()
 
-    def go_on(number, lesson):
+    def go_on(lesson):
         v.open_centre(window)
-        v.key(*["Tab"] * (number + 1), "space")  # past Help articles
+        v.key(*v.to_lesson(lesson), "space")
         v.until(lambda: v.child(app) and v.report().get("lesson") == lesson and v.report()["card"], f"{lesson} opens", 60)
         return v.settled(v.report())
 
@@ -156,7 +156,7 @@ def ending(v):
 
     # Keyframes, by itself.
     app, window = v.main_window()
-    r = go_on(3, "first-keyframes")
+    r = go_on("first-keyframes")
     practice = v.windows("Practice — ")[-1]
     v.x("windowactivate", "--sync", v.windows("Learning Centre")[0])
     v.key("Escape")
@@ -174,7 +174,7 @@ def ending(v):
     v.until(lambda: completed("first-keyframes"), "completion is saved at once", 2)
     picture("keyframes-done")
     v.until(lambda: v.report()["finished"], "finishes by itself", 8)
-    v.check(v.report()["title"] == "✓ Tutorial completed" and not v.report()["next"], "confirmation, and no tutorial after the last one")
+    v.check(v.report()["title"] == "✓ Tutorial completed" and v.report()["next"], "confirmation, and the next tutorial")
     picture("keyframes-completed")
     back_to_centre(lambda: v.click(v.report()["close"]))
     picture("centre")
@@ -191,7 +191,7 @@ def ending(v):
     v.click_in(studio, 1107, 17)  # Learn
     v.until(lambda: v.windows("Learning Centre"), "Learn")
     time.sleep(.5)
-    v.key("Tab", "Tab", "space")
+    v.key(*v.to_lesson("first-text"), "space")
     v.until(lambda: v.report().get("lesson") == "first-text" and v.report()["card"], "first-text opens", 60)
     v.act_mouse(at(v, 6))
     v.until(lambda: v.report()["finished"], "finishes by itself", 12)
@@ -207,7 +207,7 @@ def ending(v):
     # By hand, after a new start; then the next tutorial.
     settings.write_text(settings.read_text().replace("offered=true", "offered=true\nautomatic=false"))
     app, window = v.main_window()
-    r = go_on(2, "first-production")
+    r = go_on("first-production")
     play()
     v.until(lambda: v.report()["done"], "the result", 30)
     stays(v, 7, "the last step, by hand", 5)
@@ -223,13 +223,13 @@ def ending(v):
     # Closed at the last moment: the result was right, so it counts.
     settings.write_text("[learning]\nfirst-text\\step=6\nfirst-text\\assisted=false\noffered=true\n")
     app, window = v.main_window()
-    go_on(1, "first-text")
+    go_on("first-text")
     v.key("alt+F4")
     v.until(lambda: not v.child(app), "closed before the result")
     v.check(not completed("first-text"), "nothing done, nothing completed")
     v.quit_app(app, window)  # the Learning Centre would keep its focus
     app, window = v.main_window()
-    go_on(1, "first-text")
+    go_on("first-text")
     v.act_mouse(at(v, 6))
     v.until(lambda: v.report()["done"], "the result")
     v.key("alt+F4")
@@ -242,6 +242,42 @@ def ending(v):
     v.check(completed("first-text"), "still completed after a new start")
     print("Closed at the end: completed, also after a new start", flush=True)
     v.key("Escape")
+    v.quit_app(app, window)
+
+
+def search(v):
+    """Categories and search in the Learning Centre, with what was finished."""
+    settings = v.home / ".config/RBSB/RBSB 3D Maker.ini"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("[learning]\ncamera\\finished=true\nsaving\\step=4\nsaving\\assisted=false\noffered=true\n")
+    app, window = v.main_window()
+    centre = v.open_centre(window)
+
+    def picture(name):
+        time.sleep(.4)
+        v.subprocess.run(["import", "-window", centre, str(v.pictures / f"search-{name}.png")], check=False)
+
+    picture("all")
+    v.key("ctrl+f")
+    v.words("nothing like this")
+    picture("none")
+    v.key("Tab", "Tab", "space")  # Show all lessons, which goes back to the search
+    v.words("recovery")
+    picture("recovery")
+    v.key("Tab", "Tab", "space")
+    v.until(lambda: v.child(app) and v.report().get("lesson") == "saving" and v.report()["card"], "the lesson that was found", 60)
+    at(v, 4)
+    v.key("alt+F4")
+    v.until(lambda: not v.child(app), "closed")
+    # A category: the first lesson of Export is then the first button.
+    v.x("windowactivate", "--sync", centre)
+    v.key("ctrl+f", "ctrl+a", "BackSpace", "Tab", "End", "Tab")
+    picture("export")
+    v.key("space")
+    v.until(lambda: v.report().get("lesson") == "export-video" and v.report()["card"], "the lesson of the category", 60)
+    v.key("alt+F4")
+    v.until(lambda: not v.child(app) and not v.sessions(), "closed")
+    v.check("camera\\finished=true" in settings.read_text() and "saving\\step=4" in settings.read_text(), "progress is kept")
     v.quit_app(app, window)
 
 

@@ -47,9 +47,9 @@ public:
     // For lessons, which point at keys and begin from an example.
     int selectedTrack()const{return track;}
     int selectedKey()const{return currentKey()?key:-1;}
-    void showLesson(bool open,int key);
+    void showLesson(bool open,bool ofScene,int track,int key);
     QWidget *keys()const;
-    QRect keyArea(int key)const;      // of the first track
+    QRect keyArea(int track,int key)const; // track -1: the last one
     QRect momentArea(double time)const;
 private:
     Host host;View view;AnimationSettings shown;std::optional<AnimationSettings> draft;

@@ -16,6 +16,12 @@ struct LessonState {
     double moment=0;             // in the selected scene, in milliseconds
     int shownScene=0;            // the one that the preview shows
     int plays=0,undos=0,redos=0; // how often, since the window opened
+    int copies=0,exports=0,stopped=0; // recovery copies made, exports finished and not finished
+    enum class File { None,Unsaved,Saved } file=File::None; // None: as it was opened
+    bool undoable=false,redoable=false,blending=false; // blending: two scenes play at this moment
+    // Only for examples of the designer: what Undo can go back to, and
+    // whether this is where one Undo led.
+    QVector<NativeProject> earlier;bool undone=false;
     bool sameArt(const LessonState &o)const;
 };
 // What happened since a step began and cannot be seen in the state itself.
@@ -55,4 +61,7 @@ struct LessonProgress {
     static bool automatic(); // goes on by itself after a finished step
     static void setAutomatic(bool on);
 };
+// The lessons of one area ("" for all) that hold every word that is looked for.
+QVector<const Lesson*> findLessons(const QString &words,const QString &area={});
+QStringList lessonAreas(); // in the order of the lessons
 int lessonTest();

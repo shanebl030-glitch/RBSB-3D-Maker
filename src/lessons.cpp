@@ -1,6 +1,9 @@
 #include "lessons.h"
 #include "learning_centre.h"
+#include <QComboBox>
 #include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
 #include "practice.h"
 #include <QDebug>
 #include <QFile>
@@ -63,6 +66,25 @@ bool partColour(const S &a,const S &b,int i){
     for(const auto &r:b.art.geometry.runs)if(r.part.colours[size_t(i)].isValid()&&!runs(a,[&](const auto &q){return q.part.colours[size_t(i)]==r.part.colours[size_t(i)];},false))return true;
     return false;
 }
+// The keyframes of the selected layer, or of the scene.
+const QVector<TimelineTrack> &tracks(const S &s,bool ofScene){
+    static const QVector<TimelineTrack> none;const AnimationSettings *a=nullptr;
+    if(ofScene)a=&scene(s).environment.animation;else if(const auto *l=subject(s,s))a=&l->art.animation;
+    return a&&a->mode==MotionMode::Timeline?a->tracks:none;
+}
+bool changedKey(const TimelineKey &a,const TimelineKey &b){return changedPose(a,b)||a.intensity!=b.intensity||a.perspective!=b.perspective||a.colour!=b.colour;}
+// A key of a track for which `of` holds was changed, and no key or track added.
+bool trackEdited(const S &a,const S &b,bool ofScene,const std::function<bool(const TimelineTrack&,int)> &of){
+    const auto &x=tracks(a,ofScene),&y=tracks(b,ofScene);if(x.size()!=y.size())return false;
+    for(int t=0;t<x.size();++t){
+        if(x[t].target!=y[t].target||x[t].index!=y[t].index||x[t].keys.size()!=y[t].keys.size()||!of(y[t],t))continue;
+        for(int k=0;k<x[t].keys.size();++k)if(changedKey(x[t].keys[k],y[t].keys[k]))return true;
+    }
+    return false;
+}
+int lights(const S &s){const auto &t=tracks(s,true);return int(std::count_if(t.cbegin(),t.cend(),[](const auto &x){return x.target==TrackTarget::Light;}));}
+bool sameScenes(const S &a,const S &b){return a.production.scenes.size()==b.production.scenes.size();}
+int cameraBy(const S &a,const S &b){const auto x=scene(a).environment.angles,y=scene(b).environment.angles;return qRound(std::max({apart(x.x(),y.x()),apart(x.y(),y.y()),apart(x.z(),y.z())}));}
 int lastScene(const S &s){return int(s.production.scenes.size())-1;}
 bool otherLayer(const S &a,const S &b){return b.scene!=a.scene||b.layer!=a.layer;}
 }
@@ -89,6 +111,15 @@ const QMap<QString,LessonRule> &lessonRules(){
         {"undoRedo",[](const S &a,const S &b,const M &m){return m.undone&&m.redone&&a.sameArt(b);}},
         {"undoneOnly",[](const S &a,const S &b,const M &m){return m.undone&&!a.sameArt(b);}},
         {"changedInstead",[](const S &a,const S &b,const M &m){return !m.undone&&!a.sameArt(b);}},
+        // Saving, Undo and recovery
+        {"saved",[](const S &a,const S &b,const M&){return a.file!=S::File::Saved&&b.file==S::File::Saved;}},
+        {"undoneNow",[](const S &a,const S &b,const M&){return b.undos>a.undos&&!a.sameArt(b);}},
+        {"redoneNow",[](const S &a,const S &b,const M&){return b.redos>a.redos&&!a.sameArt(b);}},
+        {"redoGone",[](const S &a,const S &b,const M&){return !b.redoable&&b.redos==a.redos;}},
+        {"unsavedChange",[](const S &a,const S &b,const M&){return b.file==S::File::Unsaved&&!a.sameArt(b);}},
+        {"savedChange",[](const S &a,const S &b,const M&){return b.file==S::File::Saved&&!a.sameArt(b);}},
+        {"copyMade",[](const S &a,const S &b,const M&){return b.copies>a.copies;}},
+        {"nothingUnsaved",[](const S&,const S &b,const M&){return b.file!=S::File::Unsaved;}},
         // Your first production
         {"playedStopped",[](const S&,const S &b,const M &m){return m.played&&!b.playing;}},
         {"stillPlaying",[](const S&,const S &b,const M &m){return m.played&&b.playing;}},
@@ -145,6 +176,43 @@ const QMap<QString,LessonRule> &lessonRules(){
         {"lastOrNoKey",[](const S&,const S &b,const M&){return b.key<0||b.key+1>=keys(b).size();}},
         {"playedThrough",[](const S&,const S&,const M &m){return m.second;}},
         {"playedShort",[](const S&,const S &b,const M &m){return m.played&&!m.second&&!b.playing;}},
+        // Timing and transitions
+        {"firstScene",[](const S&,const S &b,const M&){return b.scene==0;}},
+        {"notFirstScene",[](const S&,const S &b,const M&){return b.scene!=0;}},
+        {"firstLengthChanged",[](const S &a,const S &b,const M&){return sameScenes(a,b)&&std::abs(a.production.scenes[0].durationMs-b.production.scenes[0].durationMs)>=100;}},
+        {"lengthInstead",[](const S &a,const S &b,const M&){return sameScenes(a,b)&&a.production.scenes[0].durationMs!=b.production.scenes[0].durationMs;}},
+        {"otherLengthChanged",[](const S &a,const S &b,const M&){if(!sameScenes(a,b))return false;for(int i=1;i<a.production.scenes.size();++i)if(a.production.scenes[i].durationMs!=b.production.scenes[i].durationMs)return true;return false;}},
+        {"overlapChanged",[](const S &a,const S &b,const M&){const auto &x=a.production.scenes[0],&y=b.production.scenes[0];return y.transition!=SceneTransition::Cut&&y.transitionMs>0&&std::abs(x.transitionMs-y.transitionMs)>=100;}},
+        {"noTransition",[](const S&,const S &b,const M&){return b.production.scenes[0].transition==SceneTransition::Cut;}},
+        {"inTransition",[](const S&,const S &b,const M&){return b.blending;}},
+        {"pastTransition",[](const S&,const S &b,const M&){return !b.blending&&b.shownScene>0;}},
+        {"beforeTransition",[](const S&,const S &b,const M&){return !b.blending&&b.shownScene==0&&b.moment>100;}},
+        // Smoother movement
+        {"sceneChosen",[](const S&,const S &b,const M&){return b.ofScene;}},
+        {"trackAdded",[](const S &a,const S &b,const M&){return tracks(b,false).size()>tracks(a,false).size();}},
+        {"trackChanged",[](const S &a,const S &b,const M&){return trackEdited(a,b,false,[](const auto&,int t){return t>0;});}},
+        {"firstTrackChanged",[](const S &a,const S &b,const M&){return trackEdited(a,b,false,[](const auto&,int t){return t==0;});}},
+        {"layerMovedAll",[](const S &a,const S &b,const M&){const auto *was=subject(a,a),*is=subject(a,b);return was&&is&&furthest(was->transform,is->transform)>0;}},
+        {"newKeyLost",[](const S&,const S &b,const M&){return b.track==0||b.key!=0;}},
+        // Camera and lights
+        {"cameraTurned",[](const S &a,const S &b,const M&){return cameraBy(a,b)>=Changed;}},
+        {"cameraTurnedLittle",[](const S &a,const S &b,const M&){return cameraBy(a,b)>0&&cameraBy(a,b)<Changed;}},
+        {"effectChanged",[](const S &a,const S &b,const M&){const auto &x=scene(a).environment.lighting,&y=scene(b).environment.lighting;
+            return x.shadows.enabled!=y.shadows.enabled||x.reflection.enabled!=y.reflection.enabled||x.occlusion.enabled!=y.occlusion.enabled;}},
+        {"sceneChosenNow",[](const S&,const S &b,const M&){return b.panel&&b.ofScene;}},
+        {"layerChosen",[](const S&,const S &b,const M&){return !b.ofScene;}},
+        {"cameraKeysStarted",[](const S&,const S &b,const M&){return !tracks(b,true).isEmpty()&&tracks(b,true).first().keys.size()>=2;}},
+        {"firstSceneKey",[](const S&,const S &b,const M&){return b.panel&&b.ofScene&&b.track==0&&b.key==0&&!tracks(b,true).isEmpty();}},
+        {"noKey",[](const S&,const S &b,const M&){return b.key<0;}},
+        {"cameraMoved",[](const S &a,const S &b,const M&){return trackEdited(a,b,true,[](const auto &t,int){return t.target==TrackTarget::Camera;});}},
+        {"lightAdded",[](const S &a,const S &b,const M&){return lights(b)>lights(a);}},
+        {"otherTrackAdded",[](const S &a,const S &b,const M&){return tracks(b,true).size()>tracks(a,true).size()&&lights(b)==lights(a);}},
+        {"lightChanged",[](const S &a,const S &b,const M&){return trackEdited(a,b,true,[](const auto &t,int){return t.target==TrackTarget::Light;});}},
+        // Export a video
+        {"fpsChanged",[](const S &a,const S &b,const M&){return a.production.fps!=b.production.fps;}},
+        {"productionChanged",[](const S &a,const S &b,const M&){return productionState(a.production)!=productionState(b.production);}},
+        {"exported",[](const S &a,const S &b,const M&){return b.exports>a.exports;}},
+        {"exportStopped",[](const S &a,const S &b,const M&){return b.stopped>a.stopped;}},
     };
     return rules;
 }
@@ -165,6 +233,8 @@ ProductionLayer subtitle(const NativeProject &plain,const QString &words){ // as
 AnimationSettings twoKeys(){
     AnimationSettings a;timelineConversion(AnimationSettings{},false,a);a.durationMs=3000;a.fps=30;a.loop=false;return a;
 }
+TimelineTrack newTrack(TrackTarget target){TimelineTrack t;t.target=target;TimelineKey first,last;last.pose.time=1000;t.keys={first,last};return t;} // as + Track makes it
+ProductionScene ending(const NativeProject &plain){auto s=newProductionScene(plain,"Ending");s.durationMs=3000;s.layers.append(layerOf(plain,"Text","THE END"));return s;}
 ProductionScene opening(const NativeProject &plain,bool moving){
     auto s=newProductionScene(plain,"Opening");s.durationMs=3000;auto title=layerOf(plain,"Main title","MY SHOW");
     title.art.look.front=QColor("#ffb02e");title.art.look.sides=QColor("#8a5a10");title.art.look.bevel=QColor("#ffd27d");title.transform.y=12;
@@ -183,12 +253,51 @@ LessonState lessonStart(const Lesson &lesson,int step,const NativeProject &plain
         if(step>5)s.art.angles={18,32,0};
         return s;
     }
-    s.production.scenes.reserve(2);s.production.scenes.append(opening(plain,lesson.id=="first-production"));auto &first=s.production.scenes[0];
+    if(lesson.id=="saving"){
+        setProductionText(s.art,"RBSB");const auto old=s.art;
+        if(step==0)return s;
+        setProductionText(s.art,"HELLO");s.earlier={old};s.undoable=true;s.file=step>1?LessonState::File::Saved:LessonState::File::Unsaved;
+        if(step==3){s.art=old;s.file=LessonState::File::Unsaved;s.undone=s.redoable=true;s.undoable=false;}
+        if(step>2)s.undos=1;
+        if(step>3)s.redos=1;
+        if(step>4){setProductionText(s.art,"HELLO AGAIN");s.file=step>7?LessonState::File::Saved:LessonState::File::Unsaved;}
+        if(step>5)s.copies=1;
+        return s;
+    }
+    s.production.scenes.reserve(2);s.production.scenes.append(opening(plain,lesson.id=="first-production"||lesson.id=="timing"||lesson.id=="export-video"));auto &first=s.production.scenes[0];
     if(lesson.id=="first-production"){
         if(step>2){first.layers.append(subtitle(plain,step>3?"Season one":"New text"));s.layer=1;}
         if(step>4)first.layers[1].transform.y=-38;
         if(step>5){auto second=newProductionScene(plain,"Scene 2");second.layers.append(layerOf(plain,"Text","THE END"));s.production.scenes.append(second);s.scene=1;s.layer=0;}
         if(step>6){first.transition=SceneTransition::Crossfade;first.transitionMs=500;s.scene=0;s.layer=0;}
+    }else if(lesson.id=="timing"){
+        s.production.scenes.append(ending(plain));if(step==0)s.scene=1;
+        if(step>1)first.durationMs=2000;
+        if(step>2){first.transition=SceneTransition::FadeThroughBlack;first.transitionMs=500;}
+        if(step>3)first.transitionMs=1000;
+        if(step==5){s.moment=1500;s.blending=true;s.shownScene=1;}
+    }else if(lesson.id=="smoother"){
+        s.panel=true;auto &a=first.layers[0].art.animation;a=twoKeys();a.tracks[0].keys[0].pose.ry=-80;
+        if(step>1)s.key=0;
+        if(step>2)a.tracks[0].keys[0].easing=TrackEase::EaseOut;
+        if(step>3){a.tracks.append(newTrack(TrackTarget::Word));s.track=1;}
+        if(step>4)a.tracks[1].keys[0].pose.y=60;
+    }else if(lesson.id=="camera"){
+        auto &e=first.environment;auto &a=e.animation;
+        if(step>0)e.angles={e.angles.x(),25,e.angles.z()};
+        if(step>1)e.lighting.reflection.enabled=!e.lighting.reflection.enabled;
+        if(step>2)s.panel=s.ofScene=true;
+        if(step>3){a=twoKeys();a.tracks[0].target=TrackTarget::Camera;}
+        if(step>4)s.key=0;
+        if(step>5)a.tracks[0].keys[0].pose.zoom=50;
+        if(step>6){a.tracks.append(newTrack(TrackTarget::Light));s.track=1;}
+        if(step>7)a.tracks[1].keys[0].intensity=0;
+    }else if(lesson.id=="export-video"){
+        auto second=ending(plain);second.durationMs=1500;first.durationMs=1500;first.layers[0].art.animation.durationMs=1500;
+        first.transition=SceneTransition::Crossfade;first.transitionMs=500;s.production.scenes.append(second);
+        if(step>0)s.production.fps=24;
+        s.file=step>2?LessonState::File::Saved:step>0?LessonState::File::Unsaved:LessonState::File::None;
+        if(step>4)s.exports=1;
     }else{
         s.panel=step>0;auto &a=first.layers[0].art.animation;
         if(step>1)a=twoKeys();
@@ -222,6 +331,17 @@ const QVector<Lesson> &lessons(){
         return result;
     }();
     return all;
+}
+QStringList lessonAreas(){QStringList all;for(const auto &l:lessons())if(!all.contains(l.area))all+=l.area;return all;}
+QVector<const Lesson*> findLessons(const QString &words,const QString &area){
+    QVector<const Lesson*> found;const auto wanted=words.simplified().split(' ',Qt::SkipEmptyParts);
+    for(const auto &l:lessons()){
+        if(!area.isEmpty()&&l.area!=area)continue;
+        auto text=l.title+' '+l.area+' '+l.summary;for(const auto &p:l.steps)text+=' '+p.title+' '+p.text;
+        text.remove('*');
+        if(std::all_of(wanted.cbegin(),wanted.cend(),[&](const auto &w){return text.contains(w,Qt::CaseInsensitive);}))found.append(&l);
+    }
+    return found;
 }
 const Lesson *findLesson(const QString &id){for(const auto &l:lessons())if(l.id==id)return &l;return nullptr;}
 
@@ -257,7 +377,7 @@ int lessonTest(){
     QTemporaryDir temp;qputenv("XDG_CONFIG_HOME",QFile::encodeName(temp.path()));QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,temp.path());
     QFile help(":/help/topics.json");if(!help.open(QIODevice::ReadOnly))return fail("help topics");
     QStringList topics;for(const auto &v:QJsonDocument::fromJson(help.readAll()).array())topics+=v.toObject().value("id").toString();
-    if(lessons().size()!=3)return fail("lessons missing");
+    if(lessons().size()!=8)return fail("lessons missing");
     const auto &rules=lessonRules();QStringList ids,usedRules;NativeProject plain;setProductionText(plain,"RBSB");
     for(const auto &l:lessons()){
         if(l.id.isEmpty()||ids.contains(l.id)||l.title.isEmpty()||l.area.isEmpty()||l.summary.isEmpty()||l.minutes<1||l.steps.isEmpty()||!topics.contains(l.help))return fail("lesson "+l.id);
@@ -291,6 +411,7 @@ int lessonTest(){
         qCritical()<<"no hint:"<<p.id<<hint;return false;
     };
     const auto layers=[](LessonState &s)->QVector<ProductionLayer>&{return s.production.scenes[s.scene].layers;};
+    using File=LessonState::File;
     const auto track=[](LessonState &s)->QVector<TimelineKey>&{return s.production.scenes[0].layers[0].art.animation.tracks[0].keys;};
     const bool good=
         wrong("first-text",0,"textEmpty",[](auto &s,auto&){setProductionText(s.art,"  ");})&&
@@ -331,7 +452,57 @@ int lessonTest(){
         wrong("first-keyframes",6,"endKeyMoved",[&](auto &s,auto&){track(s)[2].pose.time=900;})&&
         wrong("first-keyframes",7,"easeOnLast",[&](auto &s,auto&){s.key=2;track(s)[2].easing=TrackEase::Smooth;})&&
         wrong("first-keyframes",7,"lastOrNoKey",[](auto &s,auto&){s.key=-1;})&&
-        wrong("first-keyframes",8,"playedShort",[](auto&,auto &m){m.played=true;});
+        wrong("first-keyframes",8,"playedShort",[](auto&,auto &m){m.played=true;})&&
+        wrong("saving",0,"textEmpty",[](auto &s,auto&){setProductionText(s.art," ");})&&
+        wrong("saving",1,"changedInstead",[](auto &s,auto&){setProductionText(s.art,"MORE");})&&
+        wrong("saving",2,"undoRedo",[](auto &s,auto &m){++s.undos;++s.redos;m.undone=m.redone=true;})&&
+        wrong("saving",2,"changedInstead",[](auto &s,auto&){setProductionText(s.art,"MORE");s.file=File::Unsaved;})&&
+        wrong("saving",3,"redoGone",[](auto &s,auto&){setProductionText(s.art,"MORE");s.redoable=false;})&&
+        wrong("saving",4,"savedChange",[](auto &s,auto&){setProductionText(s.art,"MORE");s.file=File::Saved;})&&
+        wrong("saving",5,"nothingUnsaved",[](auto &s,auto&){s.file=File::Saved;})&&
+        wrong("saving",7,"changedInstead",[](auto &s,auto&){setProductionText(s.art,"MORE");})&&
+        wrong("timing",1,"otherLengthChanged",[](auto &s,auto&){s.scene=1;s.production.scenes[1].durationMs=2000;})&&
+        wrong("timing",1,"notFirstScene",[](auto &s,auto&){s.scene=1;})&&
+        wrong("timing",2,"transitionOnLast",[](auto &s,auto&){s.scene=1;s.production.scenes[1].transition=SceneTransition::Crossfade;s.production.scenes[1].transitionMs=500;})&&
+        wrong("timing",2,"notFirstScene",[](auto &s,auto&){s.scene=1;})&&
+        wrong("timing",3,"noTransition",[](auto &s,auto&){s.production.scenes[0].transition=SceneTransition::Cut;s.production.scenes[0].transitionMs=1500;})&&
+        wrong("timing",3,"lengthInstead",[](auto &s,auto&){s.production.scenes[0].durationMs=1000;})&&
+        wrong("timing",3,"notFirstScene",[](auto &s,auto&){s.scene=1;s.production.scenes[1].transitionMs=900;})&&
+        wrong("timing",4,"pastTransition",[](auto &s,auto&){s.shownScene=1;s.moment=1800;})&&
+        wrong("timing",4,"beforeTransition",[](auto &s,auto&){s.moment=600;})&&
+        wrong("timing",5,"playedLate",[](auto &s,auto &m){s.playing=m.played=true;s.shownScene=1;})&&
+        wrong("timing",5,"stoppedEarly",[](auto &s,auto &m){s.shownScene=0;m.played=m.first=true;})&&
+        wrong("smoother",0,"playedShort",[](auto&,auto &m){m.played=true;})&&
+        wrong("smoother",1,"panelClosed",[](auto &s,auto&){s.panel=false;})&&
+        wrong("smoother",1,"sceneChosen",[](auto &s,auto&){s.ofScene=true;s.key=0;})&&
+        wrong("smoother",1,"wrongKey",[](auto &s,auto&){s.key=1;})&&
+        wrong("smoother",2,"easeOnLast",[&](auto &s,auto&){s.key=1;track(s)[1].easing=TrackEase::EaseOut;})&&
+        wrong("smoother",2,"lastOrNoKey",[](auto &s,auto&){s.key=1;})&&
+        wrong("smoother",3,"sceneKeys",[](auto &s,auto&){s.ofScene=true;s.production.scenes[0].environment.animation=twoKeys();})&&
+        wrong("smoother",3,"sceneChosen",[](auto &s,auto&){s.ofScene=true;})&&
+        wrong("smoother",4,"firstTrackChanged",[&](auto &s,auto&){s.track=0;track(s)[0].pose.y=60;})&&
+        wrong("smoother",4,"layerMovedAll",[&](auto &s,auto&){layers(s)[0].transform.y=60;})&&
+        wrong("smoother",4,"newKeyLost",[](auto &s,auto&){s.key=1;})&&
+        wrong("smoother",5,"playedShort",[](auto&,auto &m){m.played=true;})&&
+        wrong("camera",0,"cameraTurnedLittle",[](auto &s,auto&){auto &a=s.production.scenes[0].environment.angles;a.setY(a.y()+2);})&&
+        wrong("camera",0,"layerTurned",[&](auto &s,auto&){layers(s)[0].transform.ry=25;})&&
+        wrong("camera",3,"keysStarted",[&](auto &s,auto&){s.ofScene=false;layers(s)[0].art.animation=twoKeys();})&&
+        wrong("camera",3,"panelClosed",[](auto &s,auto&){s.panel=false;})&&
+        wrong("camera",3,"layerChosen",[](auto &s,auto&){s.ofScene=false;})&&
+        wrong("camera",4,"layerChosen",[](auto &s,auto&){s.ofScene=false;s.key=0;})&&
+        wrong("camera",4,"wrongKey",[](auto &s,auto&){s.key=1;})&&
+        wrong("camera",5,"layerSized",[&](auto &s,auto&){layers(s)[0].transform.width=50;})&&
+        wrong("camera",5,"layerChosen",[](auto &s,auto&){s.ofScene=false;})&&
+        wrong("camera",5,"noKey",[](auto &s,auto&){s.key=-1;})&&
+        wrong("camera",6,"otherTrackAdded",[](auto &s,auto&){s.production.scenes[0].environment.animation.tracks.append(newTrack(TrackTarget::Artwork));})&&
+        wrong("camera",6,"layerChosen",[](auto &s,auto&){s.ofScene=false;})&&
+        wrong("camera",7,"cameraMoved",[](auto &s,auto&){s.track=0;s.production.scenes[0].environment.animation.tracks[0].keys[0].pose.zoom=70;})&&
+        wrong("camera",7,"newKeyLost",[](auto &s,auto&){s.track=0;})&&
+        wrong("camera",8,"playedShort",[](auto&,auto &m){m.played=true;})&&
+        wrong("export-video",1,"playedLate",[](auto &s,auto &m){s.playing=m.played=true;s.shownScene=1;})&&
+        wrong("export-video",1,"stoppedEarly",[](auto&,auto &m){m.played=m.first=true;})&&
+        wrong("export-video",2,"productionChanged",[](auto &s,auto&){s.production.fps=60;})&&
+        wrong("export-video",4,"exportStopped",[](auto &s,auto&){++s.stopped;});
     if(!good)return fail("wrong actions");
     // Undoing what finished a step takes that back: it is only the state.
     // Progress: kept, checked when read, and never written by the practice window.
@@ -353,6 +524,25 @@ int lessonTest(){
             if(state(open)!=wanted||state(later)!=wanted||!later.findChild<QLabel*>("learningCount")->text().startsWith("1 of"))return fail("no tick in the Learning Centre: "+state(later));
         }
         LessonProgress::recordStep(id,2,false);LearningCentre again(nullptr,&session,[]{});if(!state(again).startsWith("✓ Completed"))return fail("the tick is lost when the lesson is repeated");
+    }
+    // Categories and search: every word must be found, in any order, and what is
+    // hidden keeps its progress.
+    {
+        for(const auto &[words,wanted]:QVector<QPair<QString,QString>>{{"camera","camera"},{"  LIGHT   intensity ","camera"},{"mp4","export-video"},{"saved star","saving"},{"Bevel","first-text"},{"word track","smoother"}}){
+            const auto found=findLessons(words);if(found.size()!=1||found[0]->id!=wanted)return fail(QString("search for %1: %2").arg(words).arg(found.size()));
+        }
+        if(findLessons("").size()!=lessons().size()||!findLessons("camera mp4").isEmpty()||!findLessons(".*").isEmpty()||!findLessons("camera","Export").isEmpty())return fail("search");
+        if(lessonAreas()!=QStringList{"Start here","Production Studio","Export"}||findLessons("","Start here").size()!=2||findLessons("","Export").size()!=1)return fail("categories");
+        Practice::Session session;LearningCentre c(nullptr,&session,[]{});auto *search=c.findChild<QLineEdit*>("learningSearch");auto *category=c.findChild<QComboBox*>("learningCategory");auto *none=c.findChild<QWidget*>("learningNone");
+        const auto shown=[&]{QStringList all;for(const auto &l:lessons())if(!c.findChild<QWidget*>("lessonRow-"+l.id)->isHidden())all+=l.id;return all;};
+        const auto headings=[&]{int n=0;for(int i=0;i<lessonAreas().size();++i)n+=!c.findChild<QWidget*>(QString("lessonArea-%1").arg(i))->isHidden();return n;};
+        if(shown().size()!=lessons().size()||headings()!=3||!none->isHidden()||category->count()!=4)return fail("the whole list");
+        search->setText("camera");if(shown()!=QStringList{"camera"}||headings()!=1)return fail("searching in the Learning Centre");
+        category->setCurrentText("Export");if(!shown().isEmpty()||headings()||none->isHidden())return fail("nothing found");
+        LessonProgress::recordFinished("camera",false);emit session.changed();if(!shown().isEmpty())return fail("progress shows what was hidden");
+        c.findChild<QPushButton*>("learningShowAll")->click();if(shown().size()!=lessons().size()||category->currentIndex()||!none->isHidden())return fail("Show all lessons");
+        if(!c.findChild<QLabel*>("lessonState-camera")->text().startsWith("✓")||!c.findChild<QLabel*>("lessonArea-1")->text().contains("1 of 5"))return fail("progress of a category");
+        category->setCurrentText("Start here");if(shown()!=QStringList{"first-text","saving"})return fail("one category");
     }
     LessonProgress::setOffered();if(!LessonProgress::offered())return fail("offer not remembered");
     if(!LessonProgress::automatic())return fail("lessons do not go on by themselves at first");

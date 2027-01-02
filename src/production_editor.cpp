@@ -550,7 +550,7 @@ class Studio final:public QDialog {
     }
     void exportMovie(){
         stop();if(!finishSaving())return;
-        refreshTimer.stop();settleTimer.stop();AnimationExportDialog d(this,productionExportSettings(model));if(d.exec()!=Accepted)return;
+        refreshTimer.stop();settleTimer.stop();AnimationExportDialog d(this,productionExportSettings(model));if(d.exec()!=Accepted){++exportsStopped;return;}
         auto o=d.options();QString target;
         if(o.format==AnimationFormat::PNGSequence){
             auto folder=Practice::active()?QDir::currentPath():QFileDialog::getExistingDirectory(this,"Choose parent folder",QDir::homePath());if(folder.isEmpty())return;
@@ -560,24 +560,46 @@ class Studio final:public QDialog {
             QFileDialog d(this,"Save production animation",QDir::homePath(),animationFormatFilter(o.format));d.setAcceptMode(QFileDialog::AcceptSave);d.setDefaultSuffix(animationExtension(o.format));
             d.selectFile("RBSB-production."+animationExtension(o.format));if(!Practice::active()&&d.exec()!=Accepted)return;target=Practice::active()?Practice::workFile("RBSB-production."+animationExtension(o.format)):d.selectedFiles().value(0);
         }
+        if(!runExport(target,o))return;
+        QMessageBox::information(this,"Export complete",Practice::active()?"Production exported successfully.\n\nThis was practice, so the file is deleted when the practice window closes.":"Production exported successfully.");
+    }
+    // With its progress window. Says what went wrong, but not that it worked.
+    bool runExport(const QString &target,const AnimationExportOptions &o){
         exporting=true;QProgressDialog progress("Rendering production…","Cancel",0,productionFrameCount(model),this);progress.setWindowModality(Qt::ApplicationModal);progress.setMinimumDuration(0);progress.setAutoClose(false);progress.show();
         QString error;const bool ok=exportTo(target,o,error,[&](int i,int n,const QString &message){progress.setLabelText(QString("%1\n%2 / %3").arg(message).arg(i).arg(n));progress.setValue(i);QApplication::processEvents();return !progress.wasCanceled();});
-        progress.close();exporting=false;if(!ok&&error!="Export cancelled.")warn(error);else if(ok)QMessageBox::information(this,"Export complete","Production exported successfully.");queuePreview();
+        progress.close();exporting=false;++(ok?exports:exportsStopped);queuePreview();
+        if(!ok&&error!="Export cancelled.")warn(error);
+        return ok;
     }
 public:
     std::function<void(QWidget*)> learn;
+    LessonState::File fileNow=LessonState::File::None;int exports=0,exportsStopped=0;
+    // Saves a lesson's example in the practice folder, at once.
+    void keepExample(){
+        const auto file=Practice::workFile("Production.rbsbshow");QString error;
+        if(!Practice::active()||!saveProduction(file,model,error)){warn("The example could not be saved. "+error);return;}
+        path=file;savedState=productionState(model);unsaved=false;showTitle();
+    }
     LessonSurface lessonSurface(){
         LessonSurface s;s.window=this;
         s.state=[this]{
             LessonState now;now.art=initial;now.production=model;now.scene=selectedScene;now.layer=selectedLayer;now.track=keyframes->selectedTrack();now.key=keyframes->selectedKey();
             now.panel=keyframes->opened();now.ofScene=keyframes->ofScene();now.playing=playing;now.shownScene=held?selectedScene:productionSceneAt(model,frame);
-            now.moment=held?momentShown():productionTimeIn(model,now.shownScene,frame);now.plays=plays;now.undos=undos;now.redos=redos;return now;
+            now.moment=held?momentShown():productionTimeIn(model,now.shownScene,frame);now.plays=plays;now.undos=undos;now.redos=redos;
+            if(!playing)fileNow=dirty()?LessonState::File::Unsaved:path.isEmpty()?LessonState::File::None:LessonState::File::Saved; // cannot change while it plays
+            now.file=fileNow;now.exports=exports;now.stopped=exportsStopped;now.undoable=!undoStack.isEmpty();now.redoable=!redoStack.isEmpty();now.blending=productionPosition(model,frame).second>=0;return now;
         };
         s.load=[this](const LessonState &before,const LessonState &now){
-            replaceModel(before.production,{});
+            replaceModel(before.production,{});if(before.file==LessonState::File::Saved)keepExample();
             if(productionState(before.production)!=productionState(now.production))change([&]{model=now.production;});
-            selectedScene=now.scene;selectedLayer=now.layer;endGesture();sync();keyframes->showLesson(now.panel,now.key);
+            if(now.file==LessonState::File::Unsaved){unsaved=true;showTitle();}
+            if(now.file==LessonState::File::Saved&&dirty()){unsaved=false;keepExample();}
+            else if(now.file==LessonState::File::Saved&&path.isEmpty())keepExample();
+            selectedScene=now.scene;selectedLayer=now.layer;endGesture();sync();keyframes->showLesson(now.panel,now.ofScene,now.track,now.key);
             if(now.moment>0)place(now.moment);else{pause();held=false;frame=productionSceneFrame(model,selectedScene);if(!selectedScene)frame=0;sync();}
+            if(now.exports>before.exports){ // Do it for me: small and quick, as the step says
+                AnimationExportOptions o;o.raster.size={854,480};o.raster.meshQuality=int(MeshQuality::Preview);o.raster.antialias=true;o.raster.fit=true;runExport(Practice::workFile("RBSB-production.mp4"),o);
+            }
         };
         s.act=[this](const QString &action){
             if(action=="undo")history(true);
@@ -587,7 +609,8 @@ public:
         };
         s.find=[this](const QString &name)->std::pair<QWidget*,QRect>{
             const int n=name.section(':',1).toInt();
-            if(name.startsWith("key:"))return {keyframes->opened()?keyframes->keys():nullptr,keyframes->keyArea(n)};
+            if(name.startsWith("key:"))return {keyframes->opened()?keyframes->keys():nullptr,keyframes->keyArea(0,n)};
+            if(name.startsWith("lastkey:"))return {keyframes->opened()?keyframes->keys():nullptr,keyframes->keyArea(-1,n)};
             if(name.startsWith("ruler:"))return {keyframes->opened()?keyframes->keys():nullptr,keyframes->momentArea(n)};
             QListWidget *list=name.startsWith("scene:")?static_cast<QListWidget*>(scenes):name.startsWith("layer:")?static_cast<QListWidget*>(layers):nullptr;
             if(list){auto *item=list->item(name=="layer:new"?list->count()-1:n);return {item?list->viewport():nullptr,item?list->visualItemRect(item):QRect()};}
@@ -662,13 +685,14 @@ public:
 
         sceneSection=section("Scene","Scene",true);auto *sf=form(sceneSection->contents());
         sceneName=new QLineEdit;sceneName->setObjectName("sceneName");sceneName->setMaxLength(128);sf->addRow("Name",sceneName);duration=spin(sf,"Length",250,60000," ms");duration->setObjectName("sceneDuration");duration->setSingleStep(250);
-        transition=new QComboBox;transition->setObjectName("sceneTransition");transition->addItems({"Cut","Crossfade","Fade through black","Slide left"});sf->addRow("To next scene",transition);transitionDuration=spin(sf,"Overlap",0,30000," ms");transitionDuration->setSingleStep(250);
+        transition=new QComboBox;transition->setObjectName("sceneTransition");transition->addItems({"Cut","Crossfade","Fade through black","Slide left"});sf->addRow("To next scene",transition);transitionDuration=spin(sf,"Overlap",0,30000," ms");transitionDuration->setObjectName("sceneOverlap");transitionDuration->setSingleStep(250);
         auto *sceneMotion=new QHBoxLayout;sf->addRow(sceneMotion);button("Motion…",sceneMotion,[&]{motion(true,false);},"sceneMotion");button("Timeline…",sceneMotion,[&]{motion(true,true);},"sceneTimeline");
         auto *cf=form(section("Camera","Camera",false)->contents());
         for(int i=0;i<3;++i)camera[size_t(i)]=spin(cf,QString("Camera %1").arg(QChar(ushort('X'+i))),-180,180,"°");
-        zoom=spin(cf,"Stage zoom",30,400,"%");
+        for(int i=0;i<3;++i)camera[size_t(i)]->setObjectName(QString("cameraAngle%1").arg(i));
+        zoom=spin(cf,"Stage zoom",30,400,"%");zoom->setObjectName("cameraZoom");
         auto *ef=form(section("Effects","Shadows and effects",false)->contents());
-        shadows=new QCheckBox("Cast shadows");reflection=new QCheckBox("Floor reflection");ao=new QCheckBox("Ambient occlusion");ef->addRow(shadows);ef->addRow(reflection);ef->addRow(ao);
+        shadows=new QCheckBox("Cast shadows");reflection=new QCheckBox("Floor reflection");ao=new QCheckBox("Ambient occlusion");shadows->setObjectName("castShadows");reflection->setObjectName("floorReflection");ao->setObjectName("ambientOcclusion");ef->addRow(shadows);ef->addRow(reflection);ef->addRow(ao);
         auto *pf=form(section("Production","Production",false)->contents());fps=spin(pf,"Frames per second",1,60);fps->setObjectName("productionFps");
         rightLayout->addStretch();split->setStretchFactor(0,0);split->setStretchFactor(1,1);split->setStretchFactor(2,0);
         auto *transport=new QHBoxLayout;root->addLayout(transport);button("Restart",transport,[&]{pause();frame=0;scrub->setValue(0);follow();queuePreview();},"productionRestart");
