@@ -247,6 +247,13 @@ def files(v):
         print(f"{lesson}: {inside} changes to files, all inside the practice folder", flush=True)
 
 
+def ended(pid):
+    try:
+        return "State:\tZ" in Path(f"/proc/{pid}/status").read_text()
+    except (FileNotFoundError, ProcessLookupError):  # it may go while this reads
+        return True
+
+
 def trouble(v):
     """Failed starts, old folders, crashes and a second start."""
     parent = v.home / ".cache/rbsb-3d-maker/practice"
@@ -293,7 +300,7 @@ def trouble(v):
     # It must end with the main window, also when that one is killed.
     app.kill()
     app.wait()
-    v.until(lambda: not Path(f"/proc/{pid}").exists() or "State:\tZ" in Path(f"/proc/{pid}/status").read_text(), "the practice window ends with the main window")
+    v.until(lambda: ended(pid), "the practice window ends with the main window")
     left = v.sessions()
     v.check(left, "the folder is left for the next start")
     print("Main window killed: the practice window ended too", flush=True)
