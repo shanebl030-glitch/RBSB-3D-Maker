@@ -55,9 +55,9 @@ private:
     const Lesson lesson;LessonSurface surface;NativeProject plain;
     LessonState start;LessonMemory seen;
     int step=0;bool assisted=false,done=false,finished=false,working=false,placed=false,focused=false;
-    // Going on by itself: only after an action in this visit to the step, and
-    // after a while without any input.
-    bool automatic=true,acted=false,helped=false,held=false;QElapsedTimer quiet;
+    // Going on by itself: only when an action in this visit finished the step
+    // (earned), and after a while without any input.
+    bool automatic=true,acted=false,earned=false,helped=false,held=false;QElapsedTimer quiet,shown;
     QString refusal,hint,shownTarget;
     QPointer<LessonCard> card;QPointer<LessonOutline> outline;QPointer<QWidget> note,target,before;
     QRect place;QTimer tick;QSize lastWindow,lastCard;QByteArray reported;
@@ -65,6 +65,7 @@ private:
     void enter(int step,bool rebuild);
     bool usable(const LessonState &s)const;
     void next();
+    bool satisfied();    // the result is right at this moment
     bool goesOn()const;  // this step will end by itself
     bool occupied()const; // but not now: something is held, open or elsewhere
     void hold();

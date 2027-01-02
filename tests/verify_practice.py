@@ -2,7 +2,7 @@
 and checks that a practice window leaves everything else alone.
 
 Usage: xvfb-run python3 verify_practice.py BINARY PICTURES PART [--wm NAME]
-Parts: mouse, keyboard, manual, pace, switch, safety, files, trouble
+Parts: mouse, keyboard, manual, pace, switch, playback, undone, ready, safety, files, trouble
 Needs xdotool, x11-utils, a window manager and, for "files", strace.
 Created By Shane BlackbuRn
 """
@@ -28,7 +28,7 @@ wm = sys.argv[sys.argv.index("--wm") + 1] if "--wm" in sys.argv else "metacity"
 temp = Path(tempfile.mkdtemp(prefix="rbsb-practice-"))
 home = temp / "home"
 # Steps with typing, numbers, sliders, colours or playback wait longer.
-SLOW = {"type", "depth", "edge", "colour", "turn", "play", "words", "move", "pose", "change", "drag"}
+SLOW = {"type", "depth", "edge", "colour", "turn", "words", "move", "pose", "change", "drag"}
 LAST = {"first-text": "undo", "first-production": "result", "first-keyframes": "result"}
 LESSONS = ["first-text", "first-production", "first-keyframes"]
 MAIN = "RBSB 3D Text Maker • Development"
@@ -316,6 +316,10 @@ def play(lesson, act, mouse, automatic=True):
                 until(lambda: report()["done"] or report()["name"] != "productionPreview", "playback", 40)
                 continue
             act(r)
+            if r["id"] == "play":  # Play, and a little later stop
+                time.sleep(1.5)
+                check(not report()["done"], "playing is not the end of this step")
+                act(r)
             time.sleep(.35)
             now = report()
             print(f"  {r['id']}: {r['name']} -> step {now['step']} done {now['done']} {now['name']} hint {now['hint']!r} focus {now['focus']}", flush=True)
@@ -428,6 +432,7 @@ def play_part(mouse, automatic=True):
         until(lambda: windows("Practice — "), "practice window", 60)
         play(lesson, act_mouse if mouse else act_keys, mouse, automatic)
         last = child(app)
+        time.sleep(.7)  # Next pressed twice must not open another lesson, so it waits a moment
         r = report()
         if i + 1 < len(LESSONS):
             click(r["next"]) if mouse else key("alt+n")
@@ -450,6 +455,9 @@ if __name__ == "__main__":
         environment()
         if part in ("mouse", "keyboard", "manual"):
             play_part(part != "keyboard", part != "manual")
+        elif part in ("playback", "undone", "ready"):
+            import verify_practice_edges
+            verify_practice_edges.run(part, sys.modules["__main__"])
         elif part in ("pace", "switch"):
             import verify_practice_pace
             verify_practice_pace.run(part, sys.modules["__main__"])

@@ -88,7 +88,8 @@ const QMap<QString,LessonRule> &lessonRules(){
         {"undoneOnly",[](const S &a,const S &b,const M &m){return m.undone&&!a.sameArt(b);}},
         {"changedInstead",[](const S &a,const S &b,const M &m){return !m.undone&&!a.sameArt(b);}},
         // Your first production
-        {"played",[](const S&,const S&,const M &m){return m.played;}},
+        {"playedStopped",[](const S&,const S &b,const M &m){return m.played&&!b.playing;}},
+        {"stillPlaying",[](const S&,const S &b,const M &m){return m.played&&b.playing;}},
         {"playing",[](const S&,const S &b,const M&){return b.playing;}},
         {"textLayerAdded",[](const S &a,const S &b,const M&){
             if(a.scene>=b.production.scenes.size()||b.production.scenes.size()!=a.production.scenes.size())return false;
@@ -300,6 +301,7 @@ int lessonTest(){
         wrong("first-text",5,"movedOrZoomed",[](auto &s,auto&){s.art.zoom=2;})&&
         wrong("first-text",6,"undoneOnly",[](auto &s,auto &m){s.art.angles={};m.undone=true;})&&
         wrong("first-text",6,"changedInstead",[](auto &s,auto&){s.art.angles={};})&&
+        wrong("first-production",1,"stillPlaying",[](auto &s,auto &m){s.playing=m.played=true;})&&
         wrong("first-production",2,"otherLayerAdded",[&](auto &s,auto&){auto l=layers(s)[0];l.name+=" copy";layers(s).append(l);})&&
         wrong("first-production",2,"sceneAdded",[&](auto &s,auto&){s.production.scenes.append(newProductionScene(plain,"Scene 2"));})&&
         wrong("first-production",3,"otherWords",[&](auto &s,auto&){s.layer=0;setProductionText(layers(s)[0].art,"Oops");})&&

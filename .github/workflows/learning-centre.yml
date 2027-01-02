@@ -1,7 +1,7 @@
 name: Learning Centre candidate QA
 on:
   push:
-    branches: [dev/dev19-learning-centre, dev/dev19.1-lesson-pace]
+    branches: [dev/dev19-learning-centre, dev/dev19.1-lesson-pace, dev/dev19.2-lesson-stop]
 permissions:
   contents: read
 jobs:
@@ -26,14 +26,14 @@ jobs:
           bash tests/verify_lesson_places.sh ./build/rbsb-3d-maker artifacts/places "1 1.25 1.5 1.59 2"
       - name: Lessons with the real mouse and keyboard, source build
         run: |
-          for part in mouse keyboard manual pace switch safety files trouble; do
+          for part in mouse keyboard manual pace switch playback undone ready safety files trouble; do
             xvfb-run -a -s "-screen 0 1600x1000x24" python3 tests/verify_practice.py ./build/rbsb-3d-maker artifacts/source $part
           done
       - name: The same with the installed package
         run: |
           (cd build && cpack -G DEB)
           sudo apt-get install -y ./build/*.deb
-          for part in mouse keyboard manual pace switch safety files trouble; do
+          for part in mouse keyboard manual pace switch playback undone ready safety files trouble; do
             xvfb-run -a -s "-screen 0 1600x1000x24" python3 tests/verify_practice.py "$(command -v rbsb-3d-maker)" artifacts/installed $part
           done
       - name: Keep pictures

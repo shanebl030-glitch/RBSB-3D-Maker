@@ -35,7 +35,9 @@ public:
                 g.surface.act("stop");wait(60);
                 const auto after=content(l,lessonStart(l,i+1,g.plain));check(shown()==after,"Do it for me does not end where the next step begins");
                 if(after!=at){
+                    // Next in the same moment as Undo, before the guide has looked again.
                     ++undone;g.surface.act("undo");check(shown()==at,"Undo does not go back to how the step began");
+                    g.card->next->click();check(g.step==i&&!g.finished,"Next accepts a result that was just undone");
                     check(until([&]{return !g.done&&!g.card->next->isEnabled();},5000),"Next stays on after Undo");
                     g.surface.act("redo");check(shown()==after,"Redo does not bring it back");check(until([&]{return g.done&&g.card->next->isEnabled();},5000),"Next stays off after Redo");
                 }

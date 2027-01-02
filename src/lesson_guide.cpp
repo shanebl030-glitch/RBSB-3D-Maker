@@ -10,6 +10,7 @@ QString rich(QString t){
 QString plainWords(QString t){return t.remove("**");}
 constexpr int Gap=10,Line=5;
 constexpr int Pause=1500,LongPause=3000; // without input, before the next step
+constexpr int Fresh=500; // a second Next this soon was meant for the step before
 }
 
 LessonCard::LessonCard(QWidget *parent):QFrame(parent){
@@ -100,7 +101,7 @@ bool LessonGuide::usable(const LessonState &s)const{
     return a.mode==MotionMode::Timeline&&!a.tracks.isEmpty()&&a.tracks[0].keys.size()>=(id=="change"||id=="drag"||id=="ease"?3:2);
 }
 void LessonGuide::enter(int at,bool rebuild){
-    step=at;done=finished=working=placed=acted=helped=held=false;quiet.start();seen={};refusal.clear();hint.clear();shownTarget.clear();
+    step=at;done=finished=working=placed=acted=earned=helped=held=false;quiet.start();shown.start();seen={};refusal.clear();hint.clear();shownTarget.clear();
     bool example=rebuild;
     if(!rebuild&&!usable(surface.state()))example=true;
     if(example)surface.load(lessonStart(lesson,std::max(0,step-1),plain),lessonStart(lesson,step,plain));
@@ -118,14 +119,18 @@ void LessonGuide::enter(int at,bool rebuild){
     update();say();
 }
 void LessonGuide::next(){
-    if(!card->next->isEnabled()||working)return;
+    if(!card->next->isEnabled()||working||(shown.elapsed()<Fresh&&(finished||now().rule!="always")))return;
+    if(!finished&&!satisfied()){update();return;} // the button may be a moment behind
     if(finished){
         const auto &all=lessons();for(int i=0;i+1<all.size();++i)if(all[i].id==lesson.id&&go)go(all[i+1].id);
         return;
     }
     if(step+1<lesson.steps.size())enter(step+1,false);else finish();
 }
-bool LessonGuide::goesOn()const{return automatic&&done&&acted&&!helped&&!held&&!working&&!finished&&refusal.isEmpty()&&now().rule!="always"&&step+1<lesson.steps.size();}
+bool LessonGuide::satisfied(){
+    const auto s=surface.state();seen.watch(start,s);return lessonRules().value(now().rule)(start,s,seen);
+}
+bool LessonGuide::goesOn()const{return automatic&&done&&earned&&!helped&&!held&&!working&&!finished&&refusal.isEmpty()&&now().rule!="always"&&step+1<lesson.steps.size();}
 bool LessonGuide::occupied()const{
     return QApplication::mouseButtons()!=Qt::NoButton||QApplication::activePopupWidget()||QApplication::activeModalWidget()!=(surface.window->isModal()?surface.window:nullptr)||
            QApplication::activeWindow()!=surface.window||!card->isVisible()||card->stay->hasFocus();
@@ -145,12 +150,14 @@ void LessonGuide::doIt(){
         if(now().rule=="undoRedo"){
             surface.act("undo");update();
             QTimer::singleShot(1200,this,[this,after]{surface.act("redo");after();});
+        }else if(now().rule=="playedStopped"){
+            surface.act("play");QTimer::singleShot(2000,this,[this,after]{surface.act("stop");after();});
         }else if(now().rule.startsWith("played")){surface.act("play");after();}
         else{surface.load(from,to);after();}
     });
 }
 void LessonGuide::finish(){
-    surface.act("stop");finished=true;outline->hide();place={};hint.clear();refusal.clear();
+    surface.act("stop");finished=true;shown.start();outline->hide();place={};hint.clear();refusal.clear();
     Practice::send({Practice::Message::Finished,lesson.id,{},0,assisted});
     card->bar->setValue(card->bar->maximum());card->count->setText(assisted?"Finished with help":"✓ Finished");
     card->title->setText("Well done");card->text->setText("You have done it all: "+rich(lesson.summary.left(1).toLower()+lesson.summary.mid(1)));
@@ -168,7 +175,7 @@ void LessonGuide::update(){
         const auto rule=[&](const QString &name){return lessonRules().value(name)(start,s,seen);};
         const bool was=done;done=rule(now().rule);QString help;
         if(!done)for(const auto &h:now().hints)if(rule(h.when)){help=h.text;break;}
-        if(done&&!was)refusal.clear();
+        if(done&&!was){refusal.clear();earned=acted;}
         if(was!=done||help!=hint){hint=help;if(was!=done||!help.isEmpty())QTimer::singleShot(0,this,[this]{say();});}
     }
     const bool going=goesOn();
