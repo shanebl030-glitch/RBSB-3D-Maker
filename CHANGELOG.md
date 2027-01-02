@@ -10,8 +10,8 @@ Development candidates only; none of these is a production release.
 - **Play the example** in Your first production asks you to play and then stop.
   It went on while the example was still playing. Now it waits until you stop.
 - Pressing **Next** several times quickly could skip a step that was already
-  done when it began. A second press within half a second is now ignored, and
-  such a step waits for Next instead of going on by itself.
+  done when it began, also when the lesson had just gone on by itself. Such a
+  step now ignores Next for its first 1.2 seconds, and waits for Next instead of going on by itself.
 - **Next** checks the result again at the moment you press it, so a result that
   was just undone never counts.
 

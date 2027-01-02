@@ -82,7 +82,7 @@ def ready(v):
     start = v.report()["target"]  # Start keyframes, where it is once the panel is open
     v.click(v.report()["back"])
     at(v, 0)
-    for late in (0, 1.2, 1.4, 1.5, 1.6, 1.8):
+    for late in (0, 1.2, 1.4, 1.5, 1.6, 1.8, 2.2):
         v.click(at(v, 0)["target"])
         v.until(lambda: v.report()["done"], "open")
         last = time.time()

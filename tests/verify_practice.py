@@ -432,7 +432,7 @@ def play_part(mouse, automatic=True):
         until(lambda: windows("Practice — "), "practice window", 60)
         play(lesson, act_mouse if mouse else act_keys, mouse, automatic)
         last = child(app)
-        time.sleep(.7)  # Next pressed twice must not open another lesson, so it waits a moment
+        time.sleep(1.5)  # Next pressed twice must not open another lesson, so it waits a moment
         r = report()
         if i + 1 < len(LESSONS):
             click(r["next"]) if mouse else key("alt+n")

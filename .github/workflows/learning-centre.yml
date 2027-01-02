@@ -1,5 +1,6 @@
 name: Learning Centre candidate QA
 on:
+  workflow_dispatch:
   push:
     branches: [dev/dev19-learning-centre, dev/dev19.1-lesson-pace, dev/dev19.2-lesson-stop]
 permissions:

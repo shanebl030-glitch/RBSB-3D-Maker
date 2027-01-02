@@ -10,7 +10,7 @@ QString rich(QString t){
 QString plainWords(QString t){return t.remove("**");}
 constexpr int Gap=10,Line=5;
 constexpr int Pause=1500,LongPause=3000; // without input, before the next step
-constexpr int Fresh=500; // a second Next this soon was meant for the step before
+constexpr int Fresh=1200; // Next this soon was meant for the step before, which may just have ended by itself
 }
 
 LessonCard::LessonCard(QWidget *parent):QFrame(parent){
