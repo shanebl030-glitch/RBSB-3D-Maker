@@ -152,7 +152,14 @@ def type_number(number):
 def export_dialog(mouse, frames="24/1,60"):
     """Chooses 480p, exports and answers the message at the end."""
     until(lambda: "animationExportResolution" in report().get("open", {}), "export window")
-    check(report()["note"], "the export window says what to do")
+    until(lambda: report()["note"], "the export window says what to do")
+    was = None
+    for _ in range(20):  # it grows for the note: wait until it stands still
+        now = report()["open"]
+        if now == was:
+            break
+        was = now
+        time.sleep(.5)
     if mouse:
         click(report()["open"]["animationExportResolution"])
         click(item("480p · 854 × 480", "resolutions"))
