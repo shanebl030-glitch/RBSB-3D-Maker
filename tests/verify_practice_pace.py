@@ -104,6 +104,7 @@ def pace(v):
     drag_slider(v, slider(v, 3))
     wait_done(v, 3)
     v.until(lambda: v.report()["stay"], "Stay here")
+    print("Card while it waits:", v.report()["card"], flush=True)
     v.subprocess.run(["import", "-window", "root", str(v.pictures / "pace-stay.png")], check=False)
     v.click(v.report()["stay"])
     stays(v, 3, "Stay here")
@@ -179,7 +180,7 @@ def switch(v):
     def toggle():
         v.click(v.report()["more"])
         rows = v.until(lambda: v.report()["open"], "the card's menu")
-        v.subprocess.run(["import", "-window", "root", str(v.pictures / "switch-menu.png")], check=False)
+        v.subprocess.run(["import", "-window", "root", str(v.pictures / f"switch-menu-{v.report()['automatic']}.png")], check=False)
         v.click(next(b for k, b in rows.items() if "automatically" in k))
 
     def type_words(wait):

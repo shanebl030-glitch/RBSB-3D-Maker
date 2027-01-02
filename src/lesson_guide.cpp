@@ -225,7 +225,7 @@ void LessonGuide::position(bool again){
         if(!finished)card->compact(small);
         card->layout()->invalidate();card->layout()->activate();card->resize(card->width(),card->layout()->totalHeightForWidth(card->width()));const auto size=card->size();
         const bool over=place.adjusted(-Line,-Line,Line,Line).intersects(QRect(card->pos(),size));
-        if(!again&&placed&&!over&&window==lastWindow&&size==lastCard)return;
+        if(!again&&placed&&!over&&window==lastWindow&&(size==lastCard||surface.window->rect().contains(QRect(card->pos(),size)))){lastCard=size;return;} // longer words do not move it
         const QRect room(8,8,window.width()-size.width()-16,window.height()-size.height()-16);
         QVector<QPair<QRect,double>> others;double weight=3;
         for(const auto &n:surface.busy){const auto at=surface.find(n);if(at.first&&at.first->isVisible())others.append({inWindow(at.first,at.first->rect()),weight});weight*=.6;}
