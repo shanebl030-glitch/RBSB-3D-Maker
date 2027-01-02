@@ -26,7 +26,7 @@ def begin(v, lesson, step):
 
 
 def run(part, v):
-    {"playback": playback, "undone": undone, "ready": ready, "ending": ending, "keys": keys, "search": search}[part](v)
+    {"playback": playback, "undone": undone, "ready": ready, "ending": ending, "keys": keys, "search": search, "own": own}[part](v)
     if part == "undone":
         typing(v)
 
@@ -163,14 +163,24 @@ def ending(v):
     v.until(lambda: not v.windows("Learning Centre"), "the Learning Centre is closed meanwhile")
     v.x("windowactivate", "--sync", practice)
     r = v.settled(v.report())
-    v.check(r["button"] == "Finish", "Finish instead of Next")
+    v.check(r["button"] == "Next", "one more step")  # an older version kept its last step: it is found again
     v.click(r["next"])
-    stays(v, 8, "Finish before the result")
+    stays(v, 8, "Next before the result")
     play(.8)
     stays(v, 8, "playback that was stopped early")
-    v.check(not completed("first-keyframes"), "not completed yet")
     play()
-    v.until(lambda: v.report()["done"], "the result", 20)
+    v.until(lambda: v.report()["step"] == 9, "the last step", 30)
+    r = v.settled(v.report())
+    v.check(r["button"] == "Finish", "Finish instead of Next")
+    v.click(r["next"])
+    stays(v, 9, "Finish before the last action")
+    v.check(not completed("first-keyframes"), "not completed yet")
+    v.click(r["target"])  # Timeline / Keyframes…
+    v.until(lambda: v.report()["note"], "the Timeline window")
+    time.sleep(4)
+    v.check(not v.report()["finished"] and not completed("first-keyframes"), "it can be looked at for as long as one likes")
+    v.click(v.item("Cancel", "Timeline window"))
+    v.until(lambda: v.report()["done"], "the last action")
     v.until(lambda: completed("first-keyframes"), "completion is saved at once", 2)
     picture("keyframes-done")
     v.until(lambda: v.report()["finished"], "finishes by itself", 8)
@@ -278,6 +288,87 @@ def search(v):
     v.key("alt+F4")
     v.until(lambda: not v.child(app) and not v.sessions(), "closed")
     v.check("camera\\finished=true" in settings.read_text() and "saving\\step=4" in settings.read_text(), "progress is kept")
+    v.quit_app(app, window)
+
+
+def own(v):
+    """Without a lesson: from a saved project to keyframes of one's own, by
+    both ways that the lesson names."""
+    import json
+
+    def save(name):
+        path = v.home / "Documents" / name
+        v.until(lambda: v.windows("Save"), "the Save window")
+        time.sleep(.5)
+        v.key("ctrl+a")
+        v.words(str(path))
+        v.key("Return")
+        v.until(path.exists, f"{name} is saved")
+        time.sleep(.5)
+        return path
+
+    def moments(path):
+        """The keys of every track of the only layer, as they are in the file."""
+        layer = json.loads(path.read_text())["scenes"][0]["layers"][0]
+        text = json.dumps(layer["artwork"])
+        v.check('"tracks"' in text, "the layer has keyframes")
+
+        def find(node):
+            if isinstance(node, dict):
+                return node["tracks"] if "tracks" in node else next((f for f in map(find, node.values()) if f), None)
+            return None
+        return [track["keys"] for track in find(layer["artwork"])]
+
+    def picture(name):
+        v.subprocess.run(["import", "-window", "root", str(v.pictures / f"own-{name}.png")], check=False)
+
+    (v.home / "Documents").mkdir(exist_ok=True)
+    app, window = v.main_window()
+    v.key("ctrl+s")
+    project = save("mine.rbsb3d")
+    content = project.read_bytes()
+    v.key("alt+a")
+    time.sleep(.4)
+    picture("menu")
+    v.key("Down", "Down", "Down", "Down", "Return")  # Production Studio
+    studio = v.until(lambda: v.windows("Production Studio"), "the Studio")[0]
+    time.sleep(1.5)
+    v.click_in(studio, 60, 80)  # the layer
+    v.click_in(studio, 1200, 271)  # Timeline / Keyframes…
+    timeline = v.until(lambda: v.windows("Professional animation timeline"), "the Timeline window")[0]
+    time.sleep(1)
+    v.click_in(timeline, 697, 568)  # halfway along the seconds
+    v.click_in(timeline, 980, 532)  # Add key
+    v.click_in(timeline, 960, 238)  # Rotate Y
+    v.key("ctrl+a")
+    v.words("90")
+    v.key("Tab")
+    picture("timeline")
+    v.click_in(timeline, 1068, 806)  # Apply timeline
+    v.until(lambda: not v.windows("Professional animation timeline"), "it closes")
+    v.key("ctrl+s")
+    first = moments(save("window.rbsbshow"))
+    v.check(len(first) == 1 and len(first[0]) == 3, f"three keys from the Timeline window: {first}")
+    v.check("90" in json.dumps(first[0][1]), f"and the middle one is turned: {first}")
+    v.key("ctrl+z")
+    time.sleep(.5)
+    v.click_in(studio, 58, 701)  # Keyframes, below Play
+    time.sleep(.8)
+    picture("panel")
+    v.click_in(studio, 66, 671)  # Start keyframes
+    time.sleep(.5)
+    v.click_in(studio, 700, 617)  # the seconds
+    v.click_in(studio, 1110, 592)  # Add key
+    time.sleep(.5)
+    picture("keys")
+    v.key("ctrl+s")
+    time.sleep(2)
+    second = moments(v.home / "Documents/window.rbsbshow")
+    v.check(len(second) == 1 and len(second[0]) == 3 and second != first, f"three keys from the panel: {second}")
+    v.x("windowactivate", "--sync", studio)
+    v.key("alt+F4")
+    v.until(lambda: not v.windows("Production Studio"), "the Studio closes")
+    v.check(project.read_bytes() == content and not v.sessions(), "the project itself is as it was, and no practice began")
     v.quit_app(app, window)
 
 

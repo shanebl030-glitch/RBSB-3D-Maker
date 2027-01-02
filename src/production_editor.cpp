@@ -527,10 +527,11 @@ class Studio final:public QDialog {
             // The preview draws a copy made now, and never what is selected later.
             // The copy keeps the scene's identity, so cached meshes are used.
             const auto opened=scene();const int index=selectedLayer;
-            if(!editProfessionalTimeline(this,a,targets,[this,opened,index,sceneMotion](const AnimationSettings &draft,int at,QSize size){
+            const bool accepted=editProfessionalTimeline(this,a,targets,[this,opened,index,sceneMotion](const AnimationSettings &draft,int at,QSize size){
                 auto s=opened;(sceneMotion?s.environment:s.layers[index].art).animation=draft;
                 RasterOptions o;o.size=size;o.meshQuality=0;QString error;return render(s,qRound(at*1000./draft.fps),o,error);
-            }))return;
+            });
+            ++(sceneMotion?sceneTimelines:layerTimelines);if(!accepted)return;
         }else{
             QStringList names{"No motion"};QVector<AnimationSettings> options{AnimationSettings{}};
             for(const auto &p:animationPresets()){
@@ -573,7 +574,7 @@ class Studio final:public QDialog {
     }
 public:
     std::function<void(QWidget*)> learn;
-    LessonState::File fileNow=LessonState::File::None;int exports=0,exportsStopped=0;
+    LessonState::File fileNow=LessonState::File::None;int exports=0,exportsStopped=0,layerTimelines=0,sceneTimelines=0;
     // Saves a lesson's example in the practice folder, at once.
     void keepExample(){
         const auto file=Practice::workFile("Production.rbsbshow");QString error;
@@ -587,7 +588,7 @@ public:
             now.panel=keyframes->opened();now.ofScene=keyframes->ofScene();now.playing=playing;now.shownScene=held?selectedScene:productionSceneAt(model,frame);
             now.moment=held?momentShown():productionTimeIn(model,now.shownScene,frame);now.plays=plays;now.undos=undos;now.redos=redos;
             if(!playing)fileNow=dirty()?LessonState::File::Unsaved:path.isEmpty()?LessonState::File::None:LessonState::File::Saved; // cannot change while it plays
-            now.file=fileNow;now.exports=exports;now.stopped=exportsStopped;now.undoable=!undoStack.isEmpty();now.redoable=!redoStack.isEmpty();now.blending=productionPosition(model,frame).second>=0;return now;
+            now.file=fileNow;now.exports=exports;now.stopped=exportsStopped;now.timelines=layerTimelines;now.sceneTimelines=sceneTimelines;now.undoable=!undoStack.isEmpty();now.redoable=!redoStack.isEmpty();now.blending=productionPosition(model,frame).second>=0;return now;
         };
         s.load=[this](const LessonState &before,const LessonState &now){
             replaceModel(before.production,{});if(before.file==LessonState::File::Saved)keepExample();
@@ -597,6 +598,7 @@ public:
             else if(now.file==LessonState::File::Saved&&path.isEmpty())keepExample();
             selectedScene=now.scene;selectedLayer=now.layer;endGesture();sync();keyframes->showLesson(now.panel,now.ofScene,now.track,now.key);
             if(now.moment>0)place(now.moment);else{pause();held=false;frame=productionSceneFrame(model,selectedScene);if(!selectedScene)frame=0;sync();}
+            if(now.timelines>before.timelines)++layerTimelines; // Do it for me
             if(now.exports>before.exports){ // Do it for me: small and quick, as the step says
                 AnimationExportOptions o;o.raster.size={854,480};o.raster.meshQuality=int(MeshQuality::Preview);o.raster.antialias=true;o.raster.fit=true;runExport(Practice::workFile("RBSB-production.mp4"),o);
             }
@@ -681,12 +683,12 @@ public:
         button("Text…",textRow,[&]{editText();},"layerText");
         button("Font…",textRow,[&]{editFont();},"layerFont");
         button("Colour…",textRow,[&]{editColour();},"layerColour");
-        auto *layerMotion=new QHBoxLayout;of->addRow(layerMotion);button("Motion…",layerMotion,[&]{motion(false,false);},"layerMotion");button("Timeline…",layerMotion,[&]{motion(false,true);},"layerTimeline");
+        auto *layerMotion=new QHBoxLayout;of->addRow(layerMotion);button("Motion…",layerMotion,[&]{motion(false,false);},"layerMotion");button("Timeline / Keyframes…",layerMotion,[&]{motion(false,true);},"layerTimeline")->setToolTip("Move this layer over time with keyframes (◆), in a window of its own.\nKeyframes below Play shows the same ones here.");
 
         sceneSection=section("Scene","Scene",true);auto *sf=form(sceneSection->contents());
         sceneName=new QLineEdit;sceneName->setObjectName("sceneName");sceneName->setMaxLength(128);sf->addRow("Name",sceneName);duration=spin(sf,"Length",250,60000," ms");duration->setObjectName("sceneDuration");duration->setSingleStep(250);
         transition=new QComboBox;transition->setObjectName("sceneTransition");transition->addItems({"Cut","Crossfade","Fade through black","Slide left"});sf->addRow("To next scene",transition);transitionDuration=spin(sf,"Overlap",0,30000," ms");transitionDuration->setObjectName("sceneOverlap");transitionDuration->setSingleStep(250);
-        auto *sceneMotion=new QHBoxLayout;sf->addRow(sceneMotion);button("Motion…",sceneMotion,[&]{motion(true,false);},"sceneMotion");button("Timeline…",sceneMotion,[&]{motion(true,true);},"sceneTimeline");
+        auto *sceneMotion=new QHBoxLayout;sf->addRow(sceneMotion);button("Motion…",sceneMotion,[&]{motion(true,false);},"sceneMotion");button("Timeline / Keyframes…",sceneMotion,[&]{motion(true,true);},"sceneTimeline")->setToolTip("Move the camera, the lights or the whole scene over time with keyframes (◆)");
         auto *cf=form(section("Camera","Camera",false)->contents());
         for(int i=0;i<3;++i)camera[size_t(i)]=spin(cf,QString("Camera %1").arg(QChar(ushort('X'+i))),-180,180,"°");
         for(int i=0;i<3;++i)camera[size_t(i)]->setObjectName(QString("cameraAngle%1").arg(i));

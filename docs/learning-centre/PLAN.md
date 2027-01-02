@@ -78,6 +78,8 @@ Times are estimates until real people have tried them.
 **Your first keyframes:** open the Keyframes panel; start keyframes; select the first key; turn it; add a key in the middle; change it; drag a key; change how it eases to the next; play the result.
 
 ### The five lessons in stage 2
+The owner also asked that keyframes be easier to find afterwards, in a normal project. So lesson 3 has a last step that opens **Timeline / Keyframes…**, and each Studio lesson ends with the way from **Animation** to **Production Studio**.
+
 **Saving, Undo and recovery:** make a change; save; undo after saving; redo; change something else; make a recovery copy; what to do after a crash; save once more.
 
 **Timing and transitions:** choose the first scene; change its length; choose a transition; make it longer; look at the middle of it; play the result.

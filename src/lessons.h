@@ -16,6 +16,7 @@ struct LessonState {
     double moment=0;             // in the selected scene, in milliseconds
     int shownScene=0;            // the one that the preview shows
     int plays=0,undos=0,redos=0; // how often, since the window opened
+    int timelines=0,sceneTimelines=0; // Timeline windows of a layer and of a scene that were opened and closed
     int copies=0,exports=0,stopped=0; // recovery copies made, exports finished and not finished
     enum class File { None,Unsaved,Saved } file=File::None; // None: as it was opened
     bool undoable=false,redoable=false,blending=false; // blending: two scenes play at this moment
@@ -37,6 +38,7 @@ struct LessonStep {
 };
 struct Lesson {
     QString id,title,area,summary,help;int minutes=0;bool studio=false;
+    QString own; // where the same is found in a project of one's own
     QVector<LessonStep> steps;
 };
 const QVector<Lesson> &lessons(); // from docs/lessons.json

@@ -119,7 +119,7 @@
  "hints": [{"when": "changedInstead", "text": "That changed the artwork, but it is not saved yet. Press Ctrl+S."}]}
 ]},
 {
-"id": "first-production", "title": "Your first production", "area": "Production Studio", "minutes": 7, "studio": true, "help": "production",
+"id": "first-production", "title": "Your first production", "area": "Production Studio", "minutes": 7, "studio": true, "own": "In your own project: **Animation**, then **Production Studio**.", "help": "production",
 "summary": "Build two scenes with layers and a transition, then play them.",
 "steps": [
 {"id": "look", "title": "This is the Studio", "rule": "always", "help": "production",
@@ -185,13 +185,13 @@
            {"when": "stoppedEarly", "text": "It stopped before the second scene. Click Play again and let it run."}]}
 ]},
 {
-"id": "first-keyframes", "title": "Your first keyframes", "area": "Production Studio", "minutes": 7, "studio": true, "help": "production",
+"id": "first-keyframes", "title": "Your first keyframes", "area": "Production Studio", "minutes": 8, "studio": true, "own": "In your own project: **Animation**, then **Production Studio**. Select a layer, then click **Keyframes** below Play, or **Timeline / Keyframes…** on the right.", "help": "production",
 "summary": "Make a title turn, and change the movement between two moments.",
 "steps": [
 {"id": "open", "title": "Open the keyframes", "rule": "panelOpen", "help": "production",
  "text": "Click **Keyframes**, below Play.",
  "keys": "Go to Keyframes with **Tab**, then press the **space bar**.",
- "why": "The panel shows how the selected layer moves over time.",
+ "why": "The panel shows how the selected layer moves over time. In your own project, **Animation** and then **Production Studio** brings you here.",
  "waiting": "Waiting for the Keyframes panel…", "done": "The panel is open.",
  "targets": ["keyframesToggle"], "hints": []},
 {"id": "start", "title": "Start keyframes", "rule": "keysStarted", "help": "production",
@@ -258,10 +258,17 @@
  "why": "Three keys are enough for a complete movement.",
  "waiting": "Waiting for the scene to play…", "done": "You made your own animation.",
  "targets": ["playing?productionPreview", "notAtStart?productionRestart", "productionPlay"],
- "hints": [{"when": "playedShort", "text": "Let it play to the end, so you see all three keys."}]}
+ "hints": [{"when": "playedShort", "text": "Let it play to the end, so you see all three keys."}]},
+{"id": "find", "slow": true, "title": "Find it in your own project", "rule": "timelineSeen", "help": "production",
+ "text": "Click **Timeline / Keyframes…** on the right, in the section named Layer. Find the diamonds and **Add key** there, and then click **Cancel**.",
+ "keys": "Go to the button with **F7**, press **space**, and close the window with **Escape**.",
+ "why": "In your own project: choose **Animation**, then **Production Studio**, and select a layer. This button, or **Keyframes** below Play, opens its keyframes.",
+ "waiting": "Waiting for you to open and close it…", "done": "These are the keys you made. Now you know where to find yours.",
+ "targets": ["layerTimeline", "sectionLayer"],
+ "hints": [{"when": "sceneTimelineSeen", "text": "That was the scene. Click the same button in the section named Layer."}]}
 ]},
 {
-"id": "timing", "title": "Timing and transitions", "area": "Production Studio", "minutes": 6, "studio": true, "help": "production",
+"id": "timing", "title": "Timing and transitions", "area": "Production Studio", "minutes": 6, "studio": true, "own": "In your own project: **Animation**, then **Production Studio**.", "help": "production",
 "summary": "Decide how long each scene stays, and how one turns into the next.",
 "steps": [
 {"id": "scene", "title": "Choose the first scene", "rule": "firstScene", "help": "production",
@@ -313,7 +320,7 @@
            {"when": "stoppedEarly", "text": "It stopped before the second scene. Click Play again and let it run."}]}
 ]},
 {
-"id": "smoother", "title": "Smoother movement", "area": "Production Studio", "minutes": 6, "studio": true, "help": "production",
+"id": "smoother", "title": "Smoother movement", "area": "Production Studio", "minutes": 6, "studio": true, "own": "In your own project: **Animation**, then **Production Studio**. Select a layer, then click **Keyframes** below Play, or **Timeline / Keyframes…** on the right.", "help": "production",
 "summary": "Use easing and tracks, so that movement looks natural and words move on their own.",
 "steps": [
 {"id": "before", "slow": true, "title": "Watch it first", "rule": "playedThrough", "help": "production",
@@ -366,7 +373,7 @@
  "hints": [{"when": "playedShort", "text": "Let it play to the end."}]}
 ]},
 {
-"id": "camera", "title": "Camera and lights", "area": "Production Studio", "minutes": 8, "studio": true, "help": "production",
+"id": "camera", "title": "Camera and lights", "area": "Production Studio", "minutes": 8, "studio": true, "own": "In your own project: **Animation**, then **Production Studio**. Camera and effects are on the right. For the movement, open **Keyframes** below Play and choose **Scene, camera and lights**.", "help": "production",
 "summary": "Look at a scene from another side, and let the camera and a light move.",
 "steps": [
 {"id": "angle", "slow": true, "title": "Turn the camera", "rule": "cameraTurned", "help": "production",
@@ -440,7 +447,7 @@
  "hints": [{"when": "playedShort", "text": "Let it play to the end."}]}
 ]},
 {
-"id": "export-video", "title": "Export a video", "area": "Export", "minutes": 6, "studio": true, "help": "video",
+"id": "export-video", "title": "Export a video", "area": "Export", "minutes": 6, "studio": true, "own": "In your own project: **Animation**, then **Production Studio**.", "help": "video",
 "summary": "Turn a production into a video file that plays anywhere.",
 "steps": [
 {"id": "fps", "slow": true, "title": "Frames per second", "rule": "fpsChanged", "help": "production",

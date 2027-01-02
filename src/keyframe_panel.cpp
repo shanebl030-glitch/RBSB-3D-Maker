@@ -23,7 +23,7 @@ KeyframePanel::KeyframePanel(const Host &h,QWidget *keyForm,QWidget *parent):QWi
     auto *root=new QVBoxLayout(this);root->setContentsMargins(0,0,0,0);root->setSpacing(3);
     auto *bar=new QHBoxLayout;bar->setSpacing(6);root->addLayout(bar);
     toggle=new QToolButton;toggle->setObjectName("keyframesToggle");toggle->setText("Keyframes");toggle->setCheckable(true);toggle->setAutoRaise(true);toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    auto f=toggle->font();f.setBold(true);toggle->setFont(f);toggle->setToolTip("Show or hide the keyframes of the selected layer or scene");bar->addWidget(toggle);
+    auto f=toggle->font();f.setBold(true);toggle->setFont(f);toggle->setToolTip("Show or hide the keyframes (◆) of the selected layer or scene");bar->addWidget(toggle);
     target=new QComboBox;target->setObjectName("keyframesTarget");target->addItems({"Selected layer","Scene, camera and lights"});target->setAccessibleName("What to animate");bar->addWidget(target);
     line=new ShortText;line->setObjectName("keyframesInfo");bar->addWidget(line,1);
     const auto button=[&](const QString &text,const char *name,const QString &help){auto *b=new QPushButton(text);b->setObjectName(name);b->setToolTip(help);bar->addWidget(b);return b;};
@@ -155,7 +155,7 @@ void KeyframePanel::refresh(){
     const auto *t=currentTrack();const bool change=editable(),timeline=view.present&&keyed();
     pages->setCurrentIndex(timeline?1:0);
     if(!view.present){message->setText("This scene has no layers. Add one to animate it, or choose the scene above.");start->hide();}
-    else if(shown.mode==MotionMode::None){message->setText("No motion yet.");start->setText("Start keyframes");start->show();}
+    else if(shown.mode==MotionMode::None){message->setText("No motion yet. Start keyframes puts a diamond (◆) at each end. Click a diamond to change how it looks at that moment, and use ◆ Add key for more.");start->setText("Start keyframes");start->show();}
     else{message->setText(QString("Uses the ready-made motion \"%1\". It keeps working as it is.").arg(motionName(shown)));start->setText("Turn into keyframes…");start->show();}
     start->setEnabled(change);
     addTrack->setEnabled(timeline&&change&&count<64);insertMotion->setEnabled(change&&t&&t->target!=TrackTarget::Light);
@@ -164,10 +164,11 @@ void KeyframePanel::refresh(){
     if(auto *a=findChild<QAction*>("keyframesOpenPreset"))a->setEnabled(change);
     if(auto *a=findChild<QAction*>("keyframesTimeline"))a->setEnabled(change);
     QString text=view.title;
-    if(!opened())text+=timeline?QString(": %1 track%2, %3 key%4").arg(count).arg(count==1?"":"s").arg(keys).arg(keys==1?"":"s"):shown.mode==MotionMode::None||!view.present?QString():": "+motionName(shown);
+    if(!opened())text+=timeline?QString(": %1 track%2, %3 key%4").arg(count).arg(count==1?"":"s").arg(keys).arg(keys==1?"":"s"):!view.present?QString():shown.mode==MotionMode::None?QString(": no movement yet. Open Keyframes to add some."):": "+motionName(shown);
     else{
         text+=" · in "+view.scene;if(view.locked)text+=" · locked";
         if(!blending.isEmpty())text+=" · preview blends with "+blending;
+        if(timeline&&change&&!currentKey())text+=" · each ◆ is a keyframe: click one to change it";
     }
     static_cast<ShortText*>(line)->setText(text);
     TrackCanvas::Scene scene;scene.end=view.length;scene.length=timeline?std::max(view.length,timelineLength(shown)):view.length;scene.tail=view.tail;scene.tailText="next: "+view.next;canvas->setScene(scene);

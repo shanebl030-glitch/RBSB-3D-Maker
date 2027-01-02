@@ -211,6 +211,8 @@ const QMap<QString,LessonRule> &lessonRules(){
         // Export a video
         {"fpsChanged",[](const S &a,const S &b,const M&){return a.production.fps!=b.production.fps;}},
         {"productionChanged",[](const S &a,const S &b,const M&){return productionState(a.production)!=productionState(b.production);}},
+        {"timelineSeen",[](const S &a,const S &b,const M&){return b.timelines>a.timelines;}},
+        {"sceneTimelineSeen",[](const S &a,const S &b,const M&){return b.sceneTimelines>a.sceneTimelines;}},
         {"exported",[](const S &a,const S &b,const M&){return b.exports>a.exports;}},
         {"exportStopped",[](const S &a,const S &b,const M&){return b.stopped>a.stopped;}},
     };
@@ -307,6 +309,7 @@ LessonState lessonStart(const Lesson &lesson,int step,const NativeProject &plain
         if(step>5)a.tracks[0].keys[1].pose.zoom=130;
         if(step>6){a.tracks[0].keys[1].pose.time=600;s.moment=1800;}
         if(step>7)a.tracks[0].keys[1].easing=TrackEase::Smooth;
+        if(step>9)s.timelines=1;
     }
     // Always the same scenes, but never the cached pictures of an earlier try.
     for(int i=0;i<s.production.scenes.size();++i){auto &c=s.production.scenes[i];c.id=QUuid::createUuidV5(QUuid(),QString("%1/%2").arg(lesson.id).arg(i));c.touch();}
@@ -318,7 +321,7 @@ const QVector<Lesson> &lessons(){
         QVector<Lesson> result;QFile f(":/help/lessons.json");if(!f.open(QIODevice::ReadOnly))return result;
         const auto text=[](const QJsonObject &o,const char *name){return o.value(QLatin1String(name)).toString();};
         for(const auto &v:QJsonDocument::fromJson(f.readAll()).array()){
-            const auto o=v.toObject();Lesson l{text(o,"id"),text(o,"title"),text(o,"area"),text(o,"summary"),text(o,"help"),o.value("minutes").toInt(),o.value("studio").toBool(),{}};
+            const auto o=v.toObject();Lesson l{text(o,"id"),text(o,"title"),text(o,"area"),text(o,"summary"),text(o,"help"),o.value("minutes").toInt(),o.value("studio").toBool(),text(o,"own"),{}};
             for(const auto &w:o.value("steps").toArray()){
                 const auto p=w.toObject();LessonStep s{text(p,"id"),text(p,"title"),text(p,"text"),text(p,"keys"),text(p,"why"),text(p,"waiting"),text(p,"done"),text(p,"rule"),text(p,"help"),{},{}};
                 for(const auto &t:p.value("targets").toArray())s.targets+=t.toString();
@@ -380,7 +383,8 @@ int lessonTest(){
     if(lessons().size()!=8)return fail("lessons missing");
     const auto &rules=lessonRules();QStringList ids,usedRules;NativeProject plain;setProductionText(plain,"RBSB");
     for(const auto &l:lessons()){
-        if(l.id.isEmpty()||ids.contains(l.id)||l.title.isEmpty()||l.area.isEmpty()||l.summary.isEmpty()||l.minutes<1||l.steps.isEmpty()||!topics.contains(l.help))return fail("lesson "+l.id);
+        for(const auto &p:l.steps)for(const auto &t:{p.text,p.keys,p.why,l.own})if(QString(t).remove('*').contains("…."))return fail("four dots in "+l.id+"/"+p.id);
+        if(l.id.isEmpty()||ids.contains(l.id)||l.title.isEmpty()||l.area.isEmpty()||l.summary.isEmpty()||l.studio==l.own.isEmpty()||l.minutes<1||l.steps.isEmpty()||!topics.contains(l.help))return fail("lesson "+l.id);
         ids+=l.id;
         for(int i=0;i<l.steps.size();++i){
             const auto &p=l.steps[i];const auto at=l.id+"/"+p.id;
@@ -452,6 +456,7 @@ int lessonTest(){
         wrong("first-keyframes",6,"endKeyMoved",[&](auto &s,auto&){track(s)[2].pose.time=900;})&&
         wrong("first-keyframes",7,"easeOnLast",[&](auto &s,auto&){s.key=2;track(s)[2].easing=TrackEase::Smooth;})&&
         wrong("first-keyframes",7,"lastOrNoKey",[](auto &s,auto&){s.key=-1;})&&
+        wrong("first-keyframes",9,"sceneTimelineSeen",[](auto &s,auto&){++s.sceneTimelines;})&&
         wrong("first-keyframes",8,"playedShort",[](auto&,auto &m){m.played=true;})&&
         wrong("saving",0,"textEmpty",[](auto &s,auto&){setProductionText(s.art," ");})&&
         wrong("saving",1,"changedInstead",[](auto &s,auto&){setProductionText(s.art,"MORE");})&&

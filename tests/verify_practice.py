@@ -3,7 +3,7 @@ and checks that a practice window leaves everything else alone.
 
 Usage: xvfb-run python3 verify_practice.py BINARY PICTURES PART [--wm NAME]
 Parts: mouse, keyboard, manual (lessons 1 to 4), studio-mouse, studio-keyboard, studio-manual
-(lessons 5 to 8), search, pace, switch, playback, undone, ready, ending, keys, safety, files, trouble
+(lessons 5 to 8), search, pace, switch, playback, undone, ready, ending, keys, own, safety, files, trouble
 Needs xdotool, x11-utils, a window manager and, for "files", strace.
 Created By Shane BlackbuRn
 """
@@ -29,10 +29,10 @@ wm = sys.argv[sys.argv.index("--wm") + 1] if "--wm" in sys.argv else "metacity"
 temp = Path(tempfile.mkdtemp(prefix="rbsb-practice-"))
 home = temp / "home"
 # Steps with typing, numbers, sliders, colours or playback wait longer.
-SLOW = {"type", "depth", "edge", "colour", "turn", "words", "move", "pose", "change", "drag", "undo", "result",
+SLOW = {"type", "depth", "edge", "colour", "turn", "words", "move", "pose", "change", "drag", "undo", "result", "find",
         "redo", "more", "copy", "again", "length", "overlap", "middle", "before", "word", "angle", "effects", "zoom", "dark", "fps", "check", "export"}
 READ = {"look", "crash", "formats"}  # only to read: these wait for Next
-LAST = {"first-text": "undo", "first-production": "result", "first-keyframes": "result", "saving": "again", "timing": "result",
+LAST = {"first-text": "undo", "first-production": "result", "first-keyframes": "find", "saving": "again", "timing": "result",
         "smoother": "result", "camera": "result", "export-video": "export"}
 LESSONS = ["first-text", "saving", "first-production", "first-keyframes", "timing", "smoother", "camera", "export-video"]  # as listed
 NUMBERS = {"sceneDuration": 2000, "sceneOverlap": 1000, "keyY": 60, "cameraAngle1": 25, "keyIntensity": 0, "productionFps": 24}
@@ -235,6 +235,12 @@ def act_mouse(r):
         click(item("Word" if r["lesson"] == "smoother" else "Light", "targets"))
         check(until(lambda: report()["note"], "the track window says what to do"), "note")
         click(item("OK", "track window"))
+    elif name == "layerTimeline":
+        click(at)
+        check(until(lambda: report()["note"], "the Timeline window says what to do"), "note")
+        check(not report()["done"], "not done before it was looked at")
+        subprocess.run(["import", "-window", "root", str(pictures / f"{part}-timeline-window.png")], check=False)
+        click(item("Cancel", "Timeline window"))
     elif name == "exportProduction":
         click(at)
         export_dialog(True)
@@ -328,6 +334,10 @@ def act_keys(r):
         until(lambda: "timelineTrackTarget" in report().get("open", {}), "track window")
         key(*["Down"] * (4 if r["lesson"] == "smoother" else 2), "Return")
         until(lambda: not report().get("open"), "the track window closes")
+    elif name == "layerTimeline":
+        key("space")
+        until(lambda: report()["note"], "the Timeline window says what to do")
+        key("Escape")
     elif name == "exportProduction":
         key("space")
         export_dialog(False)
@@ -565,7 +575,7 @@ if __name__ == "__main__":
             play_part(part != "keyboard", part != "manual")
         elif part.startswith("studio-"):
             play_part(part != "studio-keyboard", part != "studio-manual", True)
-        elif part in ("playback", "undone", "ready", "ending", "keys", "search"):
+        elif part in ("playback", "undone", "ready", "ending", "keys", "search", "own"):
             import verify_practice_edges
             verify_practice_edges.run(part, sys.modules["__main__"])
         elif part in ("pace", "switch"):

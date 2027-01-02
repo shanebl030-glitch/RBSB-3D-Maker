@@ -191,6 +191,7 @@ void LessonGuide::finish(){
     card->bar->setValue(card->bar->maximum());card->count->setText(assisted?"✓ Completed with help":"✓ Completed");
     card->title->setText("✓ Tutorial completed");card->text->setText("Well done! You finished <b>"+lesson.title.toHtmlEscaped()+"</b>: "+rich(lesson.summary.left(1).toLower()+lesson.summary.mid(1)));
     card->keys->clear();card->why->setText(assisted?"Some steps were done for you. Try the lesson again whenever you like.":"Now try the same in your own work. This window is only for practice.");
+    if(!lesson.own.isEmpty())card->keys->setText(rich(lesson.own));
     card->doIt->hide();card->stay->hide();card->more->hide();card->back->hide();card->explore->show();card->close->show();
     const auto &all=lessons();const bool last=all.last().id==lesson.id;card->next->setVisible(!last);card->next->setEnabled(!last);card->next->setText("Start &next tutorial");
     card->status->setText("<b>"+QString(CreatorCredit)+"</b>");card->compact(false);placed=false;position(true);say();report();

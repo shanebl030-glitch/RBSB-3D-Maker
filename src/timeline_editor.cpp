@@ -205,10 +205,10 @@ public:
         auto *bar=new QHBoxLayout;layout->addLayout(bar);
         auto btn=[&](QString text,const char *name){auto *b=new QPushButton(text);b->setObjectName(name);bar->addWidget(b);return b;};
         addTrack=btn("Add track…","timelineAddTrack");removeTrack=btn("Remove track","timelineRemoveTrack");enabled=new QCheckBox("Track enabled");bar->addWidget(enabled);bar->addStretch();
-        addKey=btn("Add key","timelineAddKey");removeKey=btn("Delete key","timelineDeleteKey");insertMotion=btn("Insert motion…","timelineInsertMotion");
+        addKey=btn("◆ Add key","timelineAddKey");removeKey=btn("Delete key","timelineDeleteKey");insertMotion=btn("Insert motion…","timelineInsertMotion");
         auto *scroller=new QScrollArea;scroller->setWidgetResizable(true);scroller->setMinimumHeight(150);canvas=new TrackCanvas(draft);canvas->name=[this](const TimelineTrack &t){return timelineTrackName(t.target,t.index,targets);};scroller->setWidget(canvas);layout->addWidget(scroller,1);
         auto *bottom=new QHBoxLayout;layout->addLayout(bottom);auto *load=new QPushButton("Open preset…"),*save=new QPushButton("Save preset…");bottom->addWidget(load);bottom->addWidget(save);
-        auto *hint=new QLabel("Drag keys or edit values · Times 0–1000");bottom->addWidget(hint,1);
+        auto *hint=new QLabel("Each ◆ is a keyframe: click one to change it, or drag it · Times 0–1000");bottom->addWidget(hint,1);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);buttons->button(QDialogButtonBox::Ok)->setText("Apply timeline");buttons->button(QDialogButtonBox::Ok)->setObjectName("timelineApply");bottom->addWidget(buttons);
         clock.setTimerType(Qt::PreciseTimer);renderTimer.setSingleShot(true);
         connect(&clock,&QTimer::timeout,this,[this]{tick();});connect(&renderTimer,&QTimer::timeout,this,[this]{renderNow(playing||scaler.draftFirst());});

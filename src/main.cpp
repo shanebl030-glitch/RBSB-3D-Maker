@@ -3044,7 +3044,7 @@ public:
         auto *animationAction=animationDock->toggleViewAction();animationAction->setText("Animation");
         animationAction->setIcon(style()->standardIcon(QStyle::SP_MediaPlay));
         animationAction->setToolTip("Show or hide the animation timeline");
-        auto *animationMenu=menuBar()->addMenu("&Animation");animationMenu->addAction(animationAction);
+        auto *animationMenu=menuBar()->addMenu("&Animation");animationMenu->setToolTipsVisible(true);animationMenu->addAction(animationAction);
         auto *animatePlay=animationMenu->addAction("Play preview");
         auto *animatePause=animationMenu->addAction("Pause preview");
         auto *animateStop=animationMenu->addAction("Stop preview");
@@ -3054,7 +3054,7 @@ public:
         auto *productionAction=animationMenu->addAction("Production Studio…");
         productionAction->setObjectName("productionStudioAction");
         connect(productionAction,&QAction::triggered,this,[this]{openProduction();});
-        productionAction->setIcon(toolIcon(14));productionAction->setToolTip("Combine artwork, text and SVG layers in timed scenes");
+        productionAction->setIcon(toolIcon(14));productionAction->setToolTip("Combine artwork, text and SVG layers in timed scenes, and animate them with keyframes");
         animationAction->setIcon(toolIcon(15));
         // One dropdown on the toolbar. The menu bar keeps its own names, so the
         // timeline entry here is a second action that follows the first.
@@ -3088,7 +3088,7 @@ public:
             const auto sample=animationSample(a,frame);return view->renderExport(opt,nullptr,0,&sample,true).image;
         };
         animationPanel->timelineTargets=[this]{return makeTextMesh(view->text,view->font,view->geometry,false,MotionScope::Character).timelineTargets;};
-        auto *professionalTimeline=animationMenu->addAction("Professional timeline…");
+        auto *professionalTimeline=animationMenu->addAction("Professional timeline…");professionalTimeline->setToolTip("Animate the current artwork with keyframes (◆)");
         connect(professionalTimeline,&QAction::triggered,this,[this]{animationDock->show();animationPanel->openProfessionalTimeline();});
         connect(animationDock,&QDockWidget::visibilityChanged,this,[this](bool on){if(!on)animationPanel->stop();});
         selectInspector(2);

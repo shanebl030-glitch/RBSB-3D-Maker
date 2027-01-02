@@ -15,13 +15,22 @@ Development candidates only; none of these is a production release.
 - The window for a new keyframe track explains the step while you are in a
   lesson, like the other windows do.
 
+- Your first keyframes ends with a new step, **Find it in your own project**.
+  Every Studio lesson ends by saying where the same is in your own project.
+
 ### Changed
+- The **Timeline…** buttons in Production Studio are now called
+  **Timeline / Keyframes…**. Tooltips, the Keyframes bar below Play and the
+  Timeline window say that each diamond (◆) is a keyframe. Found in the
+  owner's test: after the lesson, the keyframes were hard to find in a normal
+  project.
 - **Start next tutorial** after Your first 3D text opens Saving, Undo and
   recovery, which is now the second lesson in the list.
 - **Create recovery copy now** works in the practice window. Its copy stays in
   the practice folder.
 
-The designer, the Studio, project files and exports work as before. Progress
+Apart from these names and hints, the designer, the Studio, project files and
+exports work as before. Progress
 from earlier versions is kept.
 
 ## 0.9.0-dev19.4 — The first key can be clicked anywhere

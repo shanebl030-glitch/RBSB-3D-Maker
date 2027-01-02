@@ -47,7 +47,7 @@ jobs:
         run: |
           program=./build/rbsb-3d-maker
           [ "${{ matrix.parts }}" = installed ] && program=$(command -v rbsb-3d-maker)
-          for part in mouse keyboard manual studio-mouse studio-keyboard studio-manual search pace switch playback undone ready ending keys safety files trouble; do
+          for part in mouse keyboard manual studio-mouse studio-keyboard studio-manual search pace switch playback undone ready ending keys own safety files trouble; do
             xvfb-run -a -s "-screen 0 1600x1000x24" python3 tests/verify_practice.py "$program" artifacts/${{ matrix.parts }} $part
           done
       - name: Keep pictures
